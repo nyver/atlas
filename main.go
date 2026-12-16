@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"embed"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 
 	"atlas/internal/app"
 	"atlas/internal/index"
+	"atlas/internal/render"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -18,6 +21,15 @@ import (
 
 //go:embed all:frontend/dist
 var assets embed.FS
+
+type workspaceAssets struct{ fs.FS }
+
+func (a workspaceAssets) Open(name string) (fs.File, error) {
+	if name == "render" || strings.HasPrefix(name, "render/") {
+		return nil, fs.ErrNotExist
+	}
+	return a.FS.Open(name)
+}
 
 type dialogs struct {
 	ctx           context.Context
@@ -39,12 +51,31 @@ func (d *dialogs) ChooseImage() (string, error) {
 		Filters: []runtime.FileFilter{{DisplayName: "Изображения", Pattern: "*.png;*.jpg;*.jpeg;*.gif;*.webp"}}})
 }
 
+func (d *dialogs) ChooseRenderTool(kind string) (string, error) {
+	name, pattern := "Java", "java.exe"
+	switch kind {
+	case "jar":
+		name, pattern = "PlantUML JAR", "*.jar"
+	case "graphviz":
+		name, pattern = "Graphviz", "dot.exe"
+	}
+	return runtime.OpenFileDialog(d.ctx, runtime.OpenDialogOptions{Title: "Выбрать " + name,
+		Filters: []runtime.FileFilter{{DisplayName: name, Pattern: pattern}}})
+}
+
 func (d *dialogs) SaveCopy() (string, error) {
 	return runtime.SaveFileDialog(d.ctx, runtime.SaveDialogOptions{Title: "Сохранить копию",
 		DefaultFilename: "Копия.md", Filters: []runtime.FileFilter{{DisplayName: "Markdown", Pattern: "*.md"}}})
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == render.BrowserMode {
+		worker, err := fs.Sub(assets, "frontend/dist/render")
+		if err != nil || render.RunBrowserWorker(worker) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	base, err := os.UserCacheDir()
 	if err != nil {
 		return
@@ -53,12 +84,16 @@ func main() {
 	defer cancel()
 	initialFolder, _ := os.Getwd()
 	picker := &dialogs{initialFolder: initialFolder}
+	appAssets, err := fs.Sub(assets, "frontend/dist")
+	if err != nil {
+		return
+	}
 	_, probeErr := index.Probe(ctx, ":memory:")
 	home := filepath.Join(base, "Atlas")
 	facade := app.New(ctx, home, picker, probeErr == nil)
 	_ = wails.Run(&options.App{
 		Title: "Атлас", Width: 1440, Height: 940, MinWidth: 720, MinHeight: 540,
-		AssetServer: &assetserver.Options{Assets: assets},
+		AssetServer: &assetserver.Options{Assets: workspaceAssets{appAssets}},
 		Bind:        []interface{}{facade},
 		Windows:     &winoptions.Options{WebviewUserDataPath: filepath.Join(home, "webview")},
 		DragAndDrop: &options.DragAndDrop{DisableWebViewDrop: true},

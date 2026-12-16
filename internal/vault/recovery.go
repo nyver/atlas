@@ -88,7 +88,7 @@ func (w *Workspace) PutDraft(input DraftInput) error {
 }
 
 func (w *Workspace) putDraft(node Node, input DraftInput, intended string) error {
-	if node.Kind != "note" || !validRevision(input.BaseRevision) || !validSeq(input.EditSeq) ||
+	if !editable(node) || !validRevision(input.BaseRevision) || !validSeq(input.EditSeq) ||
 		!utf8.ValidString(input.Text) || strings.ContainsRune(input.Text, '\r') {
 		return ErrOperation
 	}

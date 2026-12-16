@@ -49,34 +49,50 @@ func imageInfo(data []byte) (image.Config, string, error) {
 }
 
 func (w *Workspace) ReadAsset(id, expected string) (Asset, error) {
-	node, err := w.node(id)
+	data, rev, err := w.readImage(id, expected, false)
 	if err != nil {
 		return Asset{}, err
-	}
-	if node.Kind != "image" {
-		return Asset{}, ErrUnsupported
-	}
-	dir, err := w.directory(path.Dir(node.Path))
-	if err != nil {
-		return Asset{}, err
-	}
-	defer dir.Close()
-	data, meta, err := boundedRead(dir, path.Base(node.Path), MaxImage)
-	if err != nil {
-		return Asset{}, err
-	}
-	if meta.ID != node.identity {
-		return Asset{}, ErrStaleNode
-	}
-	rev := revision(data)
-	if expected != "" && rev != expected {
-		return Asset{}, ErrConflict
 	}
 	config, kind, err := imageInfo(data)
 	if err != nil {
 		return Asset{}, err
 	}
 	return Asset{"image/" + kind, base64.StdEncoding.EncodeToString(data), config.Width, config.Height, rev}, nil
+}
+
+func (w *Workspace) ReadSVG(id, expected string) ([]byte, string, error) {
+	return w.readImage(id, expected, true)
+}
+
+func (w *Workspace) readImage(id, expected string, svg bool) ([]byte, string, error) {
+	node, err := w.node(id)
+	if err != nil {
+		return nil, "", err
+	}
+	if node.Kind != "image" || strings.EqualFold(path.Ext(node.Path), ".svg") != svg {
+		return nil, "", ErrUnsupported
+	}
+	dir, err := w.directory(path.Dir(node.Path))
+	if err != nil {
+		return nil, "", err
+	}
+	defer dir.Close()
+	limit := MaxImage
+	if svg {
+		limit = MaxText
+	}
+	data, meta, err := boundedRead(dir, path.Base(node.Path), limit)
+	if err != nil {
+		return nil, "", err
+	}
+	if meta.ID != node.identity {
+		return nil, "", ErrStaleNode
+	}
+	rev := revision(data)
+	if expected != "" && rev != expected {
+		return nil, "", ErrConflict
+	}
+	return data, rev, nil
 }
 
 // PickedImage reads the exact file selected in the native dialog.

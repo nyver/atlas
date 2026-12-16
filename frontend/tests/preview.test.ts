@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { renderMarkdown } from '../src/features/preview/markdown'
+import { markdownDocument, renderMarkdown } from '../src/features/preview/markdown'
 
 describe('Markdown preview', () => {
   it('escapes raw HTML and prevents remote resource loading', () => {
@@ -38,5 +38,25 @@ describe('Markdown preview', () => {
     expect(output).toContain('data-width="64"')
     expect(output.match(/data-wiki=/g)).toHaveLength(2)
     expect(output).not.toContain('secret-metadata')
+  })
+
+  it('reserves inert diagram targets and maps source lines after front matter', () => {
+    const note = [
+      '---', 'tags: [sample]', '---', '', '```mermaid', 'A --> B', '```', '',
+      '> ~~~puml', '> A -> B', '> ~~~', '', '![[Поток.mmd]] ![[Страница]] ![[Фото.svg|80]]',
+      '', '```js', '<script>ignored</script>', '```',
+    ].join('\n')
+    const output = markdownDocument(note)
+    expect(output.diagrams).toEqual([
+      { engine: 'mermaid', source: 'A --> B\n', firstLine: 6 },
+      { engine: 'plantuml', source: 'A -> B\n', firstLine: 10 },
+    ])
+    expect(output.html).toContain('data-diagram="0"')
+    expect(output.html).toContain('data-embed="Поток.mmd"')
+    expect(output.html).toContain('data-target="Страница"')
+    expect(output.html).toContain('data-image="Фото.svg"')
+    expect(output.html).toContain('data-width="80"')
+    expect(output.html).not.toContain('A --> B')
+    expect(output.html).not.toContain('<script>')
   })
 })

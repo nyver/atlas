@@ -18,6 +18,11 @@ import (
 
 func workspace(t *testing.T, data string) (*Workspace, Node) {
 	t.Helper()
+	return workspaceFile(t, "Запись.md", data)
+}
+
+func workspaceFile(t *testing.T, name, data string) (*Workspace, Node) {
+	t.Helper()
 	root, home := t.TempDir(), t.TempDir()
 	t.Cleanup(func() {
 		// A recently closed NTFS file can remain pending deletion briefly.
@@ -35,16 +40,74 @@ func workspace(t *testing.T, data string) (*Workspace, Node) {
 			}
 		}
 	})
-	putFile(t, filepath.Join(root, "Запись.md"), data)
+	putFile(t, filepath.Join(root, name), data)
 	w, err := Open(root, uuid.NewString(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	node, err := w.lookup("Запись.md")
+	node, err := w.lookup(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return w, node
+}
+
+func TestDiagramSaveAndRecovery(t *testing.T) {
+	for _, ext := range []string{".mmd", ".mermaid", ".puml", ".plantuml", ".base"} {
+		t.Run(ext, func(t *testing.T) {
+			w, node := workspaceFile(t, "Схема"+ext, "\ufeffbase\r\nline\r\n")
+			doc := readNote(t, w, node)
+			input := SaveInput{node.ID, doc.Revision, "edited\nline\n", 1, uuid.NewString(), ""}
+			if ext == ".base" {
+				if _, err := w.Save(t.Context(), input); !doc.ReadOnly || !errors.Is(err, ErrReadOnly) {
+					t.Fatalf(".base allowed editing: %v", err)
+				}
+				return
+			}
+			if doc.ReadOnly {
+				t.Fatal(doc.ReadOnlyReason)
+			}
+			if _, err := w.Save(t.Context(), input); err != nil || readDisk(t, w, node) != "\ufeffedited\r\nline\r\n" {
+				t.Fatalf("Save failed to preserve BOM and CRLF: %v", err)
+			}
+			input.OperationID = uuid.NewString()
+			if _, err := w.Save(t.Context(), input); !errors.Is(err, ErrConflict) {
+				t.Fatalf("Stale revision accepted: %v", err)
+			}
+			doc = readNote(t, w, node)
+			file := filepath.Join(w.RootPath, node.Path)
+			if err := os.Chmod(file, 0400); err != nil {
+				t.Fatal(err)
+			}
+			input = SaveInput{node.ID, doc.Revision, "submitted", 2, uuid.NewString(), ""}
+			_, saveErr := w.Save(t.Context(), input)
+			if err := os.Chmod(file, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(saveErr, ErrReadOnly) {
+				t.Fatalf("Read-only file accepted a save: %v", saveErr)
+			}
+			stop := errors.New("test interruption")
+			w.replace = func(*platform.Directory, string, string, string) error { panic(stop) }
+			input.OperationID = uuid.NewString()
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != stop {
+						t.Fatalf("Expected interruption: %v", recovered)
+					}
+				}()
+				_, _ = w.Save(t.Context(), input)
+			}()
+			reopened, err := Open(w.RootPath, w.VaultID, w.DataDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := reopened.CollectRecovery()
+			if err != nil || len(state.Drafts) != 1 || state.Drafts[0].Draft.Text != input.Text || state.Drafts[0].Status != "restore" {
+				t.Fatalf("Expected recoverable diagram draft: %+v, %v", state, err)
+			}
+		})
+	}
 }
 
 func putFile(t *testing.T, file, content string) {

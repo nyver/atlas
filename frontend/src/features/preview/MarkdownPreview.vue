@@ -1,66 +1,56 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
-import { bindings, call } from '../../bridge'
-import { renderMarkdown, slug } from './markdown'
+import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
+import type { vault } from '../../bridge'
+import { markdownDocument, slug } from './markdown'
+import VisualPreview from './VisualPreview.vue'
+import VisualEmbed from './VisualEmbed.vue'
 
-const props = defineProps<{ text: string; sessionId: string; fileId: string; scroll: number; source: boolean; tabKey: string }>()
-const emit = defineEmits<{ link: [target: string, wiki: boolean]; position: [key: string, scroll: number] }>()
+const props = defineProps<{
+  text: string; sessionId: string; fileId: string; scroll: number; source: boolean; tabKey: string
+  revision: string; dirty: boolean; editSeq: number; epoch: number
+}>()
+const emit = defineEmits<{
+  link: [target: string, wiki: boolean]; position: [key: string, scroll: number]; sourceLine: [line: number]
+  openResource: [node: vault.Node, line: number]; settings: []
+}>()
+type Attachment = { element: HTMLElement; key: string; target: string; wiki: boolean; label: string; width?: number }
+type Block = { element: HTMLElement; key: number; position: number }
+
 const root = useTemplateRef('root')
-const html = computed(() => renderMarkdown(props.text))
+const documentPreview = computed(() => markdownDocument(props.text))
+const attachments = shallowRef<Attachment[]>([])
+const blocks = shallowRef<Block[]>([])
+const diagrams = computed(() => blocks.value.flatMap(block => {
+  const descriptor = documentPreview.value.diagrams[block.position]
+  return descriptor ? [{ ...block, ...descriptor }] : []
+}))
 let generation = 0
 
-async function showImages() {
+async function findTargets() {
   const stamp = ++generation
-  const from = { sessionId: props.sessionId, fromId: props.fileId }
   await nextTick()
-  if (!root.value || stamp !== generation || props.source) return
-  const labels = Array.from(root.value.querySelectorAll<HTMLElement>('[data-image]')).slice(0, 30)
-  for (const label of labels) {
-    if (stamp !== generation) return
-    const target = label.dataset.image
-    if (!target) continue
-    try {
-      let node
-      if (label.dataset.wiki) {
-        const resolved = await call(() => bindings.ResolveDocumentLink({ ...from, target, wiki: true }))
-        if (stamp !== generation) return
-        if (resolved.state !== 'resolved' || !resolved.candidates[0]) {
-          const button = document.createElement('button')
-          button.type = 'button'
-          button.className = 'document-link'
-          button.dataset.target = target
-          button.dataset.wiki = '1'
-          button.textContent = label.textContent
-          label.replaceChildren(button)
-          continue
-        }
-        node = resolved.candidates[0].node
-      } else {
-        node = await call(() => bindings.ResolveLink({ ...from, target }))
-      }
-      if (stamp !== generation || node.kind !== 'image') continue
-      const asset = await call(() => bindings.ReadAsset({ sessionId: from.sessionId, fileId: node.id, revision: '' }))
-      if (stamp !== generation || !label.isConnected ||
-        !/^image\/(?:png|jpeg|gif|webp)$/.test(asset.mime) || typeof asset.base64 !== 'string') continue
-      const image = document.createElement('img')
-      image.alt = label.textContent ?? ''
-      image.loading = 'lazy'
-      const desired = Number(label.dataset.width)
-      image.width = desired > 0 ? Math.min(desired, 1200) : asset.width
-      image.height = Math.round(asset.height * image.width / asset.width)
-      image.src = 'data:' + asset.mime + ';base64,' + asset.base64
-      label.replaceChildren(image)
-    } catch {
-      if (stamp === generation && label.isConnected) label.append(' · недоступно')
+  if (!root.value || stamp !== generation) return
+  const assets = Array.from(root.value.querySelectorAll<HTMLElement>('[data-image],[data-embed]'))
+  const points = Array.from(root.value.querySelectorAll<HTMLElement>('[data-diagram]'))
+  attachments.value = assets.map((element, index) => {
+    const target = element.dataset.image ?? element.dataset.embed ?? ''
+    const width = Number(element.dataset.width)
+    const label = element.dataset.label ?? element.textContent ?? ''
+    if (element.dataset.label === undefined) {
+      element.dataset.label = label
+      element.textContent = ''
     }
-  }
+    return { element, key: index + ':' + target, target, wiki: element.dataset.wiki === '1', label,
+      width: Number.isSafeInteger(width) && width > 0 ? Math.min(width, 1200) : undefined }
+  })
+  blocks.value = points.map((element, index) => ({ element, key: index, position: Number(element.dataset.diagram) }))
 }
 
 onMounted(() => {
   if (root.value) root.value.scrollTop = props.scroll
-  void showImages()
+  void findTargets()
 })
-watch([html, () => props.fileId], () => { void showImages() }, { flush: 'post' })
+watch([() => documentPreview.value.html, () => props.source, () => props.fileId], () => { void findTargets() }, { flush: 'post' })
 onBeforeUnmount(() => {
   generation++
   emit('position', props.tabKey, root.value?.scrollTop ?? 0)
@@ -90,8 +80,23 @@ defineExpose({ heading })
     <article v-if="source" class="document">
       <pre><code>{{ text }}</code></pre>
     </article>
-    <!-- Markdown-It escapes raw HTML. Link and image renderers only emit local data attributes. -->
+    <!-- Markdown-It escapes raw HTML. Link, asset and diagram renderers emit only local data attributes. -->
     <!-- eslint-disable-next-line vue/no-v-html -->
-    <article v-else class="document" v-html="html" />
+    <article v-else class="document" v-html="documentPreview.html" />
+    <Teleport v-for="entry in attachments" :key="entry.key" :to="entry.element">
+      <VisualEmbed
+        :from-id="fileId" :session-id="sessionId" :target="entry.target" :wiki="entry.wiki"
+        :label="entry.label" :width="entry.width" :epoch="epoch"
+        @open="(node, line) => emit('openResource', node, line)" @settings="emit('settings')"
+      />
+    </Teleport>
+    <Teleport v-for="block in diagrams" :key="block.key" :to="block.element">
+      <VisualPreview
+        :engine="block.engine" :source="block.source" :first-line="block.firstLine"
+        :session-id="sessionId" :file-id="fileId" :revision="revision"
+        :edit-seq="editSeq" :dirty="dirty" :epoch="epoch" :label="'Схема ' + (block.position + 1)"
+        @settings="emit('settings')" @source="line => emit('sourceLine', line)"
+      />
+    </Teleport>
   </div>
 </template>

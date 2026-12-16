@@ -23,6 +23,17 @@ type AssetRequest struct {
 	Revision string `json:"revision"`
 }
 
+type VisualRequest struct {
+	LinkRequest
+	Wiki bool `json:"wiki"`
+}
+
+func (a *App) ResolveVisual(req VisualRequest) Result[vault.Node] {
+	return within(a, req.SessionRef, func(s *active) (vault.Node, error) {
+		return s.vault.ResolveVisual(req.FromID, req.Target, req.Wiki)
+	})
+}
+
 type CopyRequest struct {
 	SessionRef
 	Text string `json:"text"`

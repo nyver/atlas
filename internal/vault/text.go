@@ -55,6 +55,10 @@ func boundedRead(dir *platform.Directory, name string, maxBytes int) ([]byte, pl
 	return bytes, meta, nil
 }
 
+func editable(node Node) bool {
+	return node.Kind == "note" || (node.Kind == "source" && DiagramEngine(node.Path) != "")
+}
+
 func document(node Node, raw []byte) Document {
 	bom := bytes.HasPrefix(raw, utf8BOM)
 	content := raw
@@ -77,13 +81,13 @@ func document(node Node, raw []byte) Document {
 		eol = "LF"
 	}
 	doc := Document{FileID: node.ID, Path: node.Path, Revision: revision(raw), Text: normalized, BOM: bom,
-		EOL: eol, FinalNewline: strings.HasSuffix(normalized, "\n"), ReadOnly: node.ReadOnly || node.Kind == "source"}
+		EOL: eol, FinalNewline: strings.HasSuffix(normalized, "\n"), ReadOnly: node.ReadOnly || !editable(node)}
 	switch {
 	case !utf8.Valid(content):
 		doc.Text = strings.ToValidUTF8(normalized, "�")
 		doc.ReadOnlyReason = "Файл содержит некорректный UTF-8."
 		doc.ReadOnly = true
-	case node.Kind == "source":
+	case node.Kind == "source" && !editable(node):
 		doc.ReadOnlyReason = "Доступен просмотр исходника."
 	case node.ReadOnly:
 		doc.ReadOnlyReason = "Файл доступен только для чтения."

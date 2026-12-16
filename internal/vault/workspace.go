@@ -121,7 +121,7 @@ func objectKind(relative string, data platform.Info) string {
 		return "note"
 	case ".mmd", ".mermaid", ".puml", ".plantuml", ".base":
 		return "source"
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg":
 		return "image"
 	}
 	return "unsupported"
@@ -252,21 +252,73 @@ func (w *Workspace) Resolve(fromID, target string) (Node, error) {
 	if err != nil || (from.Kind != "note" && from.Kind != "source") {
 		return Node{}, ErrStaleNode
 	}
-	target, _, _ = strings.Cut(target, "#")
-	target, err = url.PathUnescape(target)
-	if err != nil || strings.ContainsAny(target, "\\:\x00?") || strings.HasPrefix(target, "/") {
-		return Node{}, platform.ErrBoundary
+	target, err = localTarget(target)
+	if err != nil {
+		return Node{}, err
 	}
 	if target == "" {
 		return from, nil
 	}
+	return w.lookup(path.Join(path.Dir(from.Path), target))
+}
+
+func localTarget(target string) (string, error) {
+	target, _, _ = strings.Cut(target, "#")
+	target, err := url.PathUnescape(target)
+	if err != nil || strings.ContainsAny(target, "\\:\x00?") || strings.HasPrefix(target, "/") {
+		return "", platform.ErrBoundary
+	}
 	for _, name := range strings.Split(target, "/") {
-		if name != ".." && name != "." && !allowedName(name) {
-			return Node{}, platform.ErrBoundary
+		if target != "" && name != ".." && name != "." && !allowedName(name) {
+			return "", platform.ErrBoundary
 		}
 	}
-	relative := path.Join(path.Dir(from.Path), target)
-	return w.lookup(relative)
+	return target, nil
+}
+
+// DiagramEngine identifies editable text formats that can also produce a preview.
+func DiagramEngine(relative string) string {
+	switch strings.ToLower(path.Ext(relative)) {
+	case ".mmd", ".mermaid":
+		return "mermaid"
+	case ".puml", ".plantuml":
+		return "plantuml"
+	default:
+		return ""
+	}
+}
+
+func (w *Workspace) ResolveVisual(fromID, raw string, wiki bool) (Node, error) {
+	from, err := w.node(fromID)
+	if err != nil || (from.Kind != "note" && from.Kind != "source") {
+		return Node{}, ErrStaleNode
+	}
+	if len(raw) > 4096 {
+		return Node{}, ErrExceeded
+	}
+	target, err := localTarget(raw)
+	if err != nil {
+		return Node{}, err
+	}
+	if target == "" || (objectKind(target, platform.Info{}) != "image" && DiagramEngine(target) == "") {
+		return Node{}, ErrUnsupported
+	}
+	current, err := w.lookup(from.Path)
+	if err != nil {
+		return Node{}, err
+	}
+	if current.ID != fromID {
+		return Node{}, ErrStaleNode
+	}
+	adjacent := path.Join(path.Dir(from.Path), target)
+	node, err := w.lookup(adjacent)
+	if wiki && errors.Is(err, fs.ErrNotExist) && path.Clean(target) != adjacent && !strings.HasPrefix(path.Clean(target), "../") {
+		node, err = w.lookup(path.Clean(target))
+	}
+	if err == nil && node.Kind != "image" && (node.Kind != "source" || DiagramEngine(node.Path) == "") {
+		return Node{}, ErrUnsupported
+	}
+	return node, err
 }
 
 func (w *Workspace) lookup(relative string) (Node, error) {

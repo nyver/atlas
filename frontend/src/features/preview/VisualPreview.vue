@@ -1,0 +1,150 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { bindings, BridgeError, call, explanation } from '../../bridge'
+import type { VisualEngine } from './formats'
+
+const props = defineProps<{
+  engine: VisualEngine
+  sessionId: string
+  fileId: string
+  revision: string
+  label: string
+  source?: string
+  firstLine?: number
+  editSeq?: number
+  dirty?: boolean
+  width?: number
+  epoch?: number
+}>()
+const emit = defineEmits<{ source: [line: number]; settings: [] }>()
+const root = useTemplateRef('root')
+const visible = ref(false)
+const mode = ref<'picture' | 'code'>('picture')
+const diagram = computed(() => props.engine === 'mermaid' || props.engine === 'plantuml')
+const picture = ref<{ url: string; width: number; height: number }>()
+const issue = ref<{ text: string; line: number; settings: boolean; retryable: boolean }>()
+const loading = ref(false)
+const stale = ref(false)
+let timer: ReturnType<typeof setTimeout> | undefined
+let observer: IntersectionObserver | undefined
+let job: { sessionId: string; jobId: string } | undefined
+let version = 0
+
+function displayAsset(asset: unknown) {
+  if (typeof asset !== 'object' || !asset) throw new BridgeError('INVALID_ASSET', 'Приложение вернуло неполное превью.')
+  const { mime, base64, width, height } = asset as Record<string, unknown>
+  if (typeof mime !== 'string' || !/^image\/(?:png|jpeg|gif|webp)$/.test(mime) || typeof base64 !== 'string' ||
+      !base64 || typeof width !== 'number' || typeof height !== 'number' || !Number.isSafeInteger(width) ||
+      !Number.isSafeInteger(height) || width < 1 || height < 1) {
+    throw new BridgeError('INVALID_ASSET', 'Приложение вернуло неполное превью.')
+  }
+  const displayWidth = props.width ? Math.min(props.width, 1200) : width
+  return { url: `data:${mime};base64,${base64}`, width: displayWidth, height: Math.max(1, Math.round(height * displayWidth / width)) }
+}
+
+function cancel() {
+  version++
+  clearTimeout(timer)
+  timer = undefined
+  if (job) {
+    const active = job
+    job = undefined
+    void call(() => bindings.CancelPreview(active)).catch(() => {})
+  }
+  loading.value = false
+}
+
+function failure(cause: unknown, line = 0) {
+  const bridgeError = cause instanceof BridgeError ? cause : undefined
+  issue.value = { text: explanation(cause), line, retryable: bridgeError?.retryable ?? false,
+    settings: ['JAVA_UNAVAILABLE', 'PLANTUML_UNAVAILABLE', 'GRAPHVIZ_UNAVAILABLE', 'RENDER_CONFIG'].includes(bridgeError?.code ?? '') }
+}
+
+async function load(stamp: number) {
+  const { sessionId, fileId, revision, engine } = props
+  try {
+    if (engine === 'image') {
+      const asset = await call(() => bindings.ReadAsset({ sessionId, fileId, revision }))
+      if (stamp === version) picture.value = displayAsset(asset)
+    } else {
+      const source = props.source ?? ''
+      const editSeq = props.editSeq ?? 0
+      const sourceHash = source ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source))),
+        value => value.toString(16).padStart(2, '0')).join('') : ''
+      if (stamp !== version) return
+      const nextJob = { sessionId, jobId: crypto.randomUUID() }
+      job = nextJob
+      const response = await call(() => bindings.RenderDiagram({ ...nextJob, fileId, revision: props.dirty ? '' : revision,
+        engine, source, sourceHash, firstLine: props.firstLine ?? 0, editSeq, dirty: props.dirty ?? false, theme: 'default', scale: 1 }))
+      if (stamp !== version) return
+      if (response.jobId !== nextJob.jobId || response.editSeq !== editSeq || (sourceHash && response.sourceHash !== sourceHash)) {
+        throw new BridgeError('INVALID_ASSET', 'Ответ предпросмотра устарел.', true)
+      }
+      if (response.diagnostic) {
+        const { code, message, retryable } = response.diagnostic
+        failure(new BridgeError(code, message, retryable), response.line)
+        return
+      }
+      picture.value = displayAsset(response.asset)
+    }
+    if (stamp === version) stale.value = false
+  } catch (reason) {
+    if (stamp === version) failure(reason)
+  } finally {
+    if (stamp === version) {
+      job = undefined
+      loading.value = false
+    }
+  }
+}
+
+function schedule(delay = 500) {
+  cancel()
+  if (!visible.value || mode.value !== 'picture') return
+  issue.value = undefined
+  loading.value = true
+  const stamp = version
+  timer = setTimeout(() => { void load(stamp) }, delay)
+}
+
+watch(() => [props.sessionId, props.fileId, props.engine], () => {
+  picture.value = undefined
+  stale.value = false
+  issue.value = undefined
+})
+watch(() => [props.revision, props.source, props.editSeq, props.firstLine, props.epoch], () => {
+  stale.value = Boolean(picture.value)
+})
+watch(() => [visible.value, mode.value, props.sessionId, props.fileId, props.engine, props.revision,
+  props.source, props.firstLine, props.editSeq, props.dirty, props.width, props.epoch], () => schedule())
+onMounted(() => {
+  if (!root.value || typeof IntersectionObserver === 'undefined') {
+    visible.value = true
+    return
+  }
+  observer = new IntersectionObserver(([entry]) => { visible.value = entry.isIntersecting },
+    { root: root.value.closest('.preview-scroll'), rootMargin: '360px' })
+  observer.observe(root.value)
+})
+onBeforeUnmount(() => { observer?.disconnect(); cancel() })
+</script>
+
+<template>
+  <span ref="root" class="visual-preview" :aria-label="label">
+    <span v-if="diagram" class="row-actions visual-controls">
+      <button type="button" class="ghost" :aria-pressed="mode === 'code'" @click="mode = 'code'">Код</button>
+      <button type="button" class="ghost" :aria-pressed="mode === 'picture'" @click="mode = 'picture'">Схема</button>
+      <button type="button" class="link-button" @click="emit('source', issue?.line || firstLine || 1)">К исходнику</button>
+    </span>
+    <code v-if="diagram && (mode === 'code' || (issue && !picture))" class="diagram-code">{{ source }}</code>
+    <img v-if="mode === 'picture' && picture" :src="picture.url" :alt="label" :width="picture.width" :height="picture.height">
+    <span v-if="mode === 'picture' && stale && picture" class="visual-status" role="status">Предпросмотр устарел</span>
+    <span v-if="loading" class="visual-status" role="status">Построение предпросмотра…</span>
+    <span v-if="issue" class="visual-status" role="status">
+      <span>{{ issue.text }}</span>
+      <button v-if="issue.line" type="button" class="link-button" @click="emit('source', issue.line)">Строка {{ issue.line }}</button>
+      <button v-if="issue.settings" type="button" class="link-button" @click="emit('settings')">Настройки рендереров</button>
+      <button v-if="issue.retryable" type="button" class="link-button" @click="schedule(0)">Повторить</button>
+    </span>
+  </span>
+</template>

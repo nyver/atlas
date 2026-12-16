@@ -9,6 +9,7 @@ import (
 
 	"atlas/internal/index"
 	"atlas/internal/platform"
+	"atlas/internal/render"
 	"atlas/internal/search"
 	"atlas/internal/session"
 	"atlas/internal/vault"
@@ -41,11 +42,13 @@ type App struct {
 }
 
 type active struct {
-	id     string
-	ctx    context.Context
-	cancel context.CancelFunc
-	vault  *vault.Workspace
-	index  *index.Service
+	id       string
+	ctx      context.Context
+	cancel   context.CancelFunc
+	vault    *vault.Workspace
+	index    *index.Service
+	renders  *render.Queue
+	previews *render.Cache
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
@@ -65,6 +68,7 @@ func Shutdown(a *App) {
 
 func (s *active) stop() {
 	s.cancel()
+	s.renders.Close()
 	if s.index != nil {
 		s.index.Close()
 	}
@@ -97,6 +101,30 @@ func result[T any](value T, err error) Result[T] {
 func failureFor(err error) Failure {
 	var syntax search.SyntaxError
 	switch {
+	case errors.Is(err, render.ErrTimeout):
+		return Failure{"RENDER_TIMEOUT", "Не удалось построить схему за отведённое время.", true}
+	case errors.Is(err, render.ErrCancelled):
+		return Failure{"RENDER_CANCELLED", "Показ отменён.", true}
+	case errors.Is(err, render.ErrBusy):
+		return Failure{"RENDER_BUSY", "Очередь предпросмотра занята. Повторите показ.", true}
+	case errors.Is(err, render.ErrJava):
+		return Failure{"JAVA_UNAVAILABLE", "Выберите доступную Java в настройках рендереров.", false}
+	case errors.Is(err, render.ErrJAR):
+		return Failure{"PLANTUML_UNAVAILABLE", "Выберите и проверьте доверенный PlantUML JAR в настройках.", false}
+	case errors.Is(err, render.ErrGraphviz):
+		return Failure{"GRAPHVIZ_UNAVAILABLE", "Для этой схемы требуется Graphviz. Проверьте путь к dot.exe в настройках.", false}
+	case errors.Is(err, render.ErrToolPath):
+		return Failure{"RENDER_TOOL_PATH", "Выберите локальный файл инструмента вне рабочей папки.", false}
+	case errors.Is(err, render.ErrConfig):
+		return Failure{"RENDER_CONFIG", "Версия настроек рендереров недоступна.", false}
+	case errors.Is(err, render.ErrLimit):
+		return Failure{"LIMIT", "Превышен допустимый размер или лимит предпросмотра.", false}
+	case errors.Is(err, render.ErrSyntax):
+		return Failure{"RENDER_SYNTAX", "Проверьте синтаксис схемы.", false}
+	case errors.Is(err, render.ErrSVG):
+		return Failure{"UNSUPPORTED_SVG", "Безопасное превью этого SVG недоступно.", false}
+	case errors.Is(err, render.ErrEngine):
+		return Failure{"RENDER_UNAVAILABLE", "Локальный предпросмотр недоступен. Повторите показ.", true}
 	case errors.As(err, &syntax):
 		return Failure{"INVALID_QUERY", fmt.Sprintf("Закройте кавычку в позиции %d.", syntax.Position), false}
 	case errors.Is(err, search.ErrQuery):
@@ -224,7 +252,7 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 	if a.current != nil {
 		a.current.stop()
 	}
-	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w}
+	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w, renders: render.NewQueue(ctx), previews: render.NewCache(w.DataDir)}
 	layout := w.ReadLayout()
 	initial := layout.ActiveID
 	if initial == "" {

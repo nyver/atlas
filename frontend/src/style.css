@@ -136,6 +136,16 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .result-snippet { overflow-wrap: anywhere; white-space: pre-line; }
 .result-snippet mark { background: #dcd7ff; color: inherit; border-radius: 2px; }
 .asset-label img, .image-area img { max-width: 100%; height: auto; object-fit: contain; }
+.visual-preview, .visual-embed, .diagram-placeholder { display: block; min-height: 1.5em; max-width: 100%; }
+.visual-preview img { display: block; max-width: 100%; height: auto; object-fit: contain; }
+.image-area .visual-preview img { margin-inline: auto; }
+.visual-controls { flex-wrap: wrap; margin-block: 4px; }
+.visual-controls [aria-pressed="true"] { color: var(--accent); background: var(--nav); }
+.diagram-code { display: block; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.visual-status { display: block; color: var(--muted); font-size: 13px; }
+.visual-status .link-button { margin-inline-start: 6px; }
+.renderer-option { display: grid; gap: 5px; margin-block: 12px; }
+.renderer-path { color: var(--muted); overflow-wrap: anywhere; }
 .standalone-image { min-height: 0; overflow: auto; }
 .image-area { padding: 28px; text-align: center; }
 .conflict { background: #fff7eb; border-bottom: 1px solid #e8ceb0; padding: 9px 16px; }

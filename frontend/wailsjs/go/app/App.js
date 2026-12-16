@@ -10,6 +10,14 @@ export function Cancel(arg1) {
   return window['go']['app']['App']['Cancel'](arg1);
 }
 
+export function CancelPreview(arg1) {
+  return window['go']['app']['App']['CancelPreview'](arg1);
+}
+
+export function ChooseRendererTool(arg1) {
+  return window['go']['app']['App']['ChooseRendererTool'](arg1);
+}
+
 export function ChooseVault(arg1) {
   return window['go']['app']['App']['ChooseVault'](arg1);
 }
@@ -86,6 +94,14 @@ export function RefreshFile(arg1) {
   return window['go']['app']['App']['RefreshFile'](arg1);
 }
 
+export function RenderDiagram(arg1) {
+  return window['go']['app']['App']['RenderDiagram'](arg1);
+}
+
+export function RendererSettings(arg1) {
+  return window['go']['app']['App']['RendererSettings'](arg1);
+}
+
 export function ResolveDocumentLink(arg1) {
   return window['go']['app']['App']['ResolveDocumentLink'](arg1);
 }
@@ -96,6 +112,10 @@ export function ResolveDraft(arg1) {
 
 export function ResolveLink(arg1) {
   return window['go']['app']['App']['ResolveLink'](arg1);
+}
+
+export function ResolveVisual(arg1) {
+  return window['go']['app']['App']['ResolveVisual'](arg1);
 }
 
 export function SaveCopy(arg1) {
@@ -112,4 +132,8 @@ export function SaveLayout(arg1) {
 
 export function Search(arg1) {
   return window['go']['app']['App']['Search'](arg1);
+}
+
+export function VerifyRendererTools(arg1) {
+  return window['go']['app']['App']['VerifyRendererTools'](arg1);
 }

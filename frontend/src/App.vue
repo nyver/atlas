@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { bindings, BridgeError, call, explanation, onClose, type app, type vault } from './bridge'
 import { useWorkspace, type Tab } from './features/workspace/store'
 import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
 import SourceEditor from './features/editor/SourceEditor.vue'
 import MarkdownPreview from './features/preview/MarkdownPreview.vue'
+import VisualPreview from './features/preview/VisualPreview.vue'
+import RendererSettings from './features/preview/RendererSettings.vue'
+import { diagramEngine, visualEngine } from './features/preview/formats'
 import SearchDialog from './features/search/SearchDialog.vue'
 import NoteLinks from './features/search/NoteLinks.vue'
 import { useIndexStatus } from './features/search/indexStatus'
@@ -17,7 +20,10 @@ const preview = useTemplateRef('preview')
 const dialog = useTemplateRef('dialog')
 const explorerOpen = ref(true)
 const recoveryOpen = ref(false)
-const inspectedImage = ref<{ filename: string; url: string }>()
+const inspectedImage = ref<vault.Node>()
+const imageEngine = computed(() => inspectedImage.value && visualEngine(inspectedImage.value.path) === 'svg' ? 'svg' : 'image')
+const rendererSettingsOpen = ref(false)
+const renderEpoch = ref(0)
 const searchMode = ref<'search' | 'names' | 'filters'>()
 const noteLinksOpen = ref(false)
 const choices = ref<app.LinkedTarget[]>([])
@@ -25,6 +31,8 @@ const wikiChoice = ref<{ tabKey: string; fragment: string }>()
 const canInsertChoice = computed(() => wikiChoice.value?.tabKey === current.value?.key &&
   current.value && !current.value.base.readOnly && new Set(choices.value.map(item => item.node.path)).size > 1)
 const { status: indexStatus, snapshot: refreshIndex } = useIndexStatus(computed(() => active.value?.sessionId ?? ''))
+const previewEpoch = computed(() => renderEpoch.value + (indexStatus.value?.generation ?? 0))
+watch(() => active.value?.sessionId, () => { rendererSettingsOpen.value = false })
 const indexLabel = computed(() => {
   if (!active.value) return 'Папка не выбрана'
   if (!active.value.fts5) return 'SQLite FTS5 недоступен'
@@ -45,6 +53,7 @@ const editorState = computed(() => {
   return store.state(tab)
 })
 const content = computed(() => editorState.value?.doc.toString() ?? '')
+const currentDiagram = computed(() => current.value && diagramEngine(current.value.path))
 const recoveryCount = computed(() => (recovery.value?.drafts.length ?? 0) + (recovery.value?.uncertain.length ?? 0) + (recovery.value?.unreadable ?? 0))
 
 interface Modal {
@@ -172,15 +181,8 @@ async function closeVault(quit = false) {
 }
 
 async function openNode(node: vault.Node, line = 0) {
-  const ref = store.sessionRef()
   if (node.kind === 'image') {
-    try {
-      const asset = await call(() => bindings.ReadAsset({ ...ref, fileId: node.id, revision: '' }))
-      if (ref.sessionId !== active.value?.sessionId || !/^image\/(?:png|jpeg|gif|webp)$/.test(asset.mime)) return
-      inspectedImage.value = { filename: node.name, url: 'data:' + asset.mime + ';base64,' + asset.base64 }
-    } catch (reason) {
-      error.value = explanation(reason)
-    }
+    inspectedImage.value = node
   } else if (node.kind === 'note' || node.kind === 'source') {
     inspectedImage.value = undefined
     const tab = await store.openFile(node.id)
@@ -250,10 +252,10 @@ async function insertExactChoice(choice: app.LinkedTarget) {
   wikiChoice.value = undefined
 }
 
-async function goToLine(line: number) {
+async function goToLine(line: number, saved = true) {
   const tab = current.value
   if (!tab || line < 1) return
-  if (tab.dirty) notice.value = 'Номер строки относится к сохранённой версии.'
+  if (tab.dirty && saved) notice.value = 'Номер строки относится к сохранённой версии.'
   tab.mode = 'edit'
   await nextTick()
   if (current.value?.key === tab.key) editor.value?.reveal(line)
@@ -328,7 +330,7 @@ async function save() {
 
 async function importImage(file?: File) {
   const tab = current.value
-  if (!tab || tab.base.readOnly || tab.missing) return
+  if (!tab || tab.base.readOnly || tab.missing || !/\.m(?:d|arkdown)$/i.test(tab.path)) return
   if (file && file.size > 25 * 1024 * 1024) {
     error.value = 'Изображение больше 25 МиБ.'
     return
@@ -461,6 +463,7 @@ onBeforeUnmount(() => {
       <button v-if="active?.fts5" class="button global-search" aria-label="Поиск" title="Ctrl+K" @click="searchMode = 'search'">Поиск <kbd>Ctrl+K</kbd></button>
       <div class="top-actions">
         <button v-if="active" class="ghost" :aria-pressed="explorerOpen" @click="explorerOpen = !explorerOpen">Файлы</button>
+        <button v-if="active" class="ghost" @click="rendererSettingsOpen = true">Рендереры</button>
         <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="recoveryOpen = !recoveryOpen; if (recoveryOpen) store.loadRecovery()">
           Восстановление<span v-if="recoveryCount"> · {{ recoveryCount }}</span>
         </button>
@@ -545,8 +548,13 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-else-if="inspectedImage" class="standalone-image">
-          <div class="document-toolbar"><span>{{ inspectedImage.filename }}</span><button class="ghost" @click="inspectedImage = undefined">Закрыть</button></div>
-          <div class="image-area"><img :src="inspectedImage.url" :alt="inspectedImage.filename"></div>
+          <div class="document-toolbar"><span>{{ inspectedImage.name }}</span><button class="ghost" @click="inspectedImage = undefined">Закрыть</button></div>
+          <div class="image-area">
+            <VisualPreview
+              :key="inspectedImage.id" :engine="imageEngine" :session-id="active.sessionId" :file-id="inspectedImage.id"
+              revision="" :label="inspectedImage.name" :epoch="previewEpoch"
+            />
+          </div>
         </section>
 
         <template v-else-if="current && editorState">
@@ -560,7 +568,7 @@ onBeforeUnmount(() => {
                 <button class="split-mode" :aria-pressed="current.mode === 'split'" @click="setMode('split')">Рядом</button>
               </div>
               <button v-else-if="current.mode !== 'read'" class="ghost" @click="setMode('read')">Чтение</button>
-              <button v-if="!current.base.readOnly" class="ghost attachment-button" @click="importImage()">Вставить изображение</button>
+              <button v-if="!current.base.readOnly && /\.m(?:d|arkdown)$/i.test(current.path)" class="ghost attachment-button" @click="importImage()">Вставить изображение</button>
               <button
                 v-if="!current.base.readOnly" class="button primary" title="Ctrl+S"
                 :disabled="!current.dirty || current.saving || !!current.disk || current.missing || current.uncertain"
@@ -609,12 +617,24 @@ onBeforeUnmount(() => {
               @position="(key, scroll) => store.rememberScroll(key, 'editorScroll', scroll)"
               @paste-image="importImage"
             />
+            <div v-if="current.mode !== 'edit' && currentDiagram" class="preview-scroll">
+              <article class="document">
+                <VisualPreview
+                  :key="current.key" :engine="currentDiagram" :source="content" :label="current.path"
+                  :session-id="active.sessionId" :file-id="current.fileId" :revision="current.base.revision"
+                  :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
+                  @source="line => goToLine(line, false)" @settings="rendererSettingsOpen = true"
+                />
+              </article>
+            </div>
             <MarkdownPreview
-              v-if="current.mode !== 'edit'" :key="current.key" ref="preview"
-              :text="content" :source="current.base.readOnly && !/\.m(?:d|arkdown)$/i.test(current.path)"
+              v-else-if="current.mode !== 'edit'" :key="current.key" ref="preview"
+              :text="content" :source="!/\.m(?:d|arkdown)$/i.test(current.path)"
               :session-id="active.sessionId" :file-id="current.fileId" :scroll="current.previewScroll" :tab-key="current.key"
+              :revision="current.base.revision" :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
               @position="(key, scroll) => store.rememberScroll(key, 'previewScroll', scroll)"
-              @link="follow"
+              @link="follow" @source-line="line => goToLine(line, false)" @open-resource="openNode"
+              @settings="rendererSettingsOpen = true"
             />
           </div>
           <NoteLinks
@@ -642,6 +662,10 @@ onBeforeUnmount(() => {
       :scope-id="selectedFolder === active.rootId ? '' : selectedFolder"
       :generation="indexStatus?.generation ?? 0" @close="searchMode = undefined"
       @open="(hit, query, namesOnly) => openReference(hit.fileId, hit.revision, hit.line, query, namesOnly)"
+    />
+    <RendererSettings
+      v-if="active && rendererSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
+      @close="rendererSettingsOpen = false" @changed="renderEpoch++"
     />
     <dialog ref="dialog" class="dialog" aria-labelledby="modal-title" @cancel.prevent="answer('cancel')">
       <form v-if="modal" @submit.prevent="answer('primary')">

@@ -6,6 +6,10 @@ export function Backlinks(arg1:app.FileRequest):Promise<app.Result_atlas_interna
 
 export function Cancel(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
+export function CancelPreview(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function ChooseRendererTool(arg1:app.ToolRequest):Promise<app.Result_atlas_internal_app_RendererSettings_>;
+
 export function ChooseVault(arg1:app.ChooseRequest):Promise<app.Result_atlas_internal_app_OpenResponse_>;
 
 export function CloseVault(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_Done_>;
@@ -44,11 +48,17 @@ export function RecentProfiles():Promise<app.Result___atlas_internal_session_Rec
 
 export function RefreshFile(arg1:app.FileRequest):Promise<app.Result_atlas_internal_vault_Document_>;
 
+export function RenderDiagram(arg1:app.PreviewRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
+
+export function RendererSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_RendererSettings_>;
+
 export function ResolveDocumentLink(arg1:app.ResolveDocumentRequest):Promise<app.Result_atlas_internal_app_LinkedResponse_>;
 
 export function ResolveDraft(arg1:app.ResolveDraftRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function ResolveLink(arg1:app.LinkRequest):Promise<app.Result_atlas_internal_vault_Node_>;
+
+export function ResolveVisual(arg1:app.VisualRequest):Promise<app.Result_atlas_internal_vault_Node_>;
 
 export function SaveCopy(arg1:app.CopyRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
@@ -57,3 +67,5 @@ export function SaveFile(arg1:app.SaveRequest):Promise<app.Result_atlas_internal
 export function SaveLayout(arg1:app.LayoutRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function Search(arg1:app.SearchRequest):Promise<app.Result_atlas_internal_app_SearchResponse_>;
+
+export function VerifyRendererTools(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_RendererSettings_>;

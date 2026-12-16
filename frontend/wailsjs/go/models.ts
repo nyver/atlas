@@ -529,6 +529,80 @@ export namespace app {
 	        this.operationId = source["operationId"];
 	    }
 	}
+	export class PreviewRequest {
+	    sessionId: string;
+	    fileId: string;
+	    jobId: string;
+	    engine: string;
+	    source: string;
+	    sourceHash: string;
+	    revision: string;
+	    firstLine: number;
+	    editSeq: number;
+	    theme: string;
+	    scale: number;
+	    dirty: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new PreviewRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.fileId = source["fileId"];
+	        this.jobId = source["jobId"];
+	        this.engine = source["engine"];
+	        this.source = source["source"];
+	        this.sourceHash = source["sourceHash"];
+	        this.revision = source["revision"];
+	        this.firstLine = source["firstLine"];
+	        this.editSeq = source["editSeq"];
+	        this.theme = source["theme"];
+	        this.scale = source["scale"];
+	        this.dirty = source["dirty"];
+	    }
+	}
+	export class PreviewResponse {
+	    jobId: string;
+	    sourceHash: string;
+	    editSeq: number;
+	    line: number;
+	    asset?: vault.Asset;
+	    diagnostic?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new PreviewResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.jobId = source["jobId"];
+	        this.sourceHash = source["sourceHash"];
+	        this.editSeq = source["editSeq"];
+	        this.line = source["line"];
+	        this.asset = this.convertValues(source["asset"], vault.Asset);
+	        this.diagnostic = this.convertValues(source["diagnostic"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class PutDraftRequest {
 	    sessionId: string;
 	    fileId: string;
@@ -559,6 +633,26 @@ export namespace app {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.vaultId = source["vaultId"];
+	    }
+	}
+	export class RendererSettings {
+	    java: string;
+	    jar: string;
+	    graphviz: string;
+	    version: string;
+	    unavailable: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new RendererSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.java = source["java"];
+	        this.jar = source["jar"];
+	        this.graphviz = source["graphviz"];
+	        this.version = source["version"];
+	        this.unavailable = source["unavailable"];
 	    }
 	}
 	export class ResolveDocumentRequest {
@@ -812,6 +906,74 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.value = this.convertValues(source["value"], OpenResponse);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_PreviewResponse_ {
+	    ok: boolean;
+	    value?: PreviewResponse;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_PreviewResponse_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], PreviewResponse);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_RendererSettings_ {
+	    ok: boolean;
+	    value?: RendererSettings;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_RendererSettings_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], RendererSettings);
 	        this.error = this.convertValues(source["error"], Failure);
 	    }
 	
@@ -1290,6 +1452,40 @@ export namespace app {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionId = source["sessionId"];
+	    }
+	}
+	export class ToolRequest {
+	    sessionId: string;
+	    kind: string;
+	    clear: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ToolRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.kind = source["kind"];
+	        this.clear = source["clear"];
+	    }
+	}
+	export class VisualRequest {
+	    sessionId: string;
+	    fromId: string;
+	    target: string;
+	    wiki: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new VisualRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.fromId = source["fromId"];
+	        this.target = source["target"];
+	        this.wiki = source["wiki"];
 	    }
 	}
 

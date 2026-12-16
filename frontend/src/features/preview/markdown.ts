@@ -1,4 +1,8 @@
 import MarkdownIt from 'markdown-it'
+import { visualEngine, type DiagramEngine } from './formats'
+
+export type FencePreview = { engine: DiagramEngine; source: string; firstLine: number }
+type PreviewEnvironment = { diagrams: FencePreview[] }
 
 const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false })
 
@@ -31,9 +35,10 @@ markdown.inline.ruler.before('link', 'atlas_wiki', (state, silent) => {
     const token = state.push('atlas_wiki', '', 0)
     token.content = label || target
     token.attrSet('target', target)
-    if (startsImage && /\.(?:png|jpe?g|gif|webp)$/i.test(target)) {
-      token.attrSet('image', '1')
-      if (/^[1-9][0-9]{0,3}$/.test(label)) {
+    const engine = startsImage && visualEngine(target)
+    if (engine) {
+      token.attrSet(engine === 'image' || engine === 'svg' ? 'image' : 'diagram', '1')
+      if (token.attrGet('image') && /^[1-9][0-9]{0,3}$/.test(label)) {
         token.attrSet('width', String(Math.min(Number(label), 1200)))
         token.content = target
       }
@@ -51,6 +56,7 @@ markdown.renderer.rules.atlas_wiki = (tokens, index) => {
     const width = Number(token.attrGet('width')) || 0
     return '<span class="asset-label" data-image="' + target + '" data-wiki="1" data-width="' + width + '">' + text + '</span>'
   }
+  if (token.attrGet('diagram')) return '<span class="asset-label" data-embed="' + target + '" data-wiki="1">' + text + '</span>'
   return '<button type="button" class="document-link" data-wiki="1" data-target="' + target + '">' + text + '</button>'
 }
 
@@ -76,10 +82,24 @@ markdown.renderer.rules.image = (tokens, index) => {
   const token = tokens[index]
   const target = String(token.attrGet('src') ?? '')
   const label = markdown.utils.escapeHtml(token.content || 'Изображение')
-  if (!internal(target) || !/\.(?:png|jpe?g|gif|webp)$/i.test(target)) {
+  const engine = internal(target) && visualEngine(target)
+  if (engine !== 'image' && engine !== 'svg') {
     return '<span class="asset-label">Изображение: ' + label + '</span>'
   }
   return '<span class="asset-label" data-image="' + markdown.utils.escapeHtml(target) + '">' + label + '</span>'
+}
+
+const renderFence = markdown.renderer.rules.fence
+markdown.renderer.rules.fence = (tokens, index, options, environment, renderer) => {
+  const token = tokens[index]
+  const info = token.info.trim().split(/\s+/u)[0].toLowerCase()
+  const engine = info === 'puml' ? 'plantuml' : info
+  const diagrams = (environment as PreviewEnvironment | undefined)?.diagrams
+  if ((engine !== 'mermaid' && engine !== 'plantuml') || !token.map || !diagrams) {
+    return renderFence?.(tokens, index, options, environment, renderer) ?? ''
+  }
+  const position = diagrams.push({ engine, source: token.content, firstLine: token.map[0] + 2 }) - 1
+  return '<span class="diagram-placeholder" data-diagram="' + position + '"></span>\n'
 }
 
 markdown.renderer.rules.heading_open = (tokens, index, options, _env, renderer) => {
@@ -87,7 +107,7 @@ markdown.renderer.rules.heading_open = (tokens, index, options, _env, renderer) 
   return renderer.renderToken(tokens, index, options)
 }
 
-export function renderMarkdown(text: string) {
+export function markdownDocument(text: string) {
   const lines = text.split('\n')
   if (lines[0]?.trimEnd() === '---') {
     let bytes = 0
@@ -100,5 +120,10 @@ export function renderMarkdown(text: string) {
       bytes += new TextEncoder().encode(lines[at]).length + 1
     }
   }
-  return markdown.render(lines.join('\n'))
+  const diagrams: FencePreview[] = []
+  return { html: markdown.render(lines.join('\n'), { diagrams }), diagrams }
+}
+
+export function renderMarkdown(text: string) {
+  return markdownDocument(text).html
 }

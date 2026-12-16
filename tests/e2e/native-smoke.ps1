@@ -1,4 +1,7 @@
-param([string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly)
+param(
+    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly,
+    [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion
+)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -74,11 +77,17 @@ public static class AtlasSmokeWindow {
 '@
 
 function Wait-For([scriptblock]$Probe, [string]$Message) {
-    $deadline = (Get-Date).AddSeconds(12)
+    $seconds = if ($VisualOnly) { 24 } else { 12 }
+    $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
         $result = & $Probe
         if ($result) { return $result }
         Start-Sleep -Milliseconds 100
+    }
+    if ($VisualOnly -and $window) {
+        $snapshot = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { if ($_.Current.Name) { "$($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" } }
+        Write-Host ($snapshot -join "`n")
     }
     throw $Message
 }
@@ -129,10 +138,55 @@ $root = Join-Path ([System.IO.Path]::GetTempPath()) ('atlas-smoke-' + [guid]::Ne
 $vaultPath = Join-Path $root 'vault'
 $profilePath = Join-Path $root 'local'
 $atlas = $null
+$network = $null
 $originalLocal = $env:LOCALAPPDATA
 try {
     New-Item -ItemType Directory -Path $root, $profilePath | Out-Null
     Copy-Item -LiteralPath (Resolve-Path -LiteralPath 'tests/fixtures/training').Path -Destination $vaultPath -Recurse
+    if ($VisualOnly) {
+        if (-not $Java -or -not $PlantUML -or -not $PlantUMLVersion) { throw 'T08 requires Java, PlantUML and PlantUMLVersion' }
+        $network = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $network.Start()
+        $endpoint = "http://127.0.0.1:$($network.LocalEndpoint.Port)/preview-check"
+        $utf8 = [Text.UTF8Encoding]::new($false)
+        $fixture = @'
+---
+title: Встроенные схемы
+---
+# Встроенные схемы
+
+```mermaid
+flowchart LR
+  A[Первый] --> B[Второй]
+```
+
+```puml
+Alice -> Bob: Пример
+```
+
+![[Схемы/Поток.mmd]]
+'@
+        [IO.File]::WriteAllText((Join-Path $vaultPath '01 Встроенные.md'), $fixture, $utf8)
+        $broken = @'
+---
+title: Ошибка схемы
+---
+# Ошибка схемы
+```puml
+participant Bob
+Alice -> Bob: Привет
+invalid declaration xx
+```
+'@
+        [IO.File]::WriteAllText((Join-Path $vaultPath '02 Ошибка.md'), $broken, $utf8)
+        [IO.File]::WriteAllText((Join-Path $vaultPath 'Требует Graphviz.puml'), "@startdot`ndigraph G {`nA -> B`n}`n@enddot", $utf8)
+        $asset = @"
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><image href="$endpoint"/><rect width="64" height="32" fill="#5447bd"/></svg>
+"@
+        [IO.File]::WriteAllText((Join-Path $vaultPath 'Вложения/Контур.svg'), $asset, $utf8)
+        [IO.File]::WriteAllText((Join-Path $vaultPath 'Большой.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="20000"/>', $utf8)
+        [IO.File]::AppendAllText((Join-Path $vaultPath '00 Главная.md'), "`n![Внешняя]($endpoint)`n", $utf8)
+    }
     $before = Read-TreeHashes $vaultPath
     $env:LOCALAPPDATA = $profilePath
     $atlas = Start-Process -FilePath (Resolve-Path -LiteralPath $AtlasExe).Path -WorkingDirectory $vaultPath -PassThru
@@ -163,6 +217,60 @@ try {
     Wait-For { Find-UI 'Решение о периоде' ([System.Windows.Automation.ControlType]::Button) } 'The selected Markdown fixture did not appear in WebView2' | Out-Null
     if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'Viewing changed the fixture' }
     'PASS native WebView2 -> Wails -> Go -> NTFS read and T01 hashes'
+
+    if ($VisualOnly) {
+        $image = [System.Windows.Automation.ControlType]::Image
+        $text = [System.Windows.Automation.ControlType]::Text
+        Wait-For { Find-UI 'Контур календаря' $image } 'Embedded rasterized SVG did not appear' | Out-Null
+        Click-UI 'Большой.svg'
+        Wait-For { Find-UI 'Превышен допустимый размер или лимит предпросмотра.' $text } 'Oversized SVG was not rejected' | Out-Null
+        Click-UI 'Схемы'
+        Click-UI 'Поток.mmd'
+        Wait-For { Find-UI 'Схемы/Поток.mmd' $image } 'Standalone Mermaid did not render without Java' | Out-Null
+        Click-UI 'Запрос.puml'
+        Wait-For { Find-UI 'Выберите доступную Java в настройках рендереров.' $text } 'Missing Java was not reported' | Out-Null
+        Wait-For { Find-UI 'Настройки рендереров' ([System.Windows.Automation.ControlType]::Button) } 'Missing Java did not offer settings' | Out-Null
+        Click-UI 'Рендереры'
+        Wait-For { Find-UI 'Проверить инструменты' ([System.Windows.Automation.ControlType]::Button) } 'Renderer settings did not open' | Out-Null
+        Click-UI 'Закрыть'
+        'PASS native SVG, Mermaid without Java and local settings entry'
+
+        $profile = Join-Path (Join-Path $profilePath 'Atlas/vaults') $opened[0].vaultId
+        $config = @{
+            schemaVersion = 1
+            renderers = @{
+                java = (Resolve-Path -LiteralPath $Java).Path
+                jar = (Resolve-Path -LiteralPath $PlantUML).Path
+                jarHash = (Get-FileHash -LiteralPath $PlantUML -Algorithm SHA256).Hash.ToLowerInvariant()
+                jarVersion = $PlantUMLVersion
+            }
+        } | ConvertTo-Json -Depth 4
+        [IO.File]::WriteAllText((Join-Path $profile 'config.json'), $config, $utf8)
+        Click-UI 'Рендереры'
+        Click-UI 'Проверить инструменты'
+        Wait-For { Find-UI "PlantUML $PlantUMLVersion проверен." $text } 'PlantUML could not be verified in the renderer settings' | Out-Null
+        Click-UI 'Закрыть'
+        Click-UI '01 Встроенные.md'
+        Wait-For { Find-UI 'Схема 1' $image } 'Embedded Mermaid did not render' | Out-Null
+        Wait-For { Find-UI 'Схема 2' $image } 'Embedded PlantUML did not render' | Out-Null
+        Wait-For { Find-UI 'Схемы/Поток.mmd' $image } 'Wiki diagram attachment did not render' | Out-Null
+        Click-UI 'Запрос.puml'
+        Wait-For { Find-UI 'Схемы/Запрос.puml' $image } 'Standalone PlantUML did not render' | Out-Null
+        Click-UI '02 Ошибка.md'
+        Wait-For { Find-UI 'Строка 8' ([System.Windows.Automation.ControlType]::Button) } 'Syntax error did not point to source line 8' | Out-Null
+        Click-UI 'Строка 8'
+        Wait-For { Find-UI 'Исходник заметки' ([System.Windows.Automation.ControlType]::Edit) } 'Syntax error did not open source' | Out-Null
+        Click-UI 'Требует Graphviz.puml'
+        Wait-For { Find-UI 'Для этой схемы требуется Graphviz. Проверьте путь к dot.exe в настройках.' $text } 'Missing Graphviz was not reported' | Out-Null
+        if ($network.Pending()) { throw 'The preview made an unexpected network connection' }
+        if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'A4 preview changed the synthetic fixture' }
+        'PASS T08 separate and embedded diagrams, wiki attachment, source diagnostics, network and source hashes'
+        Click-UI 'Закрыть базу'
+        Wait-For { Find-UI 'Папка не выбрана' $text } 'Closing A4 vault failed' | Out-Null
+        [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        if (-not $atlas.WaitForExit(8000)) { throw 'Atlas did not close normally' }
+        return
+    }
 
     if (-not $SearchOnly) {
         Click-UI 'Правка'
@@ -212,6 +320,7 @@ try {
     [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     if (-not $atlas.WaitForExit(8000)) { throw 'Atlas did not close normally' }
 } finally {
+    if ($network) { $network.Stop() }
     $env:LOCALAPPDATA = $originalLocal
     if ($atlas -and -not $atlas.HasExited) { Stop-Process -Id $atlas.Id }
     if (Test-Path -LiteralPath $root) {

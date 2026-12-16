@@ -60,7 +60,7 @@ func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) 
 	if err != nil {
 		return Receipt{}, err
 	}
-	if node.Kind != "note" {
+	if !editable(node) {
 		return Receipt{}, ErrReadOnly
 	}
 	dir, err := w.directory(path.Dir(node.Path))
