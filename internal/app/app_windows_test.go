@@ -65,6 +65,7 @@ func TestT01BrowseLeavesVaultUntouched(t *testing.T) {
 	before := snapshot(t, root)
 	dialog := &testDialogs{directory: root}
 	a := New(t.Context(), home, dialog, false)
+	t.Cleanup(func() { Shutdown(a) })
 	first := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{first.SessionID}
 	page := require(t, a.ListDir(ListRequest{SessionRef: ref, DirID: first.RootID, Limit: 2}))
@@ -110,6 +111,7 @@ func TestT02BridgeRejectsOutsideObjects(t *testing.T) {
 	junction(t, filepath.Join(root, "Выход"), outside)
 	dialog := &testDialogs{directory: root}
 	a := New(t.Context(), home, dialog, true)
+	t.Cleanup(func() { Shutdown(a) })
 	first := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{first.SessionID}
 	page := require(t, a.ListDir(ListRequest{SessionRef: ref, DirID: first.RootID, Limit: 20}))

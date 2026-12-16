@@ -2,7 +2,7 @@ import { EditorState, type Extension } from '@codemirror/state'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
-import { drawSelection, EditorView, keymap, lineNumbers } from '@codemirror/view'
+import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers } from '@codemirror/view'
 
 export function makeEditorState(
   text: string,
@@ -14,7 +14,7 @@ export function makeEditorState(
     doc: text,
     selection: { anchor: Math.min(position, text.length) },
     extensions: [
-      lineNumbers(), history(), drawSelection(),
+      lineNumbers(), history(), drawSelection(), highlightActiveLine(),
       markdown(), syntaxHighlighting(defaultHighlightStyle),
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({ 'aria-label': 'Исходник заметки' }),

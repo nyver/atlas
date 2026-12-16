@@ -58,7 +58,14 @@ function insert(link: string) {
   view.focus()
 }
 
-defineExpose({ insert, focus: () => view?.focus() })
+function reveal(line: number) {
+  if (!view) return
+  const target = view.state.doc.line(Math.min(view.state.doc.lines, Math.max(1, line)))
+  view.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: 'center' }) })
+  view.focus()
+}
+
+defineExpose({ insert, reveal, focus: () => view?.focus() })
 </script>
 
 <template>

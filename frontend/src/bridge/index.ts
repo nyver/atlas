@@ -1,8 +1,9 @@
 import * as bindings from '../../wailsjs/go/app/App'
+import type { index } from '../../wailsjs/go/models'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 
 export { bindings }
-export type { app, session, vault } from '../../wailsjs/go/models'
+export type { app, index, session, vault } from '../../wailsjs/go/models'
 
 export class BridgeError extends Error {
   constructor(readonly code: string, message: string, readonly retryable = false) {
@@ -42,4 +43,24 @@ export function explanation(error: unknown): string {
 export function onClose(callback: () => void): () => void {
   if (!('runtime' in window)) return () => {}
   return EventsOn('workspace.close', callback)
+}
+
+function isIndexStatus(value: unknown): value is index.Status {
+  return record(value) && typeof value.jobId === 'string' && typeof value.state === 'string' &&
+    typeof value.code === 'string' && typeof value.available === 'boolean' &&
+    typeof value.running === 'boolean' && typeof value.partial === 'boolean' &&
+    ['scanned', 'indexed', 'skipped', 'failed', 'seq', 'generation'].every(key =>
+      typeof value[key] === 'number' && Number.isSafeInteger(value[key]))
+}
+
+export function onIndex(callback: (sessionId: string, value: index.Status) => void): () => void {
+  if (!('runtime' in window)) return () => {}
+  const subscriptions = ['index.progress', 'index.ready', 'job.failed'].map(topic =>
+    EventsOn(topic, (event: unknown) => {
+      if (record(event) && typeof event.sessionId === 'string' && isIndexStatus(event.data)) {
+        callback(event.sessionId, event.data)
+      }
+    }),
+  )
+  return () => subscriptions.forEach(unsubscribe => unsubscribe())
 }

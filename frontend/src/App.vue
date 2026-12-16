@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { storeToRefs } from 'pinia'
-import { bindings, BridgeError, call, explanation, onClose, type vault } from './bridge'
+import { bindings, BridgeError, call, explanation, onClose, type app, type vault } from './bridge'
 import { useWorkspace, type Tab } from './features/workspace/store'
 import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
 import SourceEditor from './features/editor/SourceEditor.vue'
 import MarkdownPreview from './features/preview/MarkdownPreview.vue'
+import SearchDialog from './features/search/SearchDialog.vue'
+import NoteLinks from './features/search/NoteLinks.vue'
+import { useIndexStatus } from './features/search/indexStatus'
 
 const store = useWorkspace()
 const { active, recent, tabs, activeKey, current, selectedFolder, sidebarWidth, error, notice, recovery, switching } = storeToRefs(store)
@@ -15,6 +18,25 @@ const dialog = useTemplateRef('dialog')
 const explorerOpen = ref(true)
 const recoveryOpen = ref(false)
 const inspectedImage = ref<{ filename: string; url: string }>()
+const searchMode = ref<'search' | 'names' | 'filters'>()
+const noteLinksOpen = ref(false)
+const choices = ref<app.LinkedTarget[]>([])
+const wikiChoice = ref<{ tabKey: string; fragment: string }>()
+const canInsertChoice = computed(() => wikiChoice.value?.tabKey === current.value?.key &&
+  current.value && !current.value.base.readOnly && new Set(choices.value.map(item => item.node.path)).size > 1)
+const { status: indexStatus, snapshot: refreshIndex } = useIndexStatus(computed(() => active.value?.sessionId ?? ''))
+const indexLabel = computed(() => {
+  if (!active.value) return 'Папка не выбрана'
+  if (!active.value.fts5) return 'SQLite FTS5 недоступен'
+  const state = indexStatus.value
+  if (!state) return 'Индекс запускается'
+  if (state.running) return state.state === 'rebuilding' ? 'Перестройка индекса' : 'Индекс обновляется'
+  if (state.state === 'cancelled') return 'Индексация отменена'
+  if (state.code === 'INDEX_CORRUPT') return 'Требуется перестройка индекса'
+  if (state.code === 'INDEX_SCHEMA') return 'Индекс создан более новой версией'
+  if (state.state === 'error') return 'Индекс недоступен'
+  return state.partial ? 'Индекс частичный' : 'Индекс готов'
+})
 const name = ref('')
 const savingEol = ref<'LF' | 'CRLF'>('LF')
 const editorState = computed(() => {
@@ -137,6 +159,8 @@ async function closeVault(quit = false) {
       await call(() => bindings.CloseVault(store.sessionRef()))
     }
     store.clear()
+    searchMode.value = undefined
+    choices.value = []
     inspectedImage.value = undefined
     recoveryOpen.value = false
     if (quit) await call(bindings.Quit)
@@ -147,7 +171,7 @@ async function closeVault(quit = false) {
   }
 }
 
-async function openNode(node: vault.Node) {
+async function openNode(node: vault.Node, line = 0) {
   const ref = store.sessionRef()
   if (node.kind === 'image') {
     try {
@@ -159,27 +183,107 @@ async function openNode(node: vault.Node) {
     }
   } else if (node.kind === 'note' || node.kind === 'source') {
     inspectedImage.value = undefined
-    await store.openFile(node.id)
+    const tab = await store.openFile(node.id)
+    if (tab && line > 0 && current.value?.key === tab.key) await goToLine(line)
   } else {
     notice.value = 'Для этого формата доступно только имя в дереве.'
   }
 }
 
-async function follow(target: string) {
+async function follow(target: string, wiki = false) {
   const from = current.value
   if (!from) return
+  choices.value = []
+  wikiChoice.value = undefined
   const [file, fragment] = target.split('#', 2)
+  const ref = store.sessionRef()
   try {
-    if (file) {
-      const ref = store.sessionRef()
-      const node = await call(() => bindings.ResolveLink({ ...ref, fromId: from.fileId, target }))
-      if (active.value?.sessionId !== ref.sessionId || current.value?.key !== from.key) return
-      await openNode(node)
+    if (!active.value?.fts5 && !wiki) {
+      if (file) {
+        const node = await call(() => bindings.ResolveLink({ ...ref, fromId: from.fileId, target }))
+        if (active.value?.sessionId !== ref.sessionId || current.value?.key !== from.key) return
+        await openNode(node)
+      }
+      if (fragment) {
+        await nextTick()
+        preview.value?.heading(decodeURIComponent(fragment))
+      }
+      return
     }
-    if (fragment) {
-      await nextTick()
-      preview.value?.heading(decodeURIComponent(fragment))
+    const resolution = await call(() => bindings.ResolveDocumentLink({ ...ref, fromId: from.fileId, target, wiki }))
+    if (active.value?.sessionId !== ref.sessionId || current.value?.key !== from.key) return
+    if (resolution.state === 'ambiguous') {
+      choices.value = resolution.candidates
+      if (wiki) wikiChoice.value = { tabKey: from.key, fragment: fragment ? '#' + fragment : '' }
+      return
     }
+    const choice = resolution.candidates[0]
+    if (choice) {
+      if (resolution.state === 'missing_anchor') notice.value = 'Раздел отсутствует. Открыта заметка.'
+      await openReference(choice.node.id, choice.revision, choice.line)
+      if (choice.line === 0 && fragment && !choice.revision) {
+        await nextTick()
+        preview.value?.heading(decodeURIComponent(fragment))
+      }
+    } else {
+      notice.value = resolution.state === 'blocked' ? 'Путь недоступен в текущей базе.' : 'Цель ссылки отсутствует.'
+    }
+  } catch (reason) {
+    error.value = explanation(reason)
+  }
+}
+
+async function insertExactChoice(choice: app.LinkedTarget) {
+  const author = current.value
+  const context = wikiChoice.value
+  if (!author || !context || author.key !== context.tabKey || !canInsertChoice.value) return
+  const parent = author.path.split('/').slice(0, -1)
+  const target = choice.node.path.split('/')
+  let shared = 0
+  while (shared < parent.length && parent[shared] === target[shared]) shared++
+  const relative = '../'.repeat(parent.length - shared) + target.slice(shared).map(encodeURIComponent).join('/')
+  author.mode = 'edit'
+  await nextTick()
+  if (current.value?.key !== author.key) return
+  editor.value?.insert('[[' + relative + context.fragment + ']]')
+  choices.value = []
+  wikiChoice.value = undefined
+}
+
+async function goToLine(line: number) {
+  const tab = current.value
+  if (!tab || line < 1) return
+  if (tab.dirty) notice.value = 'Номер строки относится к сохранённой версии.'
+  tab.mode = 'edit'
+  await nextTick()
+  if (current.value?.key === tab.key) editor.value?.reveal(line)
+}
+
+async function openReference(fileId: string, revision: string, line: number, query?: string, namesOnly = false) {
+  const ref = store.sessionRef()
+  try {
+    const checked = await call(() => bindings.OpenIndexed({
+      ...ref, fileId, revision, line, query: query ?? '', namesOnly, searchResult: query !== undefined,
+    }))
+    if (ref.sessionId !== active.value?.sessionId) return
+    searchMode.value = undefined
+    choices.value = []
+    recoveryOpen.value = false
+    await openNode(checked.node, checked.line)
+    if (checked.changed) notice.value = 'Файл изменился. Открыто совпадение в текущей версии.'
+  } catch (reason) {
+    error.value = explanation(reason)
+  }
+}
+
+async function indexAction(rebuild: boolean) {
+  const ref = store.sessionRef()
+  if (!ref.sessionId) return
+  const jobId = indexStatus.value?.jobId
+  try {
+    if (rebuild) await call(() => bindings.RebuildIndex(ref))
+    else if (jobId) await call(() => bindings.Cancel({ ...ref, jobId }))
+    await refreshIndex()
   } catch (reason) {
     error.value = explanation(reason)
   }
@@ -304,6 +408,13 @@ function keys(event: KeyboardEvent) {
   if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value) return
   const tab = current.value
   switch (event.code) {
+    case 'KeyK':
+    case 'KeyP':
+    case 'KeyF':
+      if (!active.value?.fts5 || (event.code === 'KeyF' && !event.shiftKey)) break
+      event.preventDefault()
+      searchMode.value = event.code === 'KeyP' ? 'names' : event.code === 'KeyF' ? 'filters' : 'search'
+      break
     case 'KeyN':
       event.preventDefault()
       void create(false)
@@ -347,6 +458,7 @@ onBeforeUnmount(() => {
     <header class="topbar">
       <div class="brand"><span class="brand-mark" aria-hidden="true">А</span> Атлас</div>
       <span v-if="active" class="vault-name">{{ active.name }}</span>
+      <button v-if="active?.fts5" class="button global-search" aria-label="Поиск" title="Ctrl+K" @click="searchMode = 'search'">Поиск <kbd>Ctrl+K</kbd></button>
       <div class="top-actions">
         <button v-if="active" class="ghost" :aria-pressed="explorerOpen" @click="explorerOpen = !explorerOpen">Файлы</button>
         <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="recoveryOpen = !recoveryOpen; if (recoveryOpen) store.loadRecovery()">
@@ -441,11 +553,13 @@ onBeforeUnmount(() => {
           <div class="document-toolbar">
             <span class="document-path">{{ current.path }}</span>
             <div class="row-actions">
+              <button v-if="active.fts5" class="ghost" :aria-expanded="noteLinksOpen" @click="noteLinksOpen = !noteLinksOpen">Сведения</button>
               <div v-if="!current.base.readOnly" class="segment" aria-label="Режим документа">
                 <button :aria-pressed="current.mode === 'read'" @click="setMode('read')">Чтение</button>
                 <button :aria-pressed="current.mode === 'edit'" title="Ctrl+E" @click="setMode('edit')">Правка</button>
                 <button class="split-mode" :aria-pressed="current.mode === 'split'" @click="setMode('split')">Рядом</button>
               </div>
+              <button v-else-if="current.mode !== 'read'" class="ghost" @click="setMode('read')">Чтение</button>
               <button v-if="!current.base.readOnly" class="ghost attachment-button" @click="importImage()">Вставить изображение</button>
               <button
                 v-if="!current.base.readOnly" class="button primary" title="Ctrl+S"
@@ -453,6 +567,18 @@ onBeforeUnmount(() => {
                 @click="save"
               >{{ current.saving ? 'Сохранение…' : 'Сохранить' }}</button>
             </div>
+          </div>
+          <div v-if="choices.length" class="message link-choices" role="region" aria-label="Цели ссылки">
+            <strong>Выберите цель</strong>
+            <ul class="link-items">
+              <li v-for="candidate in choices" :key="candidate.node.id + ':' + candidate.line">
+                <button class="link-button" @click="openReference(candidate.node.id, candidate.revision, candidate.line)">
+                  {{ candidate.node.path }}<span v-if="candidate.line"> · строка {{ candidate.line }}</span>
+                </button>
+                <button v-if="canInsertChoice" class="ghost" @click="insertExactChoice(candidate)">Вставить точную ссылку</button>
+              </li>
+            </ul>
+            <button type="button" class="ghost" @click="choices = []">Отмена</button>
           </div>
           <div v-if="current.error || current.draftError || current.missing || current.base.readOnly" class="message document-message" role="status">
             <span>{{ current.error || current.draftError || (current.missing ? 'Исходный файл недоступен. Текст остался в редакторе.' : current.base.readOnlyReason) }}</span>
@@ -474,6 +600,7 @@ onBeforeUnmount(() => {
               <button class="ghost" @click="store.copy(content)">Сохранить копию</button>
             </div>
           </div>
+          <div class="document-body">
           <div class="panes" :class="'mode-' + current.mode">
             <SourceEditor
               v-if="current.mode !== 'read'" :key="current.key" ref="editor"
@@ -490,17 +617,32 @@ onBeforeUnmount(() => {
               @link="follow"
             />
           </div>
+          <NoteLinks
+            v-if="noteLinksOpen && active.fts5" :session-id="active.sessionId" :file-id="current.fileId"
+            :generation="indexStatus?.generation ?? 0" :revision="current.base.revision"
+            @close="noteLinksOpen = false" @heading="goToLine"
+            @backlink="item => openReference(item.fileId, item.revision, item.line)"
+          />
+          </div>
         </template>
         <section v-else class="empty-document"><h1>Откройте заметку</h1><p>Выберите файл в дереве или создайте заметку.</p></section>
       </main>
     </div>
 
     <footer class="statusbar">
-      <span>{{ active ? (active.fts5 ? 'Локальная база' : 'SQLite FTS5 недоступен') : 'Папка не выбрана' }}</span>
+      <span role="status">{{ indexLabel }}<span v-if="indexStatus?.running && indexStatus.scanned"> · {{ indexStatus.scanned }}</span></span>
+      <button v-if="active?.fts5 && indexStatus?.running" type="button" class="link-button" @click="indexAction(false)">Отменить индексацию</button>
+      <button v-else-if="active?.fts5 && indexStatus?.code !== 'INDEX_SCHEMA'" type="button" class="link-button" @click="indexAction(true)">Перестроить индекс</button>
       <span v-if="current">{{ current.saving ? 'Сохраняется' : current.dirty ? 'Есть правки' : 'Сохранено' }}</span>
       <span v-if="current" class="encoding">UTF-8{{ current.base.bom ? ' BOM' : '' }} · {{ current.base.eol === 'NONE' ? 'Без переносов' : current.base.eol }}</span>
     </footer>
 
+    <SearchDialog
+      v-if="searchMode && active" :mode="searchMode" :session-id="active.sessionId"
+      :scope-id="selectedFolder === active.rootId ? '' : selectedFolder"
+      :generation="indexStatus?.generation ?? 0" @close="searchMode = undefined"
+      @open="(hit, query, namesOnly) => openReference(hit.fileId, hit.revision, hit.line, query, namesOnly)"
+    />
     <dialog ref="dialog" class="dialog" aria-labelledby="modal-title" @cancel.prevent="answer('cancel')">
       <form v-if="modal" @submit.prevent="answer('primary')">
         <h2 id="modal-title">{{ modal.title }}</h2>

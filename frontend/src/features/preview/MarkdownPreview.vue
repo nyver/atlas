@@ -4,7 +4,7 @@ import { bindings, call } from '../../bridge'
 import { renderMarkdown, slug } from './markdown'
 
 const props = defineProps<{ text: string; sessionId: string; fileId: string; scroll: number; source: boolean; tabKey: string }>()
-const emit = defineEmits<{ link: [target: string]; position: [key: string, scroll: number] }>()
+const emit = defineEmits<{ link: [target: string, wiki: boolean]; position: [key: string, scroll: number] }>()
 const root = useTemplateRef('root')
 const html = computed(() => renderMarkdown(props.text))
 let generation = 0
@@ -20,7 +20,24 @@ async function showImages() {
     const target = label.dataset.image
     if (!target) continue
     try {
-      const node = await call(() => bindings.ResolveLink({ ...from, target }))
+      let node
+      if (label.dataset.wiki) {
+        const resolved = await call(() => bindings.ResolveDocumentLink({ ...from, target, wiki: true }))
+        if (stamp !== generation) return
+        if (resolved.state !== 'resolved' || !resolved.candidates[0]) {
+          const button = document.createElement('button')
+          button.type = 'button'
+          button.className = 'document-link'
+          button.dataset.target = target
+          button.dataset.wiki = '1'
+          button.textContent = label.textContent
+          label.replaceChildren(button)
+          continue
+        }
+        node = resolved.candidates[0].node
+      } else {
+        node = await call(() => bindings.ResolveLink({ ...from, target }))
+      }
       if (stamp !== generation || node.kind !== 'image') continue
       const asset = await call(() => bindings.ReadAsset({ sessionId: from.sessionId, fileId: node.id, revision: '' }))
       if (stamp !== generation || !label.isConnected ||
@@ -28,8 +45,9 @@ async function showImages() {
       const image = document.createElement('img')
       image.alt = label.textContent ?? ''
       image.loading = 'lazy'
-      image.width = asset.width
-      image.height = asset.height
+      const desired = Number(label.dataset.width)
+      image.width = desired > 0 ? Math.min(desired, 1200) : asset.width
+      image.height = Math.round(asset.height * image.width / asset.width)
       image.src = 'data:' + asset.mime + ';base64,' + asset.base64
       label.replaceChildren(image)
     } catch {
@@ -51,7 +69,7 @@ onBeforeUnmount(() => {
 function navigate(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
   const link = event.target.closest<HTMLElement>('button[data-target]')
-  if (link?.dataset.target) emit('link', link.dataset.target)
+  if (link?.dataset.target) emit('link', link.dataset.target, link.dataset.wiki === '1')
 }
 
 function heading(fragment: string) {

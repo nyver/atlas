@@ -3,6 +3,7 @@ package platform
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -112,15 +113,37 @@ func (d *Directory) Descend(name, expectedID string) error {
 }
 
 func (d *Directory) Entries() ([]os.DirEntry, error) {
+	var entries []os.DirEntry
+	err := d.VisitEntries(-1, func(batch []os.DirEntry) error {
+		entries = batch
+		return nil
+	})
+	return entries, err
+}
+
+func (d *Directory) VisitEntries(limit int, visit func([]os.DirEntry) error) error {
 	var handle windows.Handle
 	process := windows.CurrentProcess()
 	err := windows.DuplicateHandle(process, d.handle(), process, &handle, 0, false, windows.DUPLICATE_SAME_ACCESS)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	file := os.NewFile(uintptr(handle), "directory")
 	defer file.Close()
-	return file.ReadDir(-1)
+	for {
+		batch, err := file.ReadDir(limit)
+		if len(batch) != 0 {
+			if visitErr := visit(batch); visitErr != nil {
+				return visitErr
+			}
+		}
+		if errors.Is(err, io.EOF) || (limit < 1 && err == nil) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 func (d *Directory) Stat(name string) (Info, error) {

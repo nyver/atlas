@@ -62,7 +62,12 @@ func main() {
 		Bind:        []interface{}{facade},
 		Windows:     &winoptions.Options{WebviewUserDataPath: filepath.Join(home, "webview")},
 		DragAndDrop: &options.DragAndDrop{DisableWebViewDrop: true},
-		OnStartup:   func(wailsContext context.Context) { picker.ctx = wailsContext },
+		OnStartup: func(wailsContext context.Context) {
+			picker.ctx = wailsContext
+			app.SetIndexPublisher(facade, func(event index.Event) {
+				runtime.EventsEmit(wailsContext, event.Topic, event)
+			})
+		},
 		OnBeforeClose: func(wailsContext context.Context) bool {
 			if picker.quit.Load() {
 				return false
@@ -70,7 +75,10 @@ func main() {
 			runtime.EventsEmit(wailsContext, "workspace.close")
 			return true
 		},
-		OnShutdown: func(context.Context) { cancel() },
+		OnShutdown: func(context.Context) {
+			cancel()
+			app.Shutdown(facade)
+		},
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "8a49d1e6-3102-4c64-aff9-7f6fb88ce317",
 		},

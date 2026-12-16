@@ -1,4 +1,4 @@
-param([string]$AtlasExe = 'build/bin/Atlas.exe')
+param([string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -164,24 +164,48 @@ try {
     if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'Viewing changed the fixture' }
     'PASS native WebView2 -> Wails -> Go -> NTFS read and T01 hashes'
 
-    Click-UI 'Правка'
-    $source = Wait-For { Find-UI 'Исходник заметки' ([System.Windows.Automation.ControlType]::Edit) } 'CodeMirror did not appear'
-    $note = Join-Path $vaultPath '00 Главная.md'
-    if ([AtlasSmokeWindow]::Focus($mainHandle)) {
-        $source.SetFocus()
-        if ([AtlasSmokeWindow]::GetForegroundWindow() -ne $mainHandle) { throw 'Atlas is not the foreground window' }
-        [System.Windows.Forms.SendKeys]::SendWait('^{END}')
-        [System.Windows.Forms.SendKeys]::SendWait('Atlas native smoke')
-    } else {
-        $valuePattern = $null
-        if (-not $source.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern) -or $valuePattern.Current.IsReadOnly) {
-            throw 'The CodeMirror input is unavailable through UI Automation'
+    if (-not $SearchOnly) {
+        Click-UI 'Правка'
+        $source = Wait-For { Find-UI 'Исходник заметки' ([System.Windows.Automation.ControlType]::Edit) } 'CodeMirror did not appear'
+        $note = Join-Path $vaultPath '00 Главная.md'
+        if ([AtlasSmokeWindow]::Focus($mainHandle)) {
+            $source.SetFocus()
+            if ([AtlasSmokeWindow]::GetForegroundWindow() -ne $mainHandle) { throw 'Atlas is not the foreground window' }
+            [System.Windows.Forms.SendKeys]::SendWait('^{END}')
+            [System.Windows.Forms.SendKeys]::SendWait('Atlas native smoke')
+        } else {
+            $valuePattern = $null
+            if (-not $source.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern) -or $valuePattern.Current.IsReadOnly) {
+                throw 'The CodeMirror input is unavailable through UI Automation'
+            }
+            $valuePattern.SetValue((Get-Content -Raw -Encoding utf8 -LiteralPath $note) + 'Atlas native smoke')
         }
-        $valuePattern.SetValue((Get-Content -Raw -Encoding utf8 -LiteralPath $note) + 'Atlas native smoke')
+        Click-UI 'Сохранить'
+        Wait-For { (Get-Content -Raw -Encoding utf8 -LiteralPath $note).Contains('Atlas native smoke') } 'CodeMirror save did not reach NTFS' | Out-Null
+        'PASS native CodeMirror -> Wails -> Go -> NTFS save'
     }
-    Click-UI 'Сохранить'
-    Wait-For { (Get-Content -Raw -Encoding utf8 -LiteralPath $note).Contains('Atlas native smoke') } 'CodeMirror save did not reach NTFS' | Out-Null
-    'PASS native CodeMirror -> Wails -> Go -> NTFS save'
+
+    Wait-For { Find-UI 'Индекс готов' ([System.Windows.Automation.ControlType]::Text) } 'The local index did not finish' | Out-Null
+    Click-UI 'Поиск'
+    $query = Wait-For { Find-UI 'Запрос поиска' ([System.Windows.Automation.ControlType]::Edit) } 'The search input did not appear'
+    $queryValue = $null
+    if ($query.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$queryValue)) {
+        $queryValue.SetValue('event_id')
+    } else {
+        if (-not [AtlasSmokeWindow]::Focus($mainHandle)) { throw 'Atlas is not the foreground window' }
+        $query.SetFocus()
+        if ([AtlasSmokeWindow]::GetForegroundWindow() -ne $mainHandle) { throw 'Atlas is not the foreground window' }
+        [System.Windows.Forms.SendKeys]::SendWait('event_id')
+    }
+    $result = Wait-For {
+        $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button)))
+        $buttons | Where-Object { $_.Current.Name -match 'Финансовый календарь' -and $_.Current.Name -match 'строка 13' } | Select-Object -First 1
+    } 'The index did not return the expected fixture and source line'
+    $result.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-For { Find-UI 'Заметки/Финансовый календарь.md' ([System.Windows.Automation.ControlType]::Text) } 'Opening the indexed source failed' | Out-Null
+    'PASS native SQLite search and opening indexed Markdown'
 
     Click-UI 'Закрыть базу'
     Wait-For { Find-UI 'Папка не выбрана' ([System.Windows.Automation.ControlType]::Text) } 'Closing the vault did not return to the start screen' | Out-Null

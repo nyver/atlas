@@ -26,4 +26,17 @@ describe('Markdown preview', () => {
     expect(output).toContain('<code>k</code>')
     expect(output).toContain('data-target="#')
   })
+
+  it('renders wiki links without activating links in code and comments', () => {
+    const output = renderMarkdown([
+      '---', 'tags: [secret-metadata]', '---', '# Заметка', '',
+      '[[Цель#Раздел|Перейти]] ![[Фото.png|64]]', '',
+      '`[[Код]]` <!-- [[Комментарий]] --> \\[[Экранирована]]',
+    ].join('\n'))
+    expect(output).toContain('data-target="Цель#Раздел"')
+    expect(output).toContain('data-image="Фото.png"')
+    expect(output).toContain('data-width="64"')
+    expect(output.match(/data-wiki=/g)).toHaveLength(2)
+    expect(output).not.toContain('secret-metadata')
+  })
 })

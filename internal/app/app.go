@@ -3,10 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"sync"
 
+	"atlas/internal/index"
 	"atlas/internal/platform"
+	"atlas/internal/search"
 	"atlas/internal/session"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
@@ -14,8 +17,9 @@ import (
 )
 
 var (
-	errClosed = errors.New("session closed")
-	errDialog = errors.New("dialog unavailable")
+	errClosed  = errors.New("session closed")
+	errDialog  = errors.New("dialog unavailable")
+	errChanged = errors.New("indexed result changed")
 )
 
 type Dialogs interface {
@@ -33,6 +37,7 @@ type App struct {
 	profiles session.Profiles
 	current  *active
 	fts5     bool
+	publish  func(index.Event)
 }
 
 type active struct {
@@ -40,6 +45,29 @@ type active struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	vault  *vault.Workspace
+	index  *index.Service
+}
+
+func SetIndexPublisher(a *App, publish func(index.Event)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.publish = publish
+}
+
+func Shutdown(a *App) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.current != nil {
+		a.current.stop()
+		a.current = nil
+	}
+}
+
+func (s *active) stop() {
+	s.cancel()
+	if s.index != nil {
+		s.index.Close()
+	}
 }
 
 func New(ctx context.Context, home string, dialogs Dialogs, fts5 bool) *App {
@@ -67,7 +95,24 @@ func result[T any](value T, err error) Result[T] {
 }
 
 func failureFor(err error) Failure {
+	var syntax search.SyntaxError
 	switch {
+	case errors.As(err, &syntax):
+		return Failure{"INVALID_QUERY", fmt.Sprintf("Закройте кавычку в позиции %d.", syntax.Position), false}
+	case errors.Is(err, search.ErrQuery):
+		return Failure{"INVALID_QUERY", "Проверьте запрос. Допустимо до 512 символов и 24 условий.", false}
+	case errors.Is(err, index.ErrCursor):
+		return Failure{"CURSOR_STALE", "Индекс изменился. Обновите результаты.", true}
+	case errors.Is(err, index.ErrBusy), errors.Is(err, context.DeadlineExceeded):
+		return Failure{"INDEX_BUSY", "Индекс обновляется. Повторите запрос.", true}
+	case errors.Is(err, index.ErrDisabled):
+		return Failure{"INDEX_UNAVAILABLE", "Локальный индекс пока недоступен.", true}
+	case errors.Is(err, index.ErrCorrupt):
+		return Failure{"INDEX_CORRUPT", "Требуется перестройка индекса.", true}
+	case errors.Is(err, index.ErrSchema):
+		return Failure{"INDEX_SCHEMA", "Индекс создан более новой версией приложения.", false}
+	case errors.Is(err, errChanged):
+		return Failure{"SOURCE_CHANGED", "Файл изменился. Обновите выдачу или откройте ссылку повторно.", true}
 	case errors.Is(err, errClosed), errors.Is(err, context.Canceled):
 		return Failure{"SESSION_CLOSED", "Каталог уже закрыт.", false}
 	case errors.Is(err, errDialog):
@@ -177,13 +222,16 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 		return result(OpenResponse{}, err)
 	}
 	if a.current != nil {
-		a.current.cancel()
+		a.current.stop()
 	}
 	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w}
 	layout := w.ReadLayout()
 	initial := layout.ActiveID
 	if initial == "" {
 		initial = w.InitialNote(ctx)
+	}
+	if a.fts5 {
+		a.current.index = index.Start(ctx, a.current.id, w.DataDir, w.IndexSource(), a.publish)
 	}
 	return result(OpenResponse{Session: &SessionInfo{
 		SessionID: a.current.id, VaultID: profile.VaultID, Name: profile.Name, RootID: w.RootID,
@@ -204,7 +252,7 @@ func within[T any](a *App, ref SessionRef, run func(*active) (T, error)) Result[
 
 func (a *App) CloseVault(ref SessionRef) Result[Done] {
 	return within(a, ref, func(current *active) (Done, error) {
-		current.cancel()
+		current.stop()
 		a.current = nil
 		return Done{}, nil
 	})
@@ -285,7 +333,13 @@ func (a *App) ListDir(req ListRequest) Result[vault.DirectoryPage] {
 }
 
 func (a *App) ReadFile(req FileRequest) Result[vault.Document] {
-	return within(a, req.SessionRef, func(s *active) (vault.Document, error) { return s.vault.Read(req.FileID) })
+	return within(a, req.SessionRef, func(s *active) (vault.Document, error) {
+		doc, err := s.vault.Read(req.FileID)
+		if err == nil && s.index != nil {
+			s.index.RememberOpened(doc.Path)
+		}
+		return doc, err
+	})
 }
 
 func (a *App) RefreshFile(req FileRequest) Result[vault.Document] {
@@ -297,15 +351,31 @@ func (a *App) ResolveLink(req LinkRequest) Result[vault.Node] {
 }
 
 func (a *App) CreateDir(req CreateRequest) Result[vault.Node] {
-	return within(a, req.SessionRef, func(s *active) (vault.Node, error) { return s.vault.Create(s.ctx, req.CreateInput, true) })
+	return within(a, req.SessionRef, func(s *active) (vault.Node, error) { return create(s, req.CreateInput, true) })
 }
 
 func (a *App) CreateNote(req CreateRequest) Result[vault.Node] {
-	return within(a, req.SessionRef, func(s *active) (vault.Node, error) { return s.vault.Create(s.ctx, req.CreateInput, false) })
+	return within(a, req.SessionRef, func(s *active) (vault.Node, error) { return create(s, req.CreateInput, false) })
+}
+
+func create(s *active, input vault.CreateInput, folder bool) (vault.Node, error) {
+	node, err := s.vault.Create(s.ctx, input, folder)
+	if err == nil && s.index != nil {
+		s.index.Notify(node.Path)
+	}
+	return node, err
 }
 
 func (a *App) SaveFile(req SaveRequest) Result[vault.Receipt] {
-	return within(a, req.SessionRef, func(s *active) (vault.Receipt, error) { return s.vault.Save(s.ctx, req.SaveInput) })
+	return within(a, req.SessionRef, func(s *active) (vault.Receipt, error) {
+		receipt, err := s.vault.Save(s.ctx, req.SaveInput)
+		if err == nil && s.index != nil {
+			if node, lookup := s.vault.Registered(receipt.FileID); lookup == nil && s.index.Notify(node.Path) {
+				receipt.IndexState = "queued"
+			}
+		}
+		return receipt, err
+	})
 }
 
 func (a *App) GetOperation(req OperationRequest) Result[vault.OperationStatus] {

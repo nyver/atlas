@@ -9,6 +9,8 @@ type MockWindow = Window & {
     failSave: boolean
     cancelled: boolean
     external?: string
+    queries: string[]
+    opens: number[]
   }
 }
 
@@ -22,7 +24,7 @@ async function setup(page: Page) {
     }
     let text = '# Учебная база\n\nЛокальная заметка.\n'
     let revision = 'r1'
-    browser.atlas = { saves: [], drafts: [], finished: false, failSave: false, cancelled: false }
+    browser.atlas = { saves: [], drafts: [], finished: false, failSave: false, cancelled: false, queries: [], opens: [] }
     const readFile = () => ok({
       fileId: 'note', path: '00 Главная.md', text: browser.atlas.external ?? text,
       revision: browser.atlas.external ? 'external' : revision, bom: false, eol: 'LF', readOnly: false, finalNewline: true,
@@ -38,6 +40,30 @@ async function setup(page: Page) {
       },
       ReadFile: readFile,
       RefreshFile: readFile,
+      JobStatus: () => ok({
+        jobId: 'test-job', state: 'ready', available: true, partial: false, running: false,
+        scanned: 1, indexed: 1, failed: 0, skipped: 0, generation: 1, seq: 1, code: '',
+      }),
+      Search: request => {
+        browser.atlas.queries.push(String(request?.query))
+        return ok({
+          items: [{
+            fileId: 'note', title: 'Учебная база', path: '00 Главная.md', line: 3, heading: '',
+            revision, snippet: 'Локальная заметка.', totalMatchingSections: 1, highlights: [{ start: 10, end: 17 }],
+          }],
+          requestId: request?.requestId, nextCursor: '', generation: 1, partial: false,
+        })
+      },
+      OpenIndexed: request => {
+        browser.atlas.opens.push(Number(request?.line))
+        return ok({ node: { id: 'note', path: '00 Главная.md', kind: 'note' }, changed: false, line: request?.line })
+      },
+      Backlinks: () => ok({
+        properties: { tags: ['calendar'], status: 'Принято' }, revision,
+        headings: [{ title: 'Учебная база', line: 1, level: 1 }],
+        backlinks: [{ fileId: 'note', path: '00 Главная.md', revision, line: 3, label: 'Обратная ссылка' }],
+        problems: [{ path: '00 Главная.md', target: 'Пропущенная цель', line: 3, state: 'missing' }],
+      }),
       SaveFile: async request => {
         browser.atlas.saves.push(String(request?.text))
         while (!browser.atlas.finished) await new Promise(resolve => setTimeout(resolve, 20))
@@ -110,4 +136,30 @@ test('T04 compares an external edit with the dirty buffer', async ({ page }) => 
   await page.getByRole('button', { name: 'Продолжить с моими правками' }).click()
   await expect(source).toContainText('Правки автора')
   await expect(page.getByRole('button', { name: 'Сохранить', exact: true })).toBeEnabled()
+})
+
+test('A3 searches and opens the indexed source line with the keyboard', async ({ page }) => {
+  await setup(page)
+  await page.getByRole('button', { name: 'Поиск', exact: true }).click()
+  const search = page.getByRole('textbox', { name: 'Запрос поиска' })
+  await expect(search).toBeFocused()
+  await search.fill('tag:calendar заметка')
+  await expect.poll(() => page.evaluate(() => (window as unknown as MockWindow).atlas.queries)).toContain('tag:calendar заметка')
+  await expect(page.locator('.search-result mark')).toHaveText('заметка')
+  await search.press('ArrowDown')
+  await search.press('Enter')
+  await expect(page.getByRole('dialog')).not.toBeVisible()
+  await expect(page.locator('.cm-activeLine')).toContainText('Локальная заметка.')
+  expect(await page.evaluate(() => (window as unknown as MockWindow).atlas.opens)).toEqual([3])
+})
+
+test('A3 shows properties, backlinks and unresolved targets', async ({ page }) => {
+  await setup(page)
+  await page.getByRole('button', { name: 'Сведения', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: 'Сведения о документе' })
+  await expect(panel.getByText('calendar', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Обратная ссылка', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Цель отсутствует', { exact: true })).toBeVisible()
+  await panel.getByRole('button', { name: '00 Главная.md · 3' }).click()
+  await expect(page.locator('.cm-activeLine')).toContainText('Локальная заметка.')
 })
