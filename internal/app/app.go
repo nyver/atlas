@@ -1,0 +1,329 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"sync"
+
+	"atlas/internal/platform"
+	"atlas/internal/session"
+	"atlas/internal/vault"
+	"github.com/google/uuid"
+	"golang.org/x/sys/windows"
+)
+
+var (
+	errClosed = errors.New("session closed")
+	errDialog = errors.New("dialog unavailable")
+)
+
+type Dialogs interface {
+	ChooseDirectory() (string, error)
+	ChooseImage() (string, error)
+	SaveCopy() (string, error)
+	Exit()
+}
+
+type App struct {
+	mu       sync.Mutex
+	dialogMu sync.Mutex
+	ctx      context.Context
+	dialogs  Dialogs
+	profiles session.Profiles
+	current  *active
+	fts5     bool
+}
+
+type active struct {
+	id     string
+	ctx    context.Context
+	cancel context.CancelFunc
+	vault  *vault.Workspace
+}
+
+func New(ctx context.Context, home string, dialogs Dialogs, fts5 bool) *App {
+	return &App{ctx: ctx, profiles: session.Profiles{Home: home}, dialogs: dialogs, fts5: fts5}
+}
+
+type Failure struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+}
+
+type Result[T any] struct {
+	OK    bool     `json:"ok"`
+	Value *T       `json:"value,omitempty"`
+	Error *Failure `json:"error,omitempty"`
+}
+
+func result[T any](value T, err error) Result[T] {
+	if err != nil {
+		failure := failureFor(err)
+		return Result[T]{Error: &failure}
+	}
+	return Result[T]{OK: true, Value: &value}
+}
+
+func failureFor(err error) Failure {
+	switch {
+	case errors.Is(err, errClosed), errors.Is(err, context.Canceled):
+		return Failure{"SESSION_CLOSED", "Каталог уже закрыт.", false}
+	case errors.Is(err, errDialog):
+		return Failure{"DIALOG_UNAVAILABLE", "Не удалось открыть системный диалог.", true}
+	case errors.Is(err, session.ErrRebind):
+		return Failure{"ROOT_CHANGED", "По этому пути находится другой каталог. Выберите папку заново и подтвердите привязку.", false}
+	case errors.Is(err, session.ErrProfiles):
+		return Failure{"PROFILES_DAMAGED", "Список профилей повреждён. Папку можно выбрать заново.", false}
+	case errors.Is(err, session.ErrManaged), errors.Is(err, platform.ErrBoundary), errors.Is(err, windows.ERROR_CANT_ACCESS_FILE):
+		return Failure{"OUTSIDE_VAULT", "Путь недоступен в текущей базе.", false}
+	case errors.Is(err, vault.ErrStaleNode), errors.Is(err, fs.ErrNotExist), errors.Is(err, windows.ERROR_DIRECTORY):
+		return Failure{"FILE_MISSING", "Файл или папка больше недоступны.", true}
+	case errors.Is(err, vault.ErrReadOnly), errors.Is(err, fs.ErrPermission), errors.Is(err, windows.ERROR_WRITE_PROTECT):
+		return Failure{"READ_ONLY", "Доступ на запись запрещён. Текст можно сохранить копией.", false}
+	case errors.Is(err, fs.ErrExist):
+		return Failure{"NAME_TAKEN", "Это имя уже занято.", false}
+	case errors.Is(err, vault.ErrName):
+		return Failure{"INVALID_NAME", "Укажите допустимое имя файла или папки.", false}
+	case errors.Is(err, vault.ErrCursor):
+		return Failure{"CURSOR_STALE", "Состав папки изменился. Обновите список.", true}
+	case errors.Is(err, vault.ErrExceeded):
+		return Failure{"LIMIT", "Превышен допустимый размер или лимит операции.", false}
+	case errors.Is(err, vault.ErrUnsupported):
+		return Failure{"UNSUPPORTED", "Формат файла недоступен для этого действия.", false}
+	case errors.Is(err, vault.ErrConflict):
+		return Failure{"REVISION_CONFLICT", "Файл изменился с момента открытия.", true}
+	case errors.Is(err, vault.ErrNormalize):
+		return Failure{"NORMALIZATION_REQUIRED", "Выберите окончания строк LF или CRLF.", false}
+	case errors.Is(err, vault.ErrUncertain):
+		return Failure{"SAVE_UNCERTAIN", "Откройте восстановление и сравните сохранённые версии.", false}
+	case errors.Is(err, vault.ErrOperation):
+		return Failure{"INVALID_OPERATION", "Параметры операции недействительны.", false}
+	default:
+		return Failure{"IO_ERROR", "Операция с файлом не завершилась. Можно повторить после проверки.", true}
+	}
+}
+
+type ChooseRequest struct {
+	Rebind        bool `json:"rebind"`
+	ResetProfiles bool `json:"resetProfiles"`
+}
+
+type RecentRequest struct {
+	VaultID string `json:"vaultId"`
+}
+
+type SessionRef struct {
+	SessionID string `json:"sessionId"`
+}
+
+type SessionInfo struct {
+	SessionID     string       `json:"sessionId"`
+	VaultID       string       `json:"vaultId"`
+	Name          string       `json:"name"`
+	RootID        string       `json:"rootId"`
+	InitialFileID string       `json:"initialFileId"`
+	FTS5          bool         `json:"fts5"`
+	Layout        vault.Layout `json:"layout"`
+}
+
+type OpenResponse struct {
+	Cancelled bool         `json:"cancelled"`
+	Session   *SessionInfo `json:"session,omitempty"`
+}
+
+type Done struct {
+	Cancelled bool `json:"cancelled"`
+}
+
+func (a *App) RecentProfiles() Result[[]session.Recent] {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	profiles, err := a.profiles.Recent()
+	return result(profiles, err)
+}
+
+func (a *App) ChooseVault(req ChooseRequest) Result[OpenResponse] {
+	a.dialogMu.Lock()
+	defer a.dialogMu.Unlock()
+	root, err := a.dialogs.ChooseDirectory()
+	if err != nil {
+		return result(OpenResponse{}, errDialog)
+	}
+	if root == "" {
+		return result(OpenResponse{Cancelled: true}, nil)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w, recent, err := a.profiles.Choose(root, req.Rebind, req.ResetProfiles)
+	return a.activate(w, recent, err)
+}
+
+func (a *App) OpenRecent(req RecentRequest) Result[OpenResponse] {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w, recent, err := a.profiles.OpenRecent(req.VaultID)
+	return a.activate(w, recent, err)
+}
+
+func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Result[OpenResponse] {
+	if err != nil {
+		return result(OpenResponse{}, err)
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	if _, err := w.CollectRecovery(); err != nil {
+		cancel()
+		return result(OpenResponse{}, err)
+	}
+	if a.current != nil {
+		a.current.cancel()
+	}
+	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w}
+	layout := w.ReadLayout()
+	initial := layout.ActiveID
+	if initial == "" {
+		initial = w.InitialNote(ctx)
+	}
+	return result(OpenResponse{Session: &SessionInfo{
+		SessionID: a.current.id, VaultID: profile.VaultID, Name: profile.Name, RootID: w.RootID,
+		InitialFileID: initial, FTS5: a.fts5, Layout: layout,
+	}}, nil)
+}
+
+func within[T any](a *App, ref SessionRef, run func(*active) (T, error)) Result[T] {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.current == nil || a.current.id != ref.SessionID || a.current.ctx.Err() != nil {
+		var empty T
+		return result(empty, errClosed)
+	}
+	value, err := run(a.current)
+	return result(value, err)
+}
+
+func (a *App) CloseVault(ref SessionRef) Result[Done] {
+	return within(a, ref, func(current *active) (Done, error) {
+		current.cancel()
+		a.current = nil
+		return Done{}, nil
+	})
+}
+
+func (a *App) Quit() Result[Done] {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.current != nil {
+		return result(Done{}, vault.ErrOperation)
+	}
+	a.dialogs.Exit()
+	return result(Done{}, nil)
+}
+
+type ListRequest struct {
+	SessionRef
+	DirID  string `json:"dirId"`
+	Cursor string `json:"cursor"`
+	Limit  int    `json:"limit"`
+}
+
+type FileRequest struct {
+	SessionRef
+	FileID string `json:"fileId"`
+}
+
+type LinkRequest struct {
+	SessionRef
+	FromID string `json:"fromId"`
+	Target string `json:"target"`
+}
+
+type CreateRequest struct {
+	SessionRef
+	vault.CreateInput
+}
+
+type SaveRequest struct {
+	SessionRef
+	vault.SaveInput
+}
+
+type OperationRequest struct {
+	SessionRef
+	OperationID string `json:"operationId"`
+}
+
+type PutDraftRequest struct {
+	SessionRef
+	vault.DraftInput
+}
+
+type ResolveDraftRequest struct {
+	SessionRef
+	DraftID  string `json:"draftId"`
+	Checksum string `json:"checksum"`
+}
+
+type DiscardRequest struct {
+	FileRequest
+	EditSeq int `json:"editSeq"`
+}
+
+type LayoutRequest struct {
+	SessionRef
+	Layout vault.Layout `json:"layout"`
+}
+
+func (a *App) SaveLayout(req LayoutRequest) Result[Done] {
+	return within(a, req.SessionRef, func(s *active) (Done, error) { return Done{}, s.vault.WriteLayout(req.Layout) })
+}
+
+func (a *App) ListDir(req ListRequest) Result[vault.DirectoryPage] {
+	return within(a, req.SessionRef, func(s *active) (vault.DirectoryPage, error) {
+		return s.vault.List(s.ctx, req.DirID, req.Cursor, req.Limit)
+	})
+}
+
+func (a *App) ReadFile(req FileRequest) Result[vault.Document] {
+	return within(a, req.SessionRef, func(s *active) (vault.Document, error) { return s.vault.Read(req.FileID) })
+}
+
+func (a *App) RefreshFile(req FileRequest) Result[vault.Document] {
+	return within(a, req.SessionRef, func(s *active) (vault.Document, error) { return s.vault.Refresh(req.FileID) })
+}
+
+func (a *App) ResolveLink(req LinkRequest) Result[vault.Node] {
+	return within(a, req.SessionRef, func(s *active) (vault.Node, error) { return s.vault.Resolve(req.FromID, req.Target) })
+}
+
+func (a *App) CreateDir(req CreateRequest) Result[vault.Node] {
+	return within(a, req.SessionRef, func(s *active) (vault.Node, error) { return s.vault.Create(s.ctx, req.CreateInput, true) })
+}
+
+func (a *App) CreateNote(req CreateRequest) Result[vault.Node] {
+	return within(a, req.SessionRef, func(s *active) (vault.Node, error) { return s.vault.Create(s.ctx, req.CreateInput, false) })
+}
+
+func (a *App) SaveFile(req SaveRequest) Result[vault.Receipt] {
+	return within(a, req.SessionRef, func(s *active) (vault.Receipt, error) { return s.vault.Save(s.ctx, req.SaveInput) })
+}
+
+func (a *App) GetOperation(req OperationRequest) Result[vault.OperationStatus] {
+	return within(a, req.SessionRef, func(s *active) (vault.OperationStatus, error) { return s.vault.Operation(req.OperationID), nil })
+}
+
+func (a *App) PutDraft(req PutDraftRequest) Result[Done] {
+	return within(a, req.SessionRef, func(s *active) (Done, error) { return Done{}, s.vault.PutDraft(req.DraftInput) })
+}
+
+func (a *App) ListDrafts(ref SessionRef) Result[vault.RecoverySnapshot] {
+	return within(a, ref, func(s *active) (vault.RecoverySnapshot, error) { return s.vault.CollectRecovery() })
+}
+
+func (a *App) ResolveDraft(req ResolveDraftRequest) Result[Done] {
+	return within(a, req.SessionRef, func(s *active) (Done, error) { return Done{}, s.vault.RemoveDraft(req.DraftID, req.Checksum) })
+}
+
+func (a *App) DiscardBuffer(req DiscardRequest) Result[Done] {
+	return within(a, req.SessionRef, func(s *active) (Done, error) { return Done{}, s.vault.DiscardBuffer(req.FileID, req.EditSeq) })
+}

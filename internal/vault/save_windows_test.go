@@ -1,0 +1,291 @@
+package vault
+
+import (
+	"bytes"
+	"errors"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"atlas/internal/platform"
+	"github.com/google/uuid"
+	"golang.org/x/sys/windows"
+)
+
+func workspace(t *testing.T, data string) (*Workspace, Node) {
+	t.Helper()
+	root, home := t.TempDir(), t.TempDir()
+	t.Cleanup(func() {
+		// A recently closed NTFS file can remain pending deletion briefly.
+		// Retry only the two directories that this test created.
+		for _, directory := range []string{root, home} {
+			resolved, err := filepath.EvalSymlinks(directory)
+			if err != nil || !strings.EqualFold(resolved, directory) {
+				continue
+			}
+			for attempt := 0; attempt < 8; attempt++ {
+				if os.RemoveAll(directory) == nil {
+					break
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+		}
+	})
+	putFile(t, filepath.Join(root, "Запись.md"), data)
+	w, err := Open(root, uuid.NewString(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := w.lookup("Запись.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w, node
+}
+
+func putFile(t *testing.T, file, content string) {
+	t.Helper()
+	if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readDisk(t *testing.T, w *Workspace, node Node) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(w.RootPath, node.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func readNote(t *testing.T, w *Workspace, node Node) Document {
+	t.Helper()
+	d, err := w.Read(node.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestT03NativeReplacePreservesEncoding(t *testing.T) {
+	for _, scenario := range []struct {
+		name, original, edit, policy, want string
+	}{
+		{"LF", "Привет\n🌱\n", "Правка\n🌱\n", "", "Правка\n🌱\n"},
+		{"BOM CRLF", "\ufeffПривет\r\n🌱\r\n", "Правка\n🌱\n", "", "\ufeffПравка\r\n🌱\r\n"},
+		{"No final newline", "\ufeffПривет\r\n🌱", "Текст\n🌱", "", "\ufeffТекст\r\n🌱"},
+		{"Mixed unchanged", "one\r\ntwo\nthree\r", "one\ntwo\nthree\n", "", "one\r\ntwo\nthree\r"},
+		{"Mixed normalized", "one\r\ntwo\nthree", "one\n🌱\nthree", "CRLF", "one\r\n🌱\r\nthree"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			w, node := workspace(t, scenario.original)
+			doc := readNote(t, w, node)
+			req := SaveInput{node.ID, doc.Revision, scenario.edit, 2, uuid.NewString(), scenario.policy}
+			receipt, err := w.Save(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readDisk(t, w, node); got != scenario.want {
+				t.Fatalf("disk = %q, want %q", got, scenario.want)
+			}
+			if receipt.EditSeq != 2 || receipt.FileID != node.ID || receipt.Revision != revision([]byte(scenario.want)) {
+				t.Fatalf("bad receipt: %+v", receipt)
+			}
+			replay, err := w.Save(t.Context(), req)
+			if err != nil || replay != receipt {
+				t.Fatalf("idempotent save: %+v, %v", replay, err)
+			}
+			req.Text += "!"
+			if _, err := w.Save(t.Context(), req); !errors.Is(err, ErrOperation) {
+				t.Fatalf("operation allowed changed input: %v", err)
+			}
+			entries, err := os.ReadDir(w.RootPath)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("temporary files remain: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestT03WriteRefusalRetainsDraft(t *testing.T) {
+	w, node := workspace(t, "before")
+	doc := readNote(t, w, node)
+	filename := filepath.Join(w.RootPath, node.Path)
+	ptr, err := windows.UTF16PtrFromString(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := windows.CreateFile(ptr, windows.GENERIC_READ, windows.FILE_SHARE_READ,
+		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(lock)
+	req := SaveInput{node.ID, doc.Revision, "edited", 3, uuid.NewString(), ""}
+	if _, err := w.Save(t.Context(), req); err == nil || errors.Is(err, ErrUncertain) {
+		t.Fatalf("expected known sharing failure, got %v", err)
+	}
+	if readDisk(t, w, node) != "before" || w.Operation(req.OperationID).Status != "failed" {
+		t.Fatal("original or failure record lost")
+	}
+	snapshot, err := w.CollectRecovery()
+	if err != nil || len(snapshot.Drafts) != 1 || snapshot.Drafts[0].Draft.Text != "edited" {
+		t.Fatalf("draft not recoverable: %+v, %v", snapshot, err)
+	}
+}
+
+func TestT03UnsupportedEncodingAndHardLinks(t *testing.T) {
+	for _, test := range []struct {
+		label, value string
+		hardlink     bool
+	}{
+		{"invalid UTF-8", "before\xff", false},
+		{"hard-linked", "before", true},
+	} {
+		t.Run(test.label, func(t *testing.T) {
+			w, node := workspace(t, test.value)
+			if test.hardlink {
+				if err := os.Link(filepath.Join(w.RootPath, node.Path), filepath.Join(t.TempDir(), "copy.md")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			doc := readNote(t, w, node)
+			if !doc.ReadOnly {
+				t.Fatal("source should be read-only")
+			}
+			if _, err := w.Save(t.Context(), SaveInput{node.ID, doc.Revision, "after", 1, uuid.NewString(), ""}); !errors.Is(err, ErrReadOnly) {
+				t.Fatalf("got %v, want read-only", err)
+			}
+			if readDisk(t, w, node) != test.value {
+				t.Fatal("read-only document altered")
+			}
+		})
+	}
+}
+
+func TestT04ConflictAndDraftSequence(t *testing.T) {
+	w, node := workspace(t, "before")
+	doc := readNote(t, w, node)
+	if err := w.PutDraft(DraftInput{node.ID, doc.Revision, "recent draft", 13}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.PutDraft(DraftInput{node.ID, doc.Revision, "outdated draft", 12}); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, filepath.Join(w.RootPath, node.Path), "external version")
+	if _, err := w.Save(t.Context(), SaveInput{node.ID, doc.Revision, "recent draft", 13, uuid.NewString(), ""}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("external write missed: %v", err)
+	}
+	reopened, err := Open(w.RootPath, w.VaultID, w.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := reopened.CollectRecovery()
+	if err != nil || len(result.Drafts) != 1 {
+		t.Fatalf("missing conflict: %+v, %v", result, err)
+	}
+	got := result.Drafts[0]
+	if got.Status != "conflict" || got.Draft.Text != "recent draft" || got.Disk == nil || got.Disk.Text != "external version" {
+		t.Fatalf("wrong conflict versions: %+v", got)
+	}
+}
+
+func TestT04InterruptedReplace(t *testing.T) {
+	for _, phase := range []string{"before", "after", "after with external write"} {
+		t.Run(phase, func(t *testing.T) {
+			w, node := workspace(t, "base")
+			doc := readNote(t, w, node)
+			stop := errors.New("simulated process stop")
+			w.replace = func(dir *platform.Directory, target, stage, backup string) error {
+				if phase != "before" {
+					if err := dir.Replace(target, stage, backup); err != nil {
+						return err
+					}
+				}
+				if phase == "after with external write" {
+					putFile(t, filepath.Join(w.RootPath, node.Path), "external")
+				}
+				panic(stop)
+			}
+			func() {
+				defer func() {
+					if got := recover(); got != stop {
+						t.Fatalf("did not reach interruption point: %v", got)
+					}
+				}()
+				_, err := w.Save(t.Context(), SaveInput{node.ID, doc.Revision, "submitted", 12, uuid.NewString(), ""})
+				t.Errorf("replacement completed without interruption: %v", err)
+			}()
+			entries, err := os.ReadDir(w.RootPath)
+			if err != nil || len(entries) != 2 {
+				t.Fatalf("expected recovery resource on disk: %v, %v", entries, err)
+			}
+			reopened, err := Open(w.RootPath, w.VaultID, w.DataDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := reopened.CollectRecovery()
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch phase {
+			case "before":
+				if readDisk(t, reopened, node) != "base" || len(snapshot.Drafts) != 1 || snapshot.Drafts[0].Draft.Text != "submitted" {
+					t.Fatalf("pre-write recovery failed: %+v", snapshot)
+				}
+			case "after":
+				if readDisk(t, reopened, node) != "submitted" || len(snapshot.Drafts) != 0 || len(snapshot.Uncertain) != 0 {
+					t.Fatalf("committed revision not recognized: %+v", snapshot)
+				}
+			default:
+				if readDisk(t, reopened, node) != "external" || len(snapshot.Drafts) != 1 || len(snapshot.Uncertain) != 1 {
+					t.Fatalf("versions lost in reconciliation: %+v", snapshot)
+				}
+				versions := snapshot.Uncertain[0].Versions
+				if len(versions) != 2 || versions[1].Text != "base" || snapshot.Drafts[0].Draft.Text != "submitted" {
+					t.Fatalf("wrong preserved versions: %+v", snapshot)
+				}
+			}
+		})
+	}
+}
+
+func TestAttachmentAndExclusiveCreate(t *testing.T) {
+	w, node := workspace(t, "# Note")
+	req := CreateInput{w.RootID, "Новая", uuid.NewString()}
+	newNode, err := w.Create(t.Context(), req, false)
+	if err != nil || newNode.Path != "Новая.md" {
+		t.Fatalf("creation failed: %+v, %v", newNode, err)
+	}
+	req.OperationID = uuid.NewString()
+	if _, err := w.Create(t.Context(), req, false); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("duplicate must fail: %v", err)
+	}
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.ImportImage(t.Context(), node.ID, pngData.Bytes()[:20]); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("corrupt image accepted: %v", err)
+	}
+	image, err := w.ImportImage(t.Context(), node.ID, pngData.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(image.Link, "98%20") {
+		t.Fatalf("wrong link: %s", image.Link)
+	}
+	resource, err := w.Resolve(node.ID, image.Link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset, err := w.ReadAsset(resource.ID, "")
+	if err != nil || asset.MIME != "image/png" || asset.Width != 1 {
+		t.Fatalf("wrong asset: %+v, %v", asset, err)
+	}
+}

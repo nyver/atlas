@@ -1,0 +1,283 @@
+package platform
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+var ErrBoundary = errors.New("file boundary")
+
+type Info struct {
+	ID                  string
+	Directory, ReadOnly bool
+	Links               uint32
+}
+
+const shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+
+// Directory holds a directory and each of its ancestors open without delete sharing.
+// Child operations use the held directory handle as their root.
+type Directory struct {
+	Path    string
+	Info    Info
+	handles []windows.Handle
+}
+
+func LocalPath(path string) (string, error) {
+	path = filepath.Clean(path)
+	drive := filepath.VolumeName(path)
+	if len(drive) != 2 || drive[1] != ':' || !filepath.IsAbs(path) {
+		return "", ErrBoundary
+	}
+	volume, err := windows.UTF16PtrFromString(drive + `\`)
+	if err != nil || windows.GetDriveType(volume) != windows.DRIVE_FIXED {
+		return "", ErrBoundary
+	}
+	var filesystem [32]uint16
+	if err := windows.GetVolumeInformation(volume, nil, 0, nil, nil, nil, &filesystem[0], uint32(len(filesystem))); err != nil {
+		return "", err
+	}
+	if windows.UTF16ToString(filesystem[:]) != "NTFS" {
+		return "", ErrBoundary
+	}
+	return path, nil
+}
+
+func OpenDirectory(path string) (*Directory, error) {
+	path, err := LocalPath(path)
+	if err != nil {
+		return nil, err
+	}
+	drive := filepath.VolumeName(path)
+	volume, err := windows.UTF16PtrFromString(drive + `\`)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(volume, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, err
+	}
+	dir := &Directory{Path: drive + `\`, handles: []windows.Handle{handle}}
+	dir.Info, err = info(handle)
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	rest := strings.TrimPrefix(path[len(drive):], `\`)
+	if rest != "" {
+		for _, name := range strings.Split(rest, `\`) {
+			if err := dir.Descend(name, ""); err != nil {
+				dir.Close()
+				return nil, err
+			}
+		}
+	}
+	return dir, nil
+}
+
+func (d *Directory) handle() windows.Handle {
+	return d.handles[len(d.handles)-1]
+}
+
+func (d *Directory) Close() {
+	for i := len(d.handles) - 1; i >= 0; i-- {
+		_ = windows.CloseHandle(d.handles[i])
+	}
+	d.handles = nil
+}
+
+func (d *Directory) Descend(name, expectedID string) error {
+	handle, data, err := d.open(name, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE)
+	if err != nil {
+		return err
+	}
+	if expectedID != "" && data.ID != expectedID {
+		_ = windows.CloseHandle(handle)
+		return ErrBoundary
+	}
+	d.handles = append(d.handles, handle)
+	d.Path = filepath.Join(d.Path, name)
+	d.Info = data
+	return nil
+}
+
+func (d *Directory) Entries() ([]os.DirEntry, error) {
+	var handle windows.Handle
+	process := windows.CurrentProcess()
+	err := windows.DuplicateHandle(process, d.handle(), process, &handle, 0, false, windows.DUPLICATE_SAME_ACCESS)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(handle), "directory")
+	defer file.Close()
+	return file.ReadDir(-1)
+}
+
+func (d *Directory) Stat(name string) (Info, error) {
+	handle, data, err := d.open(name, windows.FILE_READ_ATTRIBUTES, shareAll, windows.FILE_OPEN, 0)
+	if err == nil {
+		_ = windows.CloseHandle(handle)
+	}
+	return data, err
+}
+
+func (d *Directory) OpenFile(name string) (*os.File, Info, error) {
+	handle, data, err := d.open(name, windows.GENERIC_READ, shareAll, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE)
+	if err != nil {
+		return nil, Info{}, err
+	}
+	return os.NewFile(uintptr(handle), name), data, nil
+}
+
+func (d *Directory) CreateFile(name string) (*os.File, error) {
+	handle, _, err := d.open(name, windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(handle), name), nil
+}
+
+func (d *Directory) CreateDir(name string) error {
+	handle, _, err := d.open(name, windows.FILE_READ_ATTRIBUTES, shareAll, windows.FILE_CREATE, windows.FILE_DIRECTORY_FILE)
+	if err != nil {
+		return err
+	}
+	return windows.CloseHandle(handle)
+}
+
+func (d *Directory) open(name string, access, share, disposition, options uint32) (windows.Handle, Info, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "\\/:\x00") || strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return 0, Info{}, ErrBoundary
+	}
+	objectName, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return 0, Info{}, err
+	}
+	attributes := windows.OBJECT_ATTRIBUTES{
+		RootDirectory: d.handle(), ObjectName: objectName,
+		Attributes: windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE,
+	}
+	attributes.Length = uint32(unsafe.Sizeof(attributes))
+	var status windows.IO_STATUS_BLOCK
+	var handle windows.Handle
+	err = windows.NtCreateFile(&handle, access|windows.SYNCHRONIZE, &attributes, &status, nil, windows.FILE_ATTRIBUTE_NORMAL,
+		share, disposition, options|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
+	if err != nil {
+		var native windows.NTStatus
+		if errors.As(err, &native) {
+			return 0, Info{}, native.Errno()
+		}
+		return 0, Info{}, err
+	}
+	data, err := info(handle)
+	if err == nil && disposition == windows.FILE_OPEN {
+		// Resolve the long name to exclude aliases of reserved directories and files.
+		err = checkName(handle, name)
+	}
+	if err != nil {
+		_ = windows.CloseHandle(handle)
+		return 0, Info{}, err
+	}
+	return handle, data, nil
+}
+
+func checkName(handle windows.Handle, name string) error {
+	var path [32768]uint16
+	n, err := windows.GetFinalPathNameByHandle(handle, &path[0], uint32(len(path)), 0)
+	if err != nil {
+		return err
+	}
+	if n >= uint32(len(path)) || !strings.EqualFold(filepath.Base(windows.UTF16ToString(path[:n])), name) {
+		return ErrBoundary
+	}
+	return nil
+}
+
+func info(handle windows.Handle) (Info, error) {
+	var data windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &data); err != nil {
+		return Info{}, err
+	}
+	if data.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DEVICE) != 0 {
+		return Info{}, ErrBoundary
+	}
+	return Info{
+		ID:        fmt.Sprintf("%08x:%08x%08x", data.VolumeSerialNumber, data.FileIndexHigh, data.FileIndexLow),
+		Directory: data.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0,
+		ReadOnly:  data.FileAttributes&windows.FILE_ATTRIBUTE_READONLY != 0,
+		Links:     data.NumberOfLinks,
+	}, nil
+}
+
+var replaceFile = windows.NewLazySystemDLL("kernel32.dll").NewProc("ReplaceFileW")
+
+func (d *Directory) Replace(name, staged, backup string) error {
+	original, err := d.Stat(name)
+	if err != nil {
+		return err
+	}
+	staging, err := d.Stat(staged)
+	if err != nil {
+		return err
+	}
+	if original.Directory || staging.Directory || original.Links != 1 || staging.Links != 1 {
+		return ErrBoundary
+	}
+	if _, err := d.Stat(backup); !errors.Is(err, fs.ErrNotExist) {
+		return ErrBoundary
+	}
+	target, err := d.nativePath(name)
+	if err != nil {
+		return err
+	}
+	source, err := d.nativePath(staged)
+	if err != nil {
+		return err
+	}
+	old, err := d.nativePath(backup)
+	if err != nil {
+		return err
+	}
+	ok, _, err := replaceFile.Call(uintptr(unsafe.Pointer(target)), uintptr(unsafe.Pointer(source)), uintptr(unsafe.Pointer(old)), 0, 0, 0)
+	if ok == 0 {
+		return err
+	}
+	return nil
+}
+
+func (d *Directory) Publish(staged, name string) error {
+	source, err := d.nativePath(staged)
+	if err != nil {
+		return err
+	}
+	target, err := d.nativePath(name)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(source, target, windows.MOVEFILE_WRITE_THROUGH)
+}
+
+func (d *Directory) Remove(name string) error {
+	target, err := d.nativePath(name)
+	if err != nil {
+		return err
+	}
+	return windows.DeleteFile(target)
+}
+
+func (d *Directory) nativePath(name string) (*uint16, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "\\/:\x00") {
+		return nil, ErrBoundary
+	}
+	return windows.UTF16PtrFromString(`\\?\` + filepath.Join(d.Path, name))
+}

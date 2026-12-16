@@ -1,0 +1,14 @@
+/.agents/
+/.qwen/
+/openspec/
+/.history/
+/build/bin/
+/frontend/node_modules/
+/frontend/dist/*
+!/frontend/dist/.gitkeep
+/frontend/playwright-report/
+/frontend/test-results/
+/frontend/package.json.md5
+*.exe
+TECHNICAL_DESIGN.md
+AGENTS.md

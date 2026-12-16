@@ -1,0 +1,420 @@
+import { computed, reactive, ref, shallowReactive } from 'vue'
+import { defineStore } from 'pinia'
+import type { EditorState } from '@codemirror/state'
+import { bindings, BridgeError, call, explanation, type app, type session, type vault } from '../../bridge'
+import { makeEditorState } from '../editor/editorState'
+import { app as models } from '../../../wailsjs/go/models'
+
+export interface Tab {
+  key: string
+  path: string
+  fileId: string
+  base: vault.Document
+  editSeq: number
+  dirty: boolean
+  mode: 'read' | 'edit' | 'split'
+  saving: boolean
+  missing: boolean
+  uncertain: boolean
+  disk?: vault.Document
+  error?: string
+  draftError?: string
+  previewScroll: number
+  editorScroll: number
+}
+
+export interface Folder {
+  items: vault.Node[]
+  next: string
+  skipped: number
+  expanded: boolean
+  loading: boolean
+  loaded: boolean
+  error: string
+}
+
+export const useWorkspace = defineStore('workspace', () => {
+  const active = ref<app.SessionInfo>()
+  const recent = ref<session.Recent[]>([])
+  const tabs = ref<Tab[]>([])
+  const activeKey = ref('')
+  const current = computed(() => tabs.value.find(tab => tab.key === activeKey.value))
+  const folders = reactive<Record<string, Folder>>({})
+  const selectedFolder = ref('')
+  const sidebarWidth = ref(280)
+  const error = ref('')
+  const notice = ref('')
+  const switching = ref(false)
+  const recovery = ref<vault.RecoverySnapshot>()
+  const states = shallowReactive(new Map<string, EditorState>())
+  const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  let reading = false
+  let opening = 0
+
+  function sessionRef() {
+    return { sessionId: active.value?.sessionId ?? '' }
+  }
+
+  function live(tab: Tab) {
+    return tabs.value.some(item => item.key === tab.key)
+  }
+
+  function state(tab: Tab) {
+    return states.get(tab.key)
+  }
+
+  function text(tab: Tab) {
+    return state(tab)?.doc.toString() ?? tab.base.text
+  }
+
+  function stopTimer(key: string) {
+    clearTimeout(timers.get(key))
+    timers.delete(key)
+  }
+
+  function clear() {
+    opening++
+    for (const key of timers.keys()) stopTimer(key)
+    states.clear()
+    tabs.value = []
+    activeKey.value = ''
+    for (const id of Object.keys(folders)) delete folders[id]
+    recovery.value = undefined
+    selectedFolder.value = ''
+    active.value = undefined
+    notice.value = ''
+  }
+
+  async function loadRecent() {
+    try {
+      recent.value = await call(bindings.RecentProfiles)
+    } catch (reason) {
+      error.value = explanation(reason)
+    }
+  }
+
+  async function setWorkspace(request: () => ReturnType<typeof bindings.ChooseVault>, beforeSwitch: () => Promise<boolean>) {
+    if (switching.value) return
+    switching.value = true
+    error.value = ''
+    try {
+      if (!(await beforeSwitch())) return
+      await saveLayout()
+      const response = await call(request)
+      if (response.cancelled || !response.session) return
+      clear()
+      active.value = response.session
+      selectedFolder.value = response.session.rootId
+      sidebarWidth.value = response.session.layout.sidebarWidth
+      await Promise.all([loadFolder(response.session.rootId), loadRecovery(), loadRecent()])
+      for (const saved of response.session.layout.tabs) {
+        const tab = await openFile(saved.fileId)
+        if (!tab) continue
+        if (!tab.base.readOnly && (saved.mode === 'edit' || saved.mode === 'split')) tab.mode = saved.mode
+        tab.editorScroll = saved.editorScroll
+        tab.previewScroll = saved.previewScroll
+      }
+      if (response.session.initialFileId) await openFile(response.session.initialFileId)
+      if (response.session.layout.missing.length) {
+        notice.value = 'Недоступные вкладки: ' + response.session.layout.missing.join(', ')
+      }
+    } catch (reason) {
+      error.value = explanation(reason)
+      throw reason
+    } finally {
+      switching.value = false
+    }
+  }
+
+  async function saveLayout() {
+    if (!active.value) return
+    try {
+      await call(() => bindings.SaveLayout(new models.LayoutRequest({
+        ...sessionRef(),
+        layout: {
+          tabs: tabs.value.slice(0, 40).map(tab => ({
+            fileId: tab.fileId, mode: tab.mode,
+            editorScroll: Math.max(0, Math.round(tab.editorScroll)),
+            previewScroll: Math.max(0, Math.round(tab.previewScroll)),
+          })),
+          activeId: current.value?.fileId ?? '',
+          sidebarWidth: sidebarWidth.value,
+        },
+      })))
+    } catch (reason) {
+      error.value = explanation(reason)
+    }
+  }
+
+  function rememberScroll(key: string, pane: 'editorScroll' | 'previewScroll', scroll: number) {
+    const tab = tabs.value.find(item => item.key === key)
+    if (tab) tab[pane] = scroll
+  }
+
+  async function loadFolder(id: string, append = false) {
+    const ref = sessionRef()
+    folders[id] ??= { items: [], next: '', skipped: 0, expanded: true, loading: false, loaded: false, error: '' }
+    const folder = folders[id]
+    if (folder.loading) return
+    folder.loading = true
+    folder.error = ''
+    try {
+      const page = await call(() => bindings.ListDir({ ...ref, dirId: id, limit: 100, cursor: append ? folder.next : '' }))
+      if (ref.sessionId !== active.value?.sessionId) return
+      folder.items = append ? [...folder.items, ...page.items] : page.items
+      folder.next = page.nextCursor
+      folder.skipped = append ? folder.skipped + page.skipped : page.skipped
+      folder.loaded = true
+    } catch (reason) {
+      folder.error = explanation(reason)
+    } finally {
+      folder.loading = false
+    }
+  }
+
+  function selectDocument(doc: vault.Document): Tab {
+    const existing = tabs.value.find(tab => tab.path === doc.path)
+    if (existing) {
+      activeKey.value = existing.key
+      return existing
+    }
+    const key = crypto.randomUUID()
+    states.set(key, makeEditorState(doc.text, doc.readOnly))
+    tabs.value.push({
+      key, path: doc.path, fileId: doc.fileId, base: doc, editSeq: 0, dirty: false,
+      mode: 'read', saving: false, missing: false, uncertain: false, editorScroll: 0, previewScroll: 0,
+    })
+    activeKey.value = key
+    return tabs.value[tabs.value.length - 1]
+  }
+
+  async function openFile(fileId: string): Promise<Tab | undefined> {
+    const ref = sessionRef()
+    const request = ++opening
+    error.value = ''
+    try {
+      const doc = await call(() => bindings.ReadFile({ ...ref, fileId }))
+      if (ref.sessionId !== active.value?.sessionId || request !== opening) return
+      return selectDocument(doc)
+    } catch (reason) {
+      if (request === opening) error.value = explanation(reason)
+    }
+  }
+
+  function scheduleDraft(tab: Tab) {
+    stopTimer(tab.key)
+    timers.set(tab.key, setTimeout(() => {
+      timers.delete(tab.key)
+      void putDraft(tab)
+    }, 2000))
+  }
+
+  async function putDraft(tab: Tab) {
+    if (!live(tab) || !tab.dirty || tab.saving || tab.base.readOnly) return
+    const ref = sessionRef()
+    const editSeq = tab.editSeq
+    try {
+      await call(() => bindings.PutDraft({
+        ...ref, fileId: tab.fileId, baseRevision: tab.base.revision, editSeq, text: text(tab),
+      }))
+      if (live(tab) && editSeq === tab.editSeq) tab.draftError = undefined
+    } catch (reason) {
+      if (live(tab) && editSeq === tab.editSeq) tab.draftError = 'Черновик не записан. ' + explanation(reason)
+    }
+  }
+
+  function updateEditor(tab: Tab, next: EditorState, changed: boolean) {
+    if (!live(tab)) return
+    states.set(tab.key, next)
+    if (!changed) return
+    tab.editSeq++
+    tab.dirty = true
+    scheduleDraft(tab)
+  }
+
+  function replaceBuffer(tab: Tab, value: string) {
+    const pos = state(tab)?.selection.main.head ?? 0
+    states.set(tab.key, makeEditorState(value, tab.base.readOnly, [], pos))
+  }
+
+  function applyDisk(tab: Tab, doc: vault.Document) {
+    tab.fileId = doc.fileId
+    tab.missing = false
+    if (doc.revision === tab.base.revision) {
+      if (!tab.dirty && tab.base.readOnly !== doc.readOnly) {
+        tab.base = doc
+        replaceBuffer(tab, doc.text)
+      }
+      return
+    }
+    if (tab.dirty) {
+      tab.disk = doc
+      if (tab.mode === 'read') tab.mode = 'edit'
+    } else {
+      tab.base = doc
+      replaceBuffer(tab, doc.text)
+      notice.value = 'Версия на диске изменилась. Заметка обновлена.'
+    }
+  }
+
+  async function refreshTab(tab: Tab, allowSaving = false) {
+    const ref = sessionRef()
+    const before = tab.base.revision
+    if (tab.saving && !allowSaving) return
+    try {
+      const disk = await call(() => bindings.RefreshFile({ ...ref, fileId: tab.fileId }))
+      if (live(tab) && tab.base.revision === before && (!tab.saving || allowSaving)) applyDisk(tab, disk)
+    } catch (reason) {
+      if (live(tab) && tab.base.revision === before && reason instanceof BridgeError &&
+        ['FILE_MISSING', 'OUTSIDE_VAULT'].includes(reason.code)) {
+        tab.missing = true
+      }
+    }
+  }
+
+  async function checkDisk() {
+    if (reading || switching.value || !active.value) return
+    reading = true
+    try {
+      for (const tab of tabs.value.slice()) {
+        if (live(tab)) await refreshTab(tab)
+      }
+    } finally {
+      reading = false
+    }
+  }
+
+  async function save(tab: Tab, normalizeEol = ''): Promise<boolean> {
+    if (!tab.dirty) return true
+    if (tab.saving || tab.disk || tab.missing || tab.uncertain || tab.base.readOnly) return false
+    tab.saving = true
+    tab.error = undefined
+    const request = {
+      ...sessionRef(), fileId: tab.fileId, expectedRevision: tab.base.revision, text: text(tab),
+      editSeq: tab.editSeq, operationId: crypto.randomUUID(), normalizeEol,
+    }
+    try {
+      let receipt: vault.Receipt | undefined
+      try {
+        receipt = await call(() => bindings.SaveFile(request))
+      } catch (reason) {
+        if (!(reason instanceof BridgeError) || reason.code !== 'BRIDGE_UNAVAILABLE') throw reason
+        try {
+          const outcome = await call(() => bindings.GetOperation({ sessionId: request.sessionId, operationId: request.operationId }))
+          if (outcome.status === 'saved') receipt = outcome.receipt
+          if (outcome.status === 'failed') {
+            throw new BridgeError('SAVE_FAILED', 'Запись не подтверждена. Сверьте версию на диске и повторите.')
+          }
+        } catch (statusError) {
+          if (statusError instanceof BridgeError && statusError.code === 'SAVE_FAILED') throw statusError
+        }
+        if (!receipt) throw new BridgeError('SAVE_UNCERTAIN', 'Результат сохранения неизвестен. Сверьте версию на диске.')
+      }
+      if (!live(tab)) return false
+      tab.fileId = receipt.fileId
+      tab.base = {
+        ...tab.base, fileId: receipt.fileId, text: request.text, revision: receipt.revision,
+        finalNewline: request.text.endsWith('\n'), eol: normalizeEol || tab.base.eol,
+      }
+      tab.dirty = tab.editSeq !== receipt.editSeq
+      tab.draftError = undefined
+      if (!tab.dirty) stopTimer(tab.key)
+      return !tab.dirty
+    } catch (reason) {
+      if (!live(tab)) return false
+      tab.error = explanation(reason)
+      if (reason instanceof BridgeError) {
+        if (reason.code === 'SAVE_UNCERTAIN') tab.uncertain = true
+        if (['REVISION_CONFLICT', 'FILE_MISSING', 'SAVE_UNCERTAIN', 'SAVE_FAILED'].includes(reason.code)) await refreshTab(tab, true)
+      }
+      return false
+    } finally {
+      if (live(tab)) {
+        tab.saving = false
+        if (tab.dirty) scheduleDraft(tab)
+      }
+    }
+  }
+
+  async function discard(tab: Tab): Promise<boolean> {
+    stopTimer(tab.key)
+    try {
+      await call(() => bindings.DiscardBuffer({ ...sessionRef(), fileId: tab.fileId, editSeq: tab.editSeq }))
+      return true
+    } catch (reason) {
+      tab.error = explanation(reason)
+      if (tab.dirty) scheduleDraft(tab)
+      return false
+    }
+  }
+
+  function closeTab(tab: Tab) {
+    stopTimer(tab.key)
+    const index = tabs.value.findIndex(item => item.key === tab.key)
+    if (index < 0) return
+    tabs.value.splice(index, 1)
+    states.delete(tab.key)
+    if (activeKey.value === tab.key) activeKey.value = tabs.value[Math.max(0, index - 1)]?.key ?? ''
+  }
+
+  async function useDisk(tab: Tab, keepBuffer: boolean) {
+    if (!tab.disk) return
+    if (!keepBuffer && !(await discard(tab))) return
+    const disk = tab.disk
+    tab.base = disk
+    tab.fileId = disk.fileId
+    tab.disk = undefined
+    tab.error = undefined
+    tab.dirty = keepBuffer
+    if (keepBuffer) {
+      tab.editSeq++
+      scheduleDraft(tab)
+    } else {
+      replaceBuffer(tab, disk.text)
+    }
+  }
+
+  async function loadRecovery() {
+    const ref = sessionRef()
+    if (!ref.sessionId) return
+    try {
+      const snapshot = await call(() => bindings.ListDrafts(ref))
+      if (ref.sessionId === active.value?.sessionId) recovery.value = snapshot
+    } catch (reason) {
+      if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+    }
+  }
+
+  function restoreDraft(entry: vault.DraftEntry) {
+    if (!entry.disk) return
+    const tab = selectDocument(entry.disk)
+    if (tab.dirty) {
+      tab.error = 'Сначала сохраните или закройте текущие правки этой заметки.'
+      return
+    }
+    tab.mode = 'edit'
+    tab.editSeq = Math.max(tab.editSeq, entry.draft.editSeq) + 1
+    tab.dirty = true
+    if (entry.status === 'conflict') {
+      tab.base = { ...tab.base, revision: entry.draft.baseRevision, text: '' }
+      tab.disk = entry.disk
+    }
+    replaceBuffer(tab, entry.draft.text)
+    scheduleDraft(tab)
+  }
+
+  async function copy(value: string) {
+    try {
+      const response = await call(() => bindings.SaveCopy({ ...sessionRef(), text: value }))
+      if (!response.cancelled) notice.value = 'Копия сохранена.'
+    } catch (reason) {
+      error.value = explanation(reason)
+    }
+  }
+
+  return {
+    active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, error, notice, switching, recovery,
+    sessionRef, clear, loadRecent, setWorkspace, loadFolder, openFile, state, text, updateEditor,
+    save, checkDisk, discard, closeTab, useDisk, loadRecovery, restoreDraft, copy, saveLayout, rememberScroll,
+  }
+})

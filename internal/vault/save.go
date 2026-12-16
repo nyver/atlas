@@ -1,0 +1,304 @@
+package vault
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"atlas/internal/platform"
+	"github.com/google/uuid"
+)
+
+type SaveInput struct {
+	FileID           string `json:"fileId"`
+	ExpectedRevision string `json:"expectedRevision"`
+	Text             string `json:"text"`
+	EditSeq          int    `json:"editSeq"`
+	OperationID      string `json:"operationId"`
+	NormalizeEOL     string `json:"normalizeEol"`
+}
+
+type Receipt struct {
+	FileID     string `json:"fileId"`
+	Revision   string `json:"revision"`
+	EditSeq    int    `json:"editSeq"`
+	IndexState string `json:"indexState"`
+}
+
+type OperationStatus struct {
+	Status  string   `json:"status"`
+	Receipt *Receipt `json:"receipt,omitempty"`
+}
+
+type operation struct {
+	fingerprint string
+	at          time.Time
+	receipt     Receipt
+	err         error
+}
+
+func (w *Workspace) Save(ctx context.Context, input SaveInput) (Receipt, error) {
+	if !validRevision(input.ExpectedRevision) || !validID(input.OperationID) || !validSeq(input.EditSeq) {
+		return Receipt{}, ErrOperation
+	}
+	if len(input.Text) > MaxText {
+		return Receipt{}, ErrExceeded
+	}
+	return w.runOperation(input.OperationID, fingerprint(input.FileID, input.ExpectedRevision, input.NormalizeEOL, input.Text, input.EditSeq), func() (Receipt, error) {
+		return w.save(ctx, input)
+	})
+}
+
+func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) {
+	node, err := w.node(input.FileID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if node.Kind != "note" {
+		return Receipt{}, ErrReadOnly
+	}
+	dir, err := w.directory(path.Dir(node.Path))
+	if err != nil {
+		return Receipt{}, err
+	}
+	defer dir.Close()
+	name := path.Base(node.Path)
+	raw, meta, err := boundedRead(dir, name, MaxText)
+	if err != nil {
+		return Receipt{}, err
+	}
+	node.ReadOnly = meta.ReadOnly || meta.Links != 1
+	doc := document(node, raw)
+	if doc.Revision != input.ExpectedRevision || meta.ID != node.identity {
+		return Receipt{}, ErrConflict
+	}
+	if doc.ReadOnly {
+		return Receipt{}, ErrReadOnly
+	}
+	if w.blocked(node.Path) {
+		return Receipt{}, ErrUncertain
+	}
+	next, err := encode(doc, input.Text, input.NormalizeEOL, raw)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Receipt{}, err
+	}
+	nextRevision := revision(next)
+	if nextRevision == doc.Revision {
+		w.clearDraft(node.Path, input.EditSeq)
+		return Receipt{node.ID, nextRevision, input.EditSeq, "pendingRescan"}, nil
+	}
+	// Persist the submitted buffer first. Recovery never relies on the WebView
+	// staying alive or on a temporary file still being listed after a failure.
+	if err := w.putDraft(node, DraftInput{
+		FileID: input.FileID, BaseRevision: input.ExpectedRevision, EditSeq: input.EditSeq, Text: input.Text,
+	}, nextRevision); err != nil {
+		return Receipt{}, err
+	}
+	stem := tempPrefix + uuid.NewString()
+	record := Recovery{ID: input.OperationID, Path: node.Path, ParentID: dir.Info.ID,
+		Before: doc.Revision, After: nextRevision, Stage: stem + ".tmp", Backup: stem + ".bak", EditSeq: input.EditSeq}
+	if err := w.writeRecovery(record); err != nil {
+		return Receipt{}, err
+	}
+	if err := stageFile(dir, record.Stage, next); err != nil {
+		w.finishRecovery(dir, record)
+		return Receipt{}, err
+	}
+	current, now, err := boundedRead(dir, name, MaxText)
+	if err != nil || now.ID != meta.ID || revision(current) != doc.Revision || now.Links != 1 {
+		w.finishRecovery(dir, record)
+		return Receipt{}, ErrConflict
+	}
+	if err := ctx.Err(); err != nil {
+		w.finishRecovery(dir, record)
+		return Receipt{}, err
+	}
+	replaceErr := w.replace(dir, name, record.Stage, record.Backup)
+	final, actual, readErr := boundedRead(dir, name, MaxText)
+	prior, _, backupErr := boundedRead(dir, record.Backup, MaxText)
+	switch {
+	case readErr == nil && backupErr == nil && revision(final) == record.After && revision(prior) == record.Before:
+		node.identity = actual.ID
+		w.nodes[node.ID] = node
+		w.clearDraft(node.Path, input.EditSeq)
+		w.finishRecovery(dir, record)
+		return Receipt{node.ID, record.After, input.EditSeq, "pendingRescan"}, nil
+	case replaceErr != nil && readErr == nil && revision(final) == record.Before && errors.Is(backupErr, fs.ErrNotExist):
+		w.finishRecovery(dir, record)
+		return Receipt{}, replaceErr
+	default:
+		return Receipt{}, ErrUncertain
+	}
+}
+
+func validID(value string) bool {
+	id, err := uuid.Parse(value)
+	return err == nil && id.String() == value && id != uuid.Nil
+}
+
+func validSeq(seq int) bool {
+	return seq >= 0 && seq <= 1<<31-1
+}
+
+func (w *Workspace) runOperation(id, fingerprint string, run func() (Receipt, error)) (Receipt, error) {
+	if !validID(id) {
+		return Receipt{}, ErrOperation
+	}
+	w.expireOperations()
+	if old, ok := w.operations[id]; ok {
+		if old.fingerprint != fingerprint {
+			return Receipt{}, ErrOperation
+		}
+		return old.receipt, old.err
+	}
+	if len(w.operations) >= 1000 {
+		var oldestID string
+		var oldest time.Time
+		for key, item := range w.operations {
+			if oldestID == "" || item.at.Before(oldest) {
+				oldest, oldestID = item.at, key
+			}
+		}
+		delete(w.operations, oldestID)
+	}
+	receipt, err := run()
+	w.operations[id] = operation{fingerprint, time.Now(), receipt, err}
+	return receipt, err
+}
+
+func (w *Workspace) expireOperations() {
+	cutoff := time.Now().Add(-10 * time.Minute)
+	for id, item := range w.operations {
+		if item.at.Before(cutoff) {
+			delete(w.operations, id)
+		}
+	}
+}
+
+func (w *Workspace) Operation(id string) OperationStatus {
+	w.expireOperations()
+	op, ok := w.operations[id]
+	switch {
+	case !ok:
+		return OperationStatus{Status: "unknown"}
+	case errors.Is(op.err, ErrUncertain):
+		return OperationStatus{Status: "uncertain"}
+	case op.err != nil:
+		return OperationStatus{Status: "failed"}
+	default:
+		return OperationStatus{Status: "saved", Receipt: &op.receipt}
+	}
+}
+
+type CreateInput struct {
+	ParentID    string `json:"parentId"`
+	Name        string `json:"name"`
+	OperationID string `json:"operationId"`
+}
+
+func (w *Workspace) Create(ctx context.Context, input CreateInput, folder bool) (Node, error) {
+	name := input.Name
+	if !validName(name) {
+		return Node{}, ErrName
+	}
+	if !folder && objectKind(name, platform.Info{}) != "note" {
+		name += ".md"
+	}
+	if !allowedName(name) {
+		return Node{}, ErrName
+	}
+	receipt, err := w.runOperation(input.OperationID, fingerprint(input.ParentID, name, folder), func() (Receipt, error) {
+		parent, err := w.node(input.ParentID)
+		if err != nil || parent.Kind != "directory" {
+			return Receipt{}, ErrStaleNode
+		}
+		dir, err := w.directory(parent.Path)
+		if err != nil {
+			return Receipt{}, err
+		}
+		defer dir.Close()
+		if err := ctx.Err(); err != nil {
+			return Receipt{}, err
+		}
+		if folder {
+			err = dir.CreateDir(name)
+		} else {
+			err = publish(dir, name, nil)
+		}
+		if err != nil {
+			return Receipt{}, err
+		}
+		data, err := dir.Stat(name)
+		if err != nil {
+			return Receipt{}, ErrUncertain
+		}
+		return Receipt{FileID: w.register(path.Join(parent.Path, name), data).ID}, nil
+	})
+	if err != nil {
+		return Node{}, err
+	}
+	return w.node(receipt.FileID)
+}
+
+func stageFile(dir *platform.Directory, name string, data []byte) error {
+	file, err := dir.CreateFile(name)
+	if err != nil {
+		return fmt.Errorf("create staging file: %w", err)
+	}
+	_, writeErr := file.Write(data)
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = dir.Remove(name)
+		return fmt.Errorf("flush and close staging file: %w", err)
+	}
+	return nil
+}
+
+func publish(dir *platform.Directory, name string, data []byte) error {
+	staged := tempPrefix + uuid.NewString() + ".tmp"
+	if err := stageFile(dir, staged, data); err != nil {
+		return err
+	}
+	defer dir.Remove(staged)
+	if err := dir.Publish(staged, name); err != nil {
+		return fmt.Errorf("publish staging file: %w", err)
+	}
+	return nil
+}
+
+// SaveCopy is called only with a path returned by the native Save dialog.
+func SaveCopy(ctx context.Context, destination, text string) error {
+	if len(text) > MaxText {
+		return ErrExceeded
+	}
+	if !allowedName(filepath.Base(destination)) || !strings.EqualFold(filepath.Ext(destination), ".md") {
+		return ErrName
+	}
+	dir, err := platform.OpenDirectory(filepath.Dir(destination))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return publish(dir, filepath.Base(destination), []byte(text))
+}
+
+func ignoreAbsent(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}

@@ -1,0 +1,522 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { storeToRefs } from 'pinia'
+import { bindings, BridgeError, call, explanation, onClose, type vault } from './bridge'
+import { useWorkspace, type Tab } from './features/workspace/store'
+import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
+import SourceEditor from './features/editor/SourceEditor.vue'
+import MarkdownPreview from './features/preview/MarkdownPreview.vue'
+
+const store = useWorkspace()
+const { active, recent, tabs, activeKey, current, selectedFolder, sidebarWidth, error, notice, recovery, switching } = storeToRefs(store)
+const editor = useTemplateRef('editor')
+const preview = useTemplateRef('preview')
+const dialog = useTemplateRef('dialog')
+const explorerOpen = ref(true)
+const recoveryOpen = ref(false)
+const inspectedImage = ref<{ filename: string; url: string }>()
+const name = ref('')
+const savingEol = ref<'LF' | 'CRLF'>('LF')
+const editorState = computed(() => {
+  const tab = current.value
+  if (!tab) return undefined
+  return store.state(tab)
+})
+const content = computed(() => editorState.value?.doc.toString() ?? '')
+const recoveryCount = computed(() => (recovery.value?.drafts.length ?? 0) + (recovery.value?.uncertain.length ?? 0) + (recovery.value?.unreadable ?? 0))
+
+interface Modal {
+  title: string
+  message: string
+  primary: string
+  alternative?: string
+  field?: string
+  tabs?: Tab[]
+}
+
+const modal = ref<Modal>()
+const selected = ref<string[]>([])
+let completeModal: ((action: 'cancel' | 'primary' | 'alternative') => void) | undefined
+let returnFocus: HTMLElement | null = null
+let unsubscribe: (() => void) | undefined
+let ticker: ReturnType<typeof setInterval> | undefined
+let closing = false
+
+async function ask(options: Modal) {
+  if (completeModal) return 'cancel'
+  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  modal.value = options
+  name.value = ''
+  selected.value = options.tabs?.map(tab => tab.key) ?? []
+  await nextTick()
+  dialog.value?.showModal()
+  return new Promise<'cancel' | 'primary' | 'alternative'>(resolve => { completeModal = resolve })
+}
+
+function answer(action: 'cancel' | 'primary' | 'alternative') {
+  const finish = completeModal
+  if (!finish) return
+  completeModal = undefined
+  dialog.value?.close()
+  modal.value = undefined
+  returnFocus?.focus()
+  finish(action)
+}
+
+async function guard(items: Tab[]) {
+  const dirty = items.filter(tab => tab.dirty || tab.saving || tab.uncertain)
+  if (!dirty.length) return true
+  if (dirty.some(tab => tab.saving)) {
+    notice.value = 'Дождитесь завершения сохранения.'
+    return false
+  }
+  const choice = await ask({
+    title: 'Несохранённые вкладки', message: 'Выберите действие перед закрытием.',
+    primary: 'Сохранить', alternative: 'Отбросить выбранные', tabs: dirty,
+  })
+  if (choice === 'cancel') return false
+  for (const tab of dirty) {
+    const success = choice === 'alternative' && selected.value.includes(tab.key)
+      ? await store.discard(tab)
+      : await store.save(tab)
+    if (!success) {
+      activeKey.value = tab.key
+      return false
+    }
+  }
+  return true
+}
+
+async function choose(rebind = false, resetProfiles = false) {
+  try {
+    await store.setWorkspace(() => bindings.ChooseVault({ rebind, resetProfiles }), () => guard(tabs.value))
+    recoveryOpen.value = recoveryCount.value > 0
+    inspectedImage.value = undefined
+  } catch (reason) {
+    if (!(reason instanceof BridgeError)) return
+    if (reason.code === 'ROOT_CHANGED') await offerRebind()
+    if (reason.code === 'PROFILES_DAMAGED') {
+      const answer = await ask({
+        title: 'Список профилей повреждён', message: 'Атлас сохранит повреждённый список и создаст новый профиль.',
+        primary: 'Выбрать папку',
+      })
+      if (answer === 'primary') await choose(false, true)
+    }
+  }
+}
+
+async function offerRebind() {
+  const result = await ask({
+    title: 'Каталог заменён', message: 'Выберите папку для нового профиля. Черновики прежнего каталога останутся в прежнем профиле.',
+    primary: 'Выбрать папку',
+  })
+  if (result === 'primary') await choose(true)
+}
+
+async function openRecent(vaultId: string) {
+  try {
+    await store.setWorkspace(() => bindings.OpenRecent({ vaultId }), () => guard(tabs.value))
+    recoveryOpen.value = recoveryCount.value > 0
+    inspectedImage.value = undefined
+  } catch (reason) {
+    if (reason instanceof BridgeError && reason.code === 'ROOT_CHANGED') await offerRebind()
+  }
+}
+
+async function closeTab(tab: Tab) {
+  if (await guard([tab])) store.closeTab(tab)
+}
+
+async function closeVault(quit = false) {
+  if (closing || switching.value) return
+  closing = true
+  try {
+    if (!(await guard(tabs.value))) return
+    if (active.value) {
+      await store.saveLayout()
+      await call(() => bindings.CloseVault(store.sessionRef()))
+    }
+    store.clear()
+    inspectedImage.value = undefined
+    recoveryOpen.value = false
+    if (quit) await call(bindings.Quit)
+  } catch (reason) {
+    error.value = explanation(reason)
+  } finally {
+    closing = false
+  }
+}
+
+async function openNode(node: vault.Node) {
+  const ref = store.sessionRef()
+  if (node.kind === 'image') {
+    try {
+      const asset = await call(() => bindings.ReadAsset({ ...ref, fileId: node.id, revision: '' }))
+      if (ref.sessionId !== active.value?.sessionId || !/^image\/(?:png|jpeg|gif|webp)$/.test(asset.mime)) return
+      inspectedImage.value = { filename: node.name, url: 'data:' + asset.mime + ';base64,' + asset.base64 }
+    } catch (reason) {
+      error.value = explanation(reason)
+    }
+  } else if (node.kind === 'note' || node.kind === 'source') {
+    inspectedImage.value = undefined
+    await store.openFile(node.id)
+  } else {
+    notice.value = 'Для этого формата доступно только имя в дереве.'
+  }
+}
+
+async function follow(target: string) {
+  const from = current.value
+  if (!from) return
+  const [file, fragment] = target.split('#', 2)
+  try {
+    if (file) {
+      const ref = store.sessionRef()
+      const node = await call(() => bindings.ResolveLink({ ...ref, fromId: from.fileId, target }))
+      if (active.value?.sessionId !== ref.sessionId || current.value?.key !== from.key) return
+      await openNode(node)
+    }
+    if (fragment) {
+      await nextTick()
+      preview.value?.heading(decodeURIComponent(fragment))
+    }
+  } catch (reason) {
+    error.value = explanation(reason)
+  }
+}
+
+async function create(folder: boolean) {
+  if (!active.value || switching.value) return
+  const ref = store.sessionRef()
+  const parentId = selectedFolder.value || active.value.rootId
+  if (await ask({ title: folder ? 'Новая папка' : 'Новая заметка', message: '', primary: 'Создать', field: 'Имя' }) !== 'primary') return
+  const action = folder ? bindings.CreateDir : bindings.CreateNote
+  try {
+    const node = await call(() => action({ ...ref, parentId, name: name.value, operationId: crypto.randomUUID() }))
+    if (ref.sessionId !== active.value?.sessionId) return
+    await store.loadFolder(parentId)
+    if (!folder) {
+      await openNode(node)
+      if (current.value) current.value.mode = 'edit'
+      await nextTick()
+      editor.value?.focus()
+    }
+  } catch (reason) {
+    error.value = explanation(reason)
+  }
+}
+
+async function save() {
+  const tab = current.value
+  if (!tab) return
+  if (tab.base.eol === 'MIXED' && tab.dirty) {
+    const choice = await ask({
+      title: 'Окончания строк', message: 'В файле смешаны окончания строк. Выберите формат для сохранения правок.',
+      primary: 'Сохранить с LF', alternative: 'Сохранить с CRLF',
+    })
+    if (choice === 'cancel') return
+    savingEol.value = choice === 'primary' ? 'LF' : 'CRLF'
+    await store.save(tab, savingEol.value)
+  } else {
+    await store.save(tab)
+  }
+}
+
+async function importImage(file?: File) {
+  const tab = current.value
+  if (!tab || tab.base.readOnly || tab.missing) return
+  if (file && file.size > 25 * 1024 * 1024) {
+    error.value = 'Изображение больше 25 МиБ.'
+    return
+  }
+  const ref = store.sessionRef()
+  if (await ask({
+    title: 'Вставить изображение',
+    message: 'Атлас сохранит изображение в папке «98 Вложения» и вставит ссылку в заметку.',
+    primary: file ? 'Вставить' : 'Выбрать файл',
+  }) !== 'primary') return
+  try {
+    const base64 = file ? await readBase64(file) : ''
+    const response = await call(() => bindings.ImportImage({ ...ref, fromId: tab.fileId, base64, confirmed: true }))
+    if (response.cancelled || !response.attachment || ref.sessionId !== active.value?.sessionId) return
+    const link = '![' + 'Изображение' + '](' + response.attachment.link + ')'
+    if (current.value?.key !== tab.key || !tabs.value.some(other => other.key === tab.key)) {
+      notice.value = link
+      return
+    }
+    if (tab.mode === 'read') tab.mode = 'edit'
+    await nextTick()
+    if (editor.value) editor.value.insert(link)
+    else notice.value = link
+    if (active.value) await store.loadFolder(active.value.rootId)
+  } catch (reason) {
+    error.value = explanation(reason)
+  }
+}
+
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result.slice(reader.result.indexOf(',') + 1))
+      else reject(new Error('Не удалось прочитать изображение'))
+    }
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+}
+
+async function removeDraft(entry: vault.DraftEntry) {
+  if (await ask({ title: 'Удалить черновик', message: entry.draft.path, primary: 'Удалить' }) !== 'primary') return
+  try {
+    await call(() => bindings.ResolveDraft({ ...store.sessionRef(), draftId: entry.draft.id, checksum: entry.draft.checksum }))
+    await store.loadRecovery()
+  } catch (reason) {
+    error.value = explanation(reason)
+  }
+}
+
+function restore(entry: vault.DraftEntry) {
+  store.restoreDraft(entry)
+  recoveryOpen.value = false
+  inspectedImage.value = undefined
+}
+
+function setMode(mode: Tab['mode']) {
+  const tab = current.value
+  if (!tab || (mode !== 'read' && tab.base.readOnly)) return
+  inspectedImage.value = undefined
+  tab.mode = mode
+  if (mode !== 'read') void nextTick(() => editor.value?.focus())
+}
+
+function resizeSidebar(width: number) {
+  sidebarWidth.value = Math.max(210, Math.min(420, Math.round(width)))
+}
+
+function resizeFromPointer(event: PointerEvent) {
+  if (!(event.currentTarget instanceof HTMLElement)) return
+  event.currentTarget.setPointerCapture(event.pointerId)
+  resizeSidebar(event.clientX)
+}
+
+function keys(event: KeyboardEvent) {
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value) return
+  const tab = current.value
+  switch (event.code) {
+    case 'KeyN':
+      event.preventDefault()
+      void create(false)
+      break
+    case 'KeyS':
+      if (!tab) break
+      event.preventDefault()
+      void save()
+      break
+    case 'KeyE':
+      if (!tab) break
+      event.preventDefault()
+      setMode(tab.mode === 'read' ? 'edit' : 'read')
+      break
+    case 'KeyW':
+      if (!tab) break
+      event.preventDefault()
+      void closeTab(tab)
+      break
+  }
+}
+
+onMounted(() => {
+  void store.loadRecent()
+  unsubscribe = onClose(() => { void closeVault(true) })
+  ticker = setInterval(() => { void store.checkDisk() }, 3500)
+  window.addEventListener('keydown', keys, true)
+  window.addEventListener('focus', store.checkDisk)
+})
+onBeforeUnmount(() => {
+  unsubscribe?.()
+  clearInterval(ticker)
+  window.removeEventListener('keydown', keys, true)
+  window.removeEventListener('focus', store.checkDisk)
+  store.clear()
+})
+</script>
+
+<template>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">А</span> Атлас</div>
+      <span v-if="active" class="vault-name">{{ active.name }}</span>
+      <div class="top-actions">
+        <button v-if="active" class="ghost" :aria-pressed="explorerOpen" @click="explorerOpen = !explorerOpen">Файлы</button>
+        <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="recoveryOpen = !recoveryOpen; if (recoveryOpen) store.loadRecovery()">
+          Восстановление<span v-if="recoveryCount"> · {{ recoveryCount }}</span>
+        </button>
+        <button v-if="active" class="ghost" :disabled="switching" @click="closeVault()">Закрыть базу</button>
+        <button class="button" :disabled="switching" @click="choose()">Открыть папку</button>
+      </div>
+    </header>
+
+    <div v-if="error" class="message error global-message" role="alert">
+      <span>{{ error }}</span><button class="ghost" aria-label="Скрыть сообщение" @click="error = ''">×</button>
+    </div>
+    <div v-if="notice" class="message global-message" role="status">
+      <span>{{ notice }}</span><button class="ghost" aria-label="Скрыть уведомление" @click="notice = ''">×</button>
+    </div>
+
+    <main v-if="!active" class="welcome">
+      <section>
+        <h1>Локальная база знаний</h1>
+        <p>Откройте папку с заметками Markdown.</p>
+        <button class="button primary" :disabled="switching" @click="choose()">Выбрать папку</button>
+        <div v-if="recent.length" class="recent">
+          <h2>Недавние базы</h2>
+          <button v-for="profile in recent" :key="profile.vaultId" class="recent-item" :disabled="switching" @click="openRecent(profile.vaultId)">
+            {{ profile.name }} <span aria-hidden="true">›</span>
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <div v-else class="workspace" :class="{ 'explorer-hidden': !explorerOpen }" :style="{ '--sidebar-width': sidebarWidth + 'px' }">
+      <aside v-if="explorerOpen" class="explorer">
+        <div class="explorer-actions">
+          <button class="ghost" title="Ctrl+N" @click="create(false)">+ Заметка</button>
+          <button class="ghost" @click="create(true)">+ Папка</button>
+          <button class="ghost" aria-label="Обновить папку" @click="store.loadFolder(selectedFolder)">↻</button>
+        </div>
+        <WorkspaceTree @open="openNode" />
+      </aside>
+      <div
+        v-if="explorerOpen" class="sidebar-resizer" role="separator" aria-label="Ширина дерева"
+        aria-orientation="vertical" aria-valuemin="210" aria-valuemax="420" :aria-valuenow="sidebarWidth" tabindex="0"
+        @pointerdown="resizeFromPointer"
+        @pointermove="event => { if (event.buttons === 1) resizeSidebar(event.clientX) }"
+        @keydown.left.prevent="resizeSidebar(sidebarWidth - 10)"
+        @keydown.right.prevent="resizeSidebar(sidebarWidth + 10)"
+      />
+
+      <main class="work-area">
+        <div v-if="tabs.length" class="tabs" aria-label="Открытые вкладки">
+          <div v-for="tab in tabs" :key="tab.key" class="tab" :class="{ 'active-tab': activeKey === tab.key && !inspectedImage }">
+            <button :title="tab.path" :aria-current="activeKey === tab.key && !inspectedImage ? 'page' : undefined" @click="activeKey = tab.key; inspectedImage = undefined">
+              {{ tab.path.split('/').at(-1) }}<span v-if="tab.dirty" class="dirty-dot" aria-label="Несохранённые правки" />
+            </button>
+            <button class="close-tab" :aria-label="'Закрыть ' + tab.path" @click="closeTab(tab)">×</button>
+          </div>
+        </div>
+
+        <section v-if="recoveryOpen" class="recovery">
+          <div class="section-title"><h2>Восстановление</h2><button class="ghost" @click="recoveryOpen = false">Закрыть</button></div>
+          <p v-if="!recoveryCount">Сохранённых черновиков и незавершённых замен нет.</p>
+          <p v-if="recovery?.unreadable" role="alert">Повреждённых записей: {{ recovery.unreadable }}. Они сохранены в профиле.</p>
+          <div v-for="entry in recovery?.drafts" :key="entry.draft.id" class="recovery-card">
+            <h3>{{ entry.draft.path }}</h3>
+            <p v-if="entry.status === 'conflict'">Файл изменился после создания черновика.</p>
+            <p v-if="entry.status === 'missing'">Исходный файл недоступен.</p>
+            <details><summary>Посмотреть черновик</summary><pre>{{ entry.draft.text }}</pre></details>
+            <div class="row-actions">
+              <button v-if="entry.disk" class="button" @click="restore(entry)">{{ entry.status === 'conflict' ? 'Сравнить' : 'Восстановить в редакторе' }}</button>
+              <button class="ghost" @click="store.copy(entry.draft.text)">Сохранить копию</button>
+              <button class="ghost" @click="removeDraft(entry)">Удалить черновик</button>
+            </div>
+          </div>
+          <div v-for="entry in recovery?.uncertain" :key="entry.id" class="recovery-card">
+            <h3>{{ entry.path }}</h3>
+            <p>Замена требует сверки. Доступные версии сохранены.</p>
+            <details v-for="version in entry.versions" :key="version.kind">
+              <summary>{{ { disk: 'Текущая версия', backup: 'Резервная версия', staged: 'Подготовленная версия' }[version.kind] ?? version.kind }}</summary>
+              <pre>{{ version.text }}</pre>
+              <button class="ghost" @click="store.copy(version.text)">Сохранить копию</button>
+            </details>
+          </div>
+        </section>
+
+        <section v-else-if="inspectedImage" class="standalone-image">
+          <div class="document-toolbar"><span>{{ inspectedImage.filename }}</span><button class="ghost" @click="inspectedImage = undefined">Закрыть</button></div>
+          <div class="image-area"><img :src="inspectedImage.url" :alt="inspectedImage.filename"></div>
+        </section>
+
+        <template v-else-if="current && editorState">
+          <div class="document-toolbar">
+            <span class="document-path">{{ current.path }}</span>
+            <div class="row-actions">
+              <div v-if="!current.base.readOnly" class="segment" aria-label="Режим документа">
+                <button :aria-pressed="current.mode === 'read'" @click="setMode('read')">Чтение</button>
+                <button :aria-pressed="current.mode === 'edit'" title="Ctrl+E" @click="setMode('edit')">Правка</button>
+                <button class="split-mode" :aria-pressed="current.mode === 'split'" @click="setMode('split')">Рядом</button>
+              </div>
+              <button v-if="!current.base.readOnly" class="ghost attachment-button" @click="importImage()">Вставить изображение</button>
+              <button
+                v-if="!current.base.readOnly" class="button primary" title="Ctrl+S"
+                :disabled="!current.dirty || current.saving || !!current.disk || current.missing || current.uncertain"
+                @click="save"
+              >{{ current.saving ? 'Сохранение…' : 'Сохранить' }}</button>
+            </div>
+          </div>
+          <div v-if="current.error || current.draftError || current.missing || current.base.readOnly" class="message document-message" role="status">
+            <span>{{ current.error || current.draftError || (current.missing ? 'Исходный файл недоступен. Текст остался в редакторе.' : current.base.readOnlyReason) }}</span>
+            <button v-if="current.missing || current.error || current.base.readOnly" class="ghost" @click="store.copy(content)">Сохранить копию</button>
+            <button v-if="current.uncertain" class="ghost" @click="store.loadRecovery(); recoveryOpen = true">Сверить версии</button>
+          </div>
+          <div v-if="current.disk" class="conflict" role="region" aria-label="Конфликт версий">
+            <strong>Файл изменился на диске</strong>
+            <details><summary>Сравнить версии</summary>
+              <div class="comparison">
+                <div v-if="current.base.text"><h3>Исходная</h3><pre>{{ current.base.text }}</pre></div>
+                <div><h3>На диске</h3><pre>{{ current.disk.text }}</pre></div>
+                <div><h3>В редакторе</h3><pre>{{ content }}</pre></div>
+              </div>
+            </details>
+            <div class="row-actions">
+              <button class="button" :disabled="current.uncertain" @click="store.useDisk(current, true)">Продолжить с моими правками</button>
+              <button class="ghost" :disabled="current.uncertain" @click="store.useDisk(current, false)">Открыть версию с диска</button>
+              <button class="ghost" @click="store.copy(content)">Сохранить копию</button>
+            </div>
+          </div>
+          <div class="panes" :class="'mode-' + current.mode">
+            <SourceEditor
+              v-if="current.mode !== 'read'" :key="current.key" ref="editor"
+              :state="editorState" :scroll="current.editorScroll" :tab-key="current.key"
+              @update="(state, changed) => current && store.updateEditor(current, state, changed)"
+              @position="(key, scroll) => store.rememberScroll(key, 'editorScroll', scroll)"
+              @paste-image="importImage"
+            />
+            <MarkdownPreview
+              v-if="current.mode !== 'edit'" :key="current.key" ref="preview"
+              :text="content" :source="current.base.readOnly && !/\.m(?:d|arkdown)$/i.test(current.path)"
+              :session-id="active.sessionId" :file-id="current.fileId" :scroll="current.previewScroll" :tab-key="current.key"
+              @position="(key, scroll) => store.rememberScroll(key, 'previewScroll', scroll)"
+              @link="follow"
+            />
+          </div>
+        </template>
+        <section v-else class="empty-document"><h1>Откройте заметку</h1><p>Выберите файл в дереве или создайте заметку.</p></section>
+      </main>
+    </div>
+
+    <footer class="statusbar">
+      <span>{{ active ? (active.fts5 ? 'Локальная база' : 'SQLite FTS5 недоступен') : 'Папка не выбрана' }}</span>
+      <span v-if="current">{{ current.saving ? 'Сохраняется' : current.dirty ? 'Есть правки' : 'Сохранено' }}</span>
+      <span v-if="current" class="encoding">UTF-8{{ current.base.bom ? ' BOM' : '' }} · {{ current.base.eol === 'NONE' ? 'Без переносов' : current.base.eol }}</span>
+    </footer>
+
+    <dialog ref="dialog" class="dialog" aria-labelledby="modal-title" @cancel.prevent="answer('cancel')">
+      <form v-if="modal" @submit.prevent="answer('primary')">
+        <h2 id="modal-title">{{ modal.title }}</h2>
+        <p v-if="modal.message">{{ modal.message }}</p>
+        <label v-if="modal.field" class="name-field">{{ modal.field }}<input v-model="name" required autofocus maxlength="255"></label>
+        <div v-if="modal.tabs" class="dirty-list">
+          <label v-for="tab in modal.tabs" :key="tab.key">
+            <input v-model="selected" type="checkbox" :value="tab.key"> {{ tab.path }}
+          </label>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" class="button" @click="answer('cancel')">Отмена</button>
+          <button v-if="modal.alternative" type="button" class="button" @click="answer('alternative')">{{ modal.alternative }}</button>
+          <button type="submit" class="button primary">{{ modal.primary }}</button>
+        </div>
+      </form>
+    </dialog>
+  </div>
+</template>

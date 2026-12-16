@@ -1,0 +1,4 @@
+@startuml
+Alerting -> Calendar: Запрос окна
+Calendar --> Alerting: Экземпляры
+@enduml

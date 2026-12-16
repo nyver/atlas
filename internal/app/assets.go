@@ -1,0 +1,88 @@
+package app
+
+import (
+	"encoding/base64"
+
+	"atlas/internal/vault"
+)
+
+type ImportRequest struct {
+	SessionRef
+	FromID    string `json:"fromId"`
+	Base64    string `json:"base64"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+type ImportResponse struct {
+	Cancelled  bool              `json:"cancelled"`
+	Attachment *vault.Attachment `json:"attachment,omitempty"`
+}
+
+type AssetRequest struct {
+	FileRequest
+	Revision string `json:"revision"`
+}
+
+type CopyRequest struct {
+	SessionRef
+	Text string `json:"text"`
+}
+
+func (a *App) ImportImage(req ImportRequest) Result[ImportResponse] {
+	if !req.Confirmed || len(req.Base64) > base64.StdEncoding.EncodedLen(vault.MaxImage) {
+		return result(ImportResponse{}, vault.ErrOperation)
+	}
+	var selected string
+	if req.Base64 == "" {
+		if check := within(a, req.SessionRef, func(*active) (Done, error) { return Done{}, nil }); !check.OK {
+			return Result[ImportResponse]{Error: check.Error}
+		}
+		a.dialogMu.Lock()
+		name, err := a.dialogs.ChooseImage()
+		a.dialogMu.Unlock()
+		if err != nil {
+			return result(ImportResponse{}, errDialog)
+		}
+		if name == "" {
+			return result(ImportResponse{Cancelled: true}, nil)
+		}
+		selected = name
+	}
+	return within(a, req.SessionRef, func(s *active) (ImportResponse, error) {
+		var data []byte
+		var err error
+		if selected != "" {
+			data, err = vault.PickedImage(selected)
+		} else {
+			data, err = base64.StdEncoding.DecodeString(req.Base64)
+		}
+		if err != nil {
+			return ImportResponse{}, err
+		}
+		attachment, err := s.vault.ImportImage(s.ctx, req.FromID, data)
+		return ImportResponse{Attachment: &attachment}, err
+	})
+}
+
+func (a *App) ReadAsset(req AssetRequest) Result[vault.Asset] {
+	return within(a, req.SessionRef, func(s *active) (vault.Asset, error) { return s.vault.ReadAsset(req.FileID, req.Revision) })
+}
+
+func (a *App) SaveCopy(req CopyRequest) Result[Done] {
+	if check := within(a, req.SessionRef, func(*active) (Done, error) { return Done{}, nil }); !check.OK {
+		return check
+	}
+	if len(req.Text) > vault.MaxText {
+		return result(Done{}, vault.ErrExceeded)
+	}
+	a.dialogMu.Lock()
+	name, err := a.dialogs.SaveCopy()
+	a.dialogMu.Unlock()
+	if err != nil {
+		return result(Done{}, errDialog)
+	}
+	if name == "" {
+		return result(Done{Cancelled: true}, nil)
+	}
+	return within(a, req.SessionRef, func(s *active) (Done, error) { return Done{}, vault.SaveCopy(s.ctx, name, req.Text) })
+}
