@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"atlas/internal/app"
+	"atlas/internal/assistant"
 	"atlas/internal/index"
 	"atlas/internal/render"
 	"github.com/wailsapp/wails/v2"
@@ -100,6 +101,9 @@ func main() {
 		OnStartup: func(wailsContext context.Context) {
 			picker.ctx = wailsContext
 			app.SetIndexPublisher(facade, func(event index.Event) {
+				runtime.EventsEmit(wailsContext, event.Topic, event)
+			})
+			app.SetAnswerPublisher(facade, func(event assistant.Event) {
 				runtime.EventsEmit(wailsContext, event.Topic, event)
 			})
 		},

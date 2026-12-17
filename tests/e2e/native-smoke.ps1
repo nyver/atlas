@@ -1,5 +1,5 @@
 param(
-    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly,
+    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly,
     [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion
 )
 
@@ -84,7 +84,7 @@ function Wait-For([scriptblock]$Probe, [string]$Message) {
         if ($result) { return $result }
         Start-Sleep -Milliseconds 100
     }
-    if (($VisualOnly -or $GitOnly) -and $window) {
+    if (($VisualOnly -or $GitOnly -or $AssistantOnly) -and $window) {
         $snapshot = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
             ForEach-Object { if ($_.Current.Name) { "$($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" } }
         Write-Host ($snapshot -join "`n")
@@ -112,9 +112,12 @@ function Click-UI([string]$Name) {
     } elseif ($element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
         $pattern.Toggle()
     } else {
-        if (-not [AtlasSmokeWindow]::Focus($mainHandle)) { throw 'Atlas is not the foreground window' }
+        if (-not [AtlasSmokeWindow]::Focus($mainHandle)) { throw "Atlas is not the foreground window before focusing $Name" }
         $element.SetFocus()
-        if ([AtlasSmokeWindow]::GetForegroundWindow() -ne $mainHandle) { throw 'Atlas is not the foreground window' }
+        if ([AtlasSmokeWindow]::GetForegroundWindow() -ne $mainHandle) {
+            [void][AtlasSmokeWindow]::Focus($mainHandle)
+        }
+        if ([AtlasSmokeWindow]::GetForegroundWindow() -ne $mainHandle) { throw "Atlas is not the foreground window for $Name" }
         [System.Windows.Forms.SendKeys]::SendWait(' ')
     }
 }
@@ -135,7 +138,11 @@ function Wait-Dialog {
 }
 
 function Set-UIValue([string]$Name, [string]$Value) {
-    $element = Wait-For { Find-UI $Name ([System.Windows.Automation.ControlType]::Edit) } "Missing input $Name"
+    $element = Wait-For {
+        $inputElement = Find-UI $Name ([System.Windows.Automation.ControlType]::Edit)
+        if ($inputElement) { $inputElement }
+        else { Find-UI $Name ([System.Windows.Automation.ControlType]::ComboBox) }
+    } "Missing input $Name"
     $pattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     $pattern.SetValue($Value)
 }
@@ -154,6 +161,7 @@ $secondPath = Join-Path $root 'second'
 $profilePath = Join-Path $root 'local'
 $atlas = $null
 $network = $null
+$assistantServer = $null
 $originalLocal = $env:LOCALAPPDATA
 try {
     New-Item -ItemType Directory -Path $root, $profilePath | Out-Null
@@ -232,6 +240,73 @@ invalid declaration xx
     Wait-For { Find-UI 'Решение о периоде' ([System.Windows.Automation.ControlType]::Button) } 'The selected Markdown fixture did not appear in WebView2' | Out-Null
     if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'Viewing changed the fixture' }
     'PASS native WebView2 -> Wails -> Go -> NTFS read and T01 hashes'
+
+    if ($AssistantOnly) {
+        if (-not ('AtlasAssistantServer' -as [type])) {
+            Add-Type -TypeDefinition (Get-Content -Raw -Encoding utf8 -LiteralPath 'tests/e2e/assistant-server.cs')
+        }
+        $assistantServer = [AtlasAssistantServer]::new()
+        $text = [System.Windows.Automation.ControlType]::Text
+        $button = [System.Windows.Automation.ControlType]::Button
+        Wait-For { Find-UI 'Индекс готов' $text } 'The assistant fixture was not indexed' | Out-Null
+        Click-UI 'Модель не настроена'
+        Click-UI 'Настройки модели'
+        Set-UIValue 'Адрес llama-server' "http://127.0.0.1:$($assistantServer.Port)/v1"
+        Set-UIValue 'ID модели' 'training-model'
+        Click-UI 'Сохранить и проверить подключение'
+        Wait-For { Find-UI 'Модели получены. Выберите или введите ID.' $text } 'The local model probe did not complete' | Out-Null
+        if ($assistantServer.Requests -ne 1 -or $assistantServer.LastQuestion) { throw 'Probe included documents or sent multiple requests' }
+        Click-UI 'Настройки модели'
+
+        Set-UIValue 'Вопрос' 'Где вычисляются экземпляры?'
+        Click-UI 'Задать вопрос'
+        Wait-For { Find-UI '[S1]' $button } 'S1 was not linked in WebView2' | Out-Null
+        if (Find-UI '[S99]' $button) { throw 'A fabricated source became actionable' }
+        if ($assistantServer.Requests -ne 2 -or $assistantServer.LastQuestion -notmatch 'вычисляет экземпляры') { throw 'The generation request did not carry its source' }
+        Click-UI '[S1]'
+        Wait-For { Find-UI 'Перейти к источнику' $button } 'The citation snapshot did not open' | Out-Null
+        Click-UI 'Перейти к источнику'
+        Wait-For { Find-UI 'Заметки/Финансовый календарь.md' $text } 'The citation did not navigate to the source file' | Out-Null
+        $calendar = Join-Path $vaultPath 'Заметки/Финансовый календарь.md'
+        $original = [IO.File]::ReadAllBytes($calendar)
+        try {
+            [IO.File]::WriteAllBytes($calendar, [byte[]](@(10) + $original))
+            Click-UI '[S1]'
+            Wait-For { Find-UI 'Источник изменился. Показан снимок на момент ответа.' $text } 'The citation did not preserve the old snapshot' | Out-Null
+        } finally {
+            [IO.File]::WriteAllBytes($calendar, $original)
+        }
+        'PASS T11 native local model source, unknown citation and changed snapshot'
+
+        Set-UIValue 'Вопрос' 'Какое окно запрашивает Alerting?'
+        Click-UI 'Задать вопрос'
+        Wait-For { Find-UI 'Retry-After 17.' $text } 'Rate limit was not reported' | Out-Null
+        Start-Sleep -Milliseconds 250
+        if ($assistantServer.Requests -ne 3) { throw 'The rate-limited request was retried' }
+        Set-UIValue 'Вопрос' 'pfin-events'
+        Click-UI 'Задать вопрос'
+        Wait-For { Find-UI 'Начало ответа.' $text } 'The incomplete stream did not reach WebView2' | Out-Null
+        Click-UI 'Остановить'
+        Wait-For { Find-UI 'Генерация остановлена.' $text } 'The stream did not reach its cancelled state' | Out-Null
+        Wait-For { $assistantServer.Stopped -eq 1 } 'The provider did not observe cancellation' | Out-Null
+        Set-UIValue 'Вопрос' 'event_id'
+        Click-UI 'Задать вопрос'
+        Wait-For { Find-UI 'Ответ неполный.' $text } 'The error after HTTP 200 did not keep a partial answer' | Out-Null
+        Wait-For { Find-UI 'Ответ без подтверждённых ссылок.' $text } 'The answer without sources was not marked' | Out-Null
+        Set-UIValue 'Вопрос' 'pfin-events'
+        Click-UI 'Задать вопрос'
+        Wait-For { Find-UI 'Начало ответа.' $text } 'The stream did not restart on a new question' | Out-Null
+        if ($assistantServer.Requests -ne 6 -or (Compare-Object $before (Read-TreeHashes $vaultPath))) {
+            throw 'Unexpected request count or source write after assistant use'
+        }
+        Click-UI 'Закрыть базу'
+        Wait-For { Find-UI 'Папка не выбрана' $text } 'Closing did not return to the start screen' | Out-Null
+        Wait-For { $assistantServer.Stopped -eq 2 } 'Closing the vault did not cancel its provider request' | Out-Null
+        [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        if (-not $atlas.WaitForExit(8000)) { throw 'Atlas did not close normally' }
+        'PASS T12 native SSE, rate limit, stop, request count and source hashes'
+        return
+    }
 
     if ($GitOnly) {
         $text = [System.Windows.Automation.ControlType]::Text
@@ -407,6 +482,7 @@ invalid declaration xx
     if ($network) { $network.Stop() }
     $env:LOCALAPPDATA = $originalLocal
     if ($atlas -and -not $atlas.HasExited) { Stop-Process -Id $atlas.Id }
+    if ($assistantServer) { $assistantServer.Dispose() }
     if (Test-Path -LiteralPath $root) {
         $target = (Resolve-Path -LiteralPath $root).Path
         $expectedParent = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\')

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { bindings, BridgeError, call, explanation, onClose, type app, type vault } from './bridge'
+import { bindings, BridgeError, call, explanation, onAnswer, onClose, type app, type vault } from './bridge'
 import { useWorkspace, type Tab } from './features/workspace/store'
 import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
 import SourceEditor from './features/editor/SourceEditor.vue'
@@ -14,9 +14,16 @@ import { diagramEngine, visualEngine } from './features/preview/formats'
 import SearchDialog from './features/search/SearchDialog.vue'
 import NoteLinks from './features/search/NoteLinks.vue'
 import { useIndexStatus } from './features/search/indexStatus'
+import AssistantPanel from './features/assistant/AssistantPanel.vue'
+import { useAssistant } from './features/assistant/store'
 
 const store = useWorkspace()
-const { active, recent, tabs, activeKey, current, selectedFolder, sidebarWidth, error, notice, recovery, switching } = storeToRefs(store)
+const { active, recent, tabs, activeKey, current, selectedFolder, sidebarWidth, assistantWidth, error, notice, recovery, switching } = storeToRefs(store)
+const assistant = useAssistant()
+const { settings: assistantSettings } = storeToRefs(assistant)
+const assistantOpen = ref(false)
+const assistantPanel = useTemplateRef('assistantPanel')
+const assistantToggle = useTemplateRef('assistantToggle')
 const git = useGit()
 const { settings: gitSettings, status: gitStatus } = storeToRefs(git)
 const gitOpen = ref(false)
@@ -43,6 +50,8 @@ watch(() => active.value?.sessionId, id => {
   rendererSettingsOpen.value = false
   gitOpen.value = false
   git.bind(id ?? '')
+  assistantOpen.value = false
+  assistant.bind(id ?? '')
 })
 const indexLabel = computed(() => {
   if (!active.value) return 'Папка не выбрана'
@@ -64,6 +73,7 @@ const editorState = computed(() => {
   return store.state(tab)
 })
 const content = computed(() => editorState.value?.doc.toString() ?? '')
+const askSelection = computed(() => documentMode.value !== 'read' && editorState.value?.selection.main.empty === false)
 const currentDiagram = computed(() => current.value && diagramEngine(current.value.path))
 const recoveryCount = computed(() => (recovery.value?.drafts.length ?? 0) + (recovery.value?.uncertain.length ?? 0) + (recovery.value?.unreadable ?? 0))
 
@@ -81,6 +91,7 @@ const selected = ref<string[]>([])
 let completeModal: ((action: 'cancel' | 'primary' | 'alternative') => void) | undefined
 let returnFocus: HTMLElement | null = null
 let unsubscribe: (() => void) | undefined
+let unsubscribeAnswer: (() => void) | undefined
 let ticker: ReturnType<typeof setInterval> | undefined
 let closing = false
 
@@ -420,10 +431,81 @@ function resizeFromPointer(event: PointerEvent) {
   resizeSidebar(event.clientX)
 }
 
+function toggleAssistant(open: boolean) {
+  assistantOpen.value = open
+  void nextTick(() => {
+    if (open) assistantPanel.value?.focus()
+    else assistantToggle.value?.focus()
+  })
+}
+
+async function askAboutSelection() {
+  toggleAssistant(true)
+  await nextTick()
+  assistantPanel.value?.command('Объясни выделенный текст.', false, 'selection')
+}
+
+function resizeAssistant(width: number) {
+  assistantWidth.value = Math.max(325, Math.min(450, Math.round(width)))
+}
+
+function resizeAssistantFromPointer(event: PointerEvent) {
+  if (!(event.currentTarget instanceof HTMLElement)) return
+  event.currentTarget.setPointerCapture(event.pointerId)
+  resizeAssistant(window.innerWidth - event.clientX)
+}
+
+function moveAssistantResizer(event: PointerEvent) {
+  if (event.buttons === 1) resizeAssistant(window.innerWidth - event.clientX)
+}
+
+async function navigateCitation(citation: app.CitationResponse) {
+  if (!citation.fileId) return
+  const ref = store.sessionRef()
+  const source = citation.source
+  let tab: Tab | undefined
+  let line = citation.line
+  let column = citation.column
+  if (source.draft) {
+    tab = tabs.value.find(item => item.path === source.path && item.editSeq === source.editSeq && item.base.revision === source.revision)
+    line = source.firstLine
+    column = source.column
+    if (!tab) {
+      notice.value = 'Черновик изменился. Текст доступен в карточке цитаты.'
+      return
+    }
+    activeKey.value = tab.key
+  } else {
+    if (!line) return
+    try {
+      const checked = await call(() => bindings.OpenIndexed({
+        ...ref, fileId: citation.fileId, revision: citation.currentRevision, line,
+        query: '', namesOnly: false, searchResult: false,
+      }))
+      if (ref.sessionId !== active.value?.sessionId) return
+      tab = await store.openFile(checked.node.id)
+    } catch (reason) {
+      if (ref.sessionId === active.value?.sessionId) notice.value = explanation(reason)
+      return
+    }
+  }
+  if (!tab || ref.sessionId !== active.value?.sessionId || current.value?.key !== tab.key) return
+  inspectedImage.value = undefined
+  if (window.matchMedia('(max-width: 1160px)').matches) assistantOpen.value = false
+  if (!tab.base.readOnly) tab.mode = 'edit'
+  await nextTick()
+  if (!editor.value?.revealRange(line, column, source.text)) await goToLine(line)
+}
+
 function keys(event: KeyboardEvent) {
   if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value) return
   const tab = current.value
   switch (event.code) {
+    case 'KeyA':
+      if (!event.shiftKey || !active.value) break
+      event.preventDefault()
+      toggleAssistant(!assistantOpen.value)
+      break
     case 'KeyG':
       if (!event.shiftKey || !active.value) break
       event.preventDefault()
@@ -461,12 +543,15 @@ function keys(event: KeyboardEvent) {
 onMounted(() => {
   void store.loadRecent()
   unsubscribe = onClose(() => { void closeVault(true) })
+  unsubscribeAnswer = onAnswer(assistant.receive)
   ticker = setInterval(() => { void store.checkDisk() }, 3500)
   window.addEventListener('keydown', keys, true)
   window.addEventListener('focus', store.checkDisk)
 })
 onBeforeUnmount(() => {
   unsubscribe?.()
+  unsubscribeAnswer?.()
+  assistant.bind('')
   clearInterval(ticker)
   window.removeEventListener('keydown', keys, true)
   window.removeEventListener('focus', store.checkDisk)
@@ -486,6 +571,7 @@ onBeforeUnmount(() => {
         <button v-if="active" class="ghost git-toggle" aria-label="Git" title="Ctrl+Shift+G" @click="gitOpen = true">
           Git<span v-if="gitStatus"> · {{ gitStatus.branch || 'Detached HEAD' }}</span>
         </button>
+        <button v-if="active" ref="assistantToggle" class="ghost" title="Ctrl+Shift+A" :aria-expanded="assistantOpen" @click="toggleAssistant(!assistantOpen)">Ассистент</button>
         <button v-if="active" class="ghost" @click="rendererSettingsOpen = true">Рендереры</button>
         <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="recoveryOpen = !recoveryOpen; if (recoveryOpen) store.loadRecovery()">
           Восстановление<span v-if="recoveryCount"> · {{ recoveryCount }}</span>
@@ -519,7 +605,10 @@ onBeforeUnmount(() => {
       </section>
     </main>
 
-    <div v-else class="workspace" :class="{ 'explorer-hidden': !explorerOpen }" :style="{ '--sidebar-width': sidebarWidth + 'px' }">
+    <div
+      v-else class="workspace" :class="{ 'explorer-hidden': !explorerOpen, 'with-assistant': assistantOpen }"
+      :style="{ '--sidebar-width': sidebarWidth + 'px', '--assistant-width': assistantWidth + 'px' }"
+    >
       <aside v-if="explorerOpen" class="explorer">
         <div class="explorer-actions">
           <button class="ghost" title="Ctrl+N" @click="create(false)">+ Заметка</button>
@@ -588,6 +677,7 @@ onBeforeUnmount(() => {
             <span class="document-path">{{ current.path }}</span>
             <div class="row-actions">
               <button v-if="active.fts5" class="ghost" :aria-expanded="noteLinksOpen" @click="noteLinksOpen = !noteLinksOpen">Сведения</button>
+              <button v-if="askSelection" class="ghost" @click="askAboutSelection">Спросить о выделении</button>
               <div v-if="!current.base.readOnly && !gitSettings?.readOnly" class="segment" aria-label="Режим документа">
                 <button :aria-pressed="current.mode === 'read'" @click="setMode('read')">Чтение</button>
                 <button :aria-pressed="current.mode === 'edit'" title="Ctrl+E" @click="setMode('edit')">Правка</button>
@@ -673,6 +763,18 @@ onBeforeUnmount(() => {
         </template>
         <section v-else class="empty-document"><h1>Откройте заметку</h1><p>Выберите файл в дереве или создайте заметку.</p></section>
       </main>
+      <div
+        v-if="assistantOpen" class="assistant-resizer sidebar-resizer" role="separator" aria-label="Ширина ассистента"
+        aria-orientation="vertical" aria-valuemin="325" aria-valuemax="450" :aria-valuenow="assistantWidth" tabindex="0"
+        @pointerdown="resizeAssistantFromPointer"
+        @pointermove="moveAssistantResizer"
+        @keydown.left.prevent="resizeAssistant(assistantWidth + 10)"
+        @keydown.right.prevent="resizeAssistant(assistantWidth - 10)"
+      />
+      <AssistantPanel
+        v-if="assistantOpen" ref="assistantPanel" :key="active.sessionId"
+        @close="toggleAssistant(false)" @navigate="navigateCitation"
+      />
     </div>
 
     <footer class="statusbar">
@@ -680,6 +782,9 @@ onBeforeUnmount(() => {
       <button v-if="active?.fts5 && indexStatus?.running" type="button" class="link-button" @click="indexAction(false)">Отменить индексацию</button>
       <button v-else-if="active?.fts5 && indexStatus?.code !== 'INDEX_SCHEMA'" type="button" class="link-button" @click="indexAction(true)">Перестроить индекс</button>
       <span v-if="current">{{ current.saving ? 'Сохраняется' : current.dirty ? 'Есть правки' : 'Сохранено' }}</span>
+      <button v-if="active" type="button" class="link-button assistant-status" @click="toggleAssistant(true)">
+        {{ assistantSettings?.mode === 'OFF' ? 'Ассистент выключен' : assistantSettings?.model || 'Модель не настроена' }}
+      </button>
       <span v-if="current" class="encoding">UTF-8{{ current.base.bom ? ' BOM' : '' }} · {{ current.base.eol === 'NONE' ? 'Без переносов' : current.base.eol }}</span>
     </footer>
 

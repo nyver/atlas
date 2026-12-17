@@ -42,6 +42,7 @@ export const useWorkspace = defineStore('workspace', () => {
   const folders = reactive<Record<string, Folder>>({})
   const selectedFolder = ref('')
   const sidebarWidth = ref(280)
+  const assistantWidth = ref(360)
   const error = ref('')
   const notice = ref('')
   const switching = ref(false)
@@ -106,6 +107,7 @@ export const useWorkspace = defineStore('workspace', () => {
       active.value = response.session
       selectedFolder.value = response.session.rootId
       sidebarWidth.value = response.session.layout.sidebarWidth
+      assistantWidth.value = response.session.layout.assistantWidth ?? 360
       await Promise.all([loadFolder(response.session.rootId), loadRecovery(), loadRecent()])
       for (const saved of response.session.layout.tabs) {
         const tab = await openFile(saved.fileId)
@@ -139,6 +141,7 @@ export const useWorkspace = defineStore('workspace', () => {
           })),
           activeId: current.value?.fileId ?? '',
           sidebarWidth: sidebarWidth.value,
+          assistantWidth: assistantWidth.value,
         },
       })))
     } catch (reason) {
@@ -427,7 +430,7 @@ export const useWorkspace = defineStore('workspace', () => {
   }
 
   return {
-    active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, error, notice, switching, recovery,
+    active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, switching, recovery,
     sessionRef, clear, loadRecent, setWorkspace, loadFolder, openFile, state, text, updateEditor,
     save, checkDisk, reconcileAfterGit, discard, closeTab, useDisk, loadRecovery, restoreDraft, copy, saveLayout, rememberScroll,
   }

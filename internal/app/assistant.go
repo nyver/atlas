@@ -1,0 +1,238 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+
+	"atlas/internal/assistant"
+)
+
+func SetAnswerPublisher(a *App, publish func(assistant.Event)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.publishAnswer = publish
+}
+
+type ModelSettingsRequest struct {
+	SessionRef
+	Settings assistant.Settings `json:"settings"`
+}
+
+type ModelSecretRequest struct {
+	SessionRef
+	Secret string `json:"secret"`
+}
+
+type QuestionRequest struct {
+	SessionRef
+	Question  string               `json:"question"`
+	Scope     string               `json:"scope"`
+	ScopeID   string               `json:"scopeId"`
+	Overview  bool                 `json:"overview"`
+	Selection *assistant.Selection `json:"selection,omitempty"`
+}
+
+type QuestionPlanRequest struct {
+	SessionRef
+	PlanID string `json:"planId"`
+	Digest string `json:"digest"`
+}
+
+type AnswerRequest struct {
+	SessionRef
+	RequestID string `json:"requestId"`
+}
+
+type AnswerStarted struct {
+	RequestID string `json:"requestId"`
+}
+
+type CitationRequest struct {
+	AnswerRequest
+	SourceID string `json:"sourceId"`
+}
+
+type CitationResponse struct {
+	assistant.Citation
+	FileID string `json:"fileId"`
+}
+
+// assistantWork snapshots the session under App.mu. The assistant owns its
+// work independently so closing the workspace can cancel it without waiting
+// for code that needs App.mu.
+func assistantWork[T any](a *App, ref SessionRef, run func(*assistant.Service) (T, error)) Result[T] {
+	a.mu.Lock()
+	current := a.current
+	a.mu.Unlock()
+	var empty T
+	if current == nil || current.id != ref.SessionID || current.ctx.Err() != nil {
+		return result(empty, errClosed)
+	}
+	value, err := run(current.assistant)
+	if current.ctx.Err() != nil {
+		return result(empty, errClosed)
+	}
+	return result(value, err)
+}
+
+func (a *App) ModelSettings(ref SessionRef) Result[assistant.SettingsView] {
+	return within(a, ref, func(s *active) (assistant.SettingsView, error) { return s.assistant.Settings() })
+}
+
+func (a *App) SaveProfile(req ModelSettingsRequest) Result[assistant.SettingsView] {
+	return within(a, req.SessionRef, func(s *active) (assistant.SettingsView, error) { return s.assistant.Save(req.Settings) })
+}
+
+func (a *App) SetSecret(req ModelSecretRequest) Result[assistant.SettingsView] {
+	return within(a, req.SessionRef, func(s *active) (assistant.SettingsView, error) { return s.assistant.SetSecret(req.Secret) })
+}
+
+func (a *App) Probe(ref SessionRef) Result[assistant.ModelList] {
+	return assistantWork(a, ref, (*assistant.Service).Probe)
+}
+
+func (a *App) PrepareQuestion(req QuestionRequest) Result[assistant.Plan] {
+	input := within(a, req.SessionRef, func(s *active) (assistant.Question, error) {
+		question := assistant.Question{Text: req.Question, Overview: req.Overview, Selection: req.Selection}
+		switch req.Scope {
+		case "vault":
+			if req.ScopeID != "" || req.Selection != nil || req.Overview {
+				return assistant.Question{}, assistant.ErrQuestion
+			}
+		case "folder", "document", "selection":
+			node, err := s.vault.Registered(req.ScopeID)
+			if err != nil {
+				return assistant.Question{}, err
+			}
+			if req.Scope == "folder" {
+				if node.Kind != "directory" || req.Selection != nil || req.Overview {
+					return assistant.Question{}, assistant.ErrQuestion
+				}
+				question.Folder = node.Path
+			} else {
+				if (node.Kind != "note" && node.Kind != "source") || (req.Scope == "selection") != (req.Selection != nil) ||
+					(req.Scope == "selection" && req.Overview) {
+					return assistant.Question{}, assistant.ErrQuestion
+				}
+				question.File = node.Path
+			}
+		default:
+			return assistant.Question{}, assistant.ErrQuestion
+		}
+		return question, nil
+	})
+	if !input.OK {
+		return Result[assistant.Plan]{Error: input.Error}
+	}
+	return assistantWork(a, req.SessionRef, func(s *assistant.Service) (assistant.Plan, error) {
+		return s.Prepare(*input.Value)
+	})
+}
+
+func (a *App) Send(req QuestionPlanRequest) Result[AnswerStarted] {
+	return assistantWork(a, req.SessionRef, func(s *assistant.Service) (AnswerStarted, error) {
+		if !validOpaqueID(req.PlanID) || len(req.Digest) != 64 {
+			return AnswerStarted{}, assistant.ErrStale
+		}
+		id, err := s.Send(req.PlanID, req.Digest)
+		return AnswerStarted{RequestID: id}, err
+	})
+}
+
+func (a *App) CancelQuestion(req QuestionPlanRequest) Result[Done] {
+	return within(a, req.SessionRef, func(s *active) (Done, error) {
+		s.assistant.CancelPlan(req.PlanID)
+		return Done{}, nil
+	})
+}
+
+func (a *App) Stop(req AnswerRequest) Result[Done] {
+	return within(a, req.SessionRef, func(s *active) (Done, error) {
+		return Done{}, s.assistant.Stop(req.RequestID)
+	})
+}
+
+func (a *App) AnswerSnapshot(req AnswerRequest) Result[assistant.Answer] {
+	return within(a, req.SessionRef, func(s *active) (assistant.Answer, error) {
+		return s.assistant.Snapshot(req.RequestID)
+	})
+}
+
+func (a *App) OpenCitation(req CitationRequest) Result[CitationResponse] {
+	read := assistantWork(a, req.SessionRef, func(s *assistant.Service) (assistant.Citation, error) {
+		return s.Citation(req.RequestID, req.SourceID)
+	})
+	if !read.OK {
+		return Result[CitationResponse]{Error: read.Error}
+	}
+	return within(a, req.SessionRef, func(s *active) (CitationResponse, error) {
+		out := CitationResponse{Citation: *read.Value}
+		if out.Line != 0 || out.State == "draft" {
+			node, err := s.vault.Lookup(out.Source.Path)
+			if err != nil {
+				out.State, out.Line = "unavailable", 0
+			} else {
+				out.FileID = node.ID
+			}
+		}
+		return out, nil
+	})
+}
+
+func answerFailure(err error) *Failure {
+	failure := Failure{}
+	var remote *assistant.ProviderError
+	switch {
+	case errors.Is(err, assistant.ErrConfig):
+		failure = Failure{"MODEL_CONFIG", "Проверьте настройки модели и адрес http://127.0.0.1:порт/v1 или http://[::1]:порт/v1.", false}
+	case errors.Is(err, assistant.ErrPolicy):
+		failure = Failure{"POLICY_DENIED", "Ассистент отключён для этой базы.", false}
+	case errors.Is(err, assistant.ErrUnconfigured):
+		failure = Failure{"MODEL_UNCONFIGURED", "Укажите ID локальной модели в настройках.", false}
+	case errors.Is(err, assistant.ErrCredentials):
+		failure = Failure{"MODEL_KEY", "Хранилище ключей недоступно или формат ключа неверен.", true}
+	case errors.Is(err, assistant.ErrQuestion):
+		failure = Failure{"QUESTION_INVALID", "Проверьте вопрос и область источников.", false}
+	case errors.Is(err, assistant.ErrEvidence):
+		failure = Failure{"NO_EVIDENCE", "В выбранной области нет подтверждения. Измените вопрос или область.", true}
+	case errors.Is(err, assistant.ErrChanged):
+		failure = Failure{"SOURCE_CHANGED", "Источник изменился. Подготовьте вопрос заново.", true}
+	case errors.Is(err, assistant.ErrContext):
+		failure = Failure{"CONTEXT_LIMIT", "Вопрос и источники превышают бюджет модели. Сократите вопрос или выделение.", false}
+	case errors.Is(err, assistant.ErrStale):
+		failure = Failure{"APPROVAL_STALE", "План устарел или уже использован. Подготовьте вопрос заново.", true}
+	case errors.Is(err, assistant.ErrBusy):
+		failure = Failure{"ASSISTANT_BUSY", "Дождитесь окончания операции ассистента.", true}
+	case errors.Is(err, assistant.ErrAnswer):
+		failure = Failure{"ANSWER_UNAVAILABLE", "Ответ или цитата недоступны в текущей сессии.", false}
+	case errors.Is(err, assistant.ErrProvider), errors.Is(err, assistant.ErrTimeout), errors.As(err, &remote):
+		code, retry := assistant.ProviderIssue(err)
+		message := "Локальная модель недоступна. Проверьте llama-server и настройки."
+		switch code {
+		case "PROVIDER_AUTH":
+			message = "Сервер отклонил авторизацию. Проверьте ключ."
+		case "PROVIDER_ACCESS":
+			message = "Сервер запретил доступ к модели."
+		case "PROVIDER_RATE_LIMIT":
+			message = "Сервер ограничил частоту запросов."
+			if retry != "" {
+				message += fmt.Sprintf(" Retry-After %s.", retry)
+			}
+		case "PROVIDER_TIMEOUT":
+			message = "Модель не ответила за отведённое время."
+		}
+		failure = Failure{code, message, true}
+	default:
+		return nil
+	}
+	return &failure
+}
+
+func newAssistant(s *active, publish func(assistant.Event)) *assistant.Service {
+	profiles := assistant.NewProfiles(s.vault.DataDir, s.vault.VaultID)
+	// A typed nil index would look like an available interface in the assistant.
+	if s.index == nil {
+		return assistant.New(s.ctx, s.id, profiles, s.vault.IndexSource(), nil, publish)
+	}
+	return assistant.New(s.ctx, s.id, profiles, s.vault.IndexSource(), s.index, publish)
+}

@@ -65,7 +65,17 @@ function reveal(line: number) {
   view.focus()
 }
 
-defineExpose({ insert, reveal, focus: () => view?.focus() })
+function revealRange(line: number, column: number, text: string) {
+  if (!view || line < 1 || line > view.state.doc.lines) return false
+  const target = view.state.doc.line(line)
+  const start = target.from + Array.from(target.text).slice(0, column - 1).join('').length
+  if (view.state.doc.sliceString(start, start + text.length) !== text) return false
+  view.dispatch({ selection: { anchor: start, head: start + text.length }, effects: EditorView.scrollIntoView(start, { y: 'center' }) })
+  view.focus()
+  return true
+}
+
+defineExpose({ insert, reveal, revealRange, focus: () => view?.focus() })
 </script>
 
 <template>

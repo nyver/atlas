@@ -53,7 +53,7 @@ func Parse(raw string) (Query, error) {
 			continue
 		}
 		out.Terms = append(out.Terms, item.text)
-		part := "\"" + strings.ReplaceAll(item.text, "\"", "\"\"") + "\""
+		part := QuoteFTS(item.text)
 		if !item.quoted && i == len(tokens)-1 && !unicode.IsSpace(last) &&
 			utf8.RuneCountInString(item.text) >= 3 && !strings.ContainsFunc(item.text, func(r rune) bool { return !searchable(r) }) {
 			part += "*"
@@ -69,6 +69,10 @@ func Parse(raw string) (Query, error) {
 		return out, ErrQuery
 	}
 	return out, nil
+}
+
+func QuoteFTS(value string) string {
+	return "\"" + strings.ReplaceAll(value, "\"", "\"\"") + "\""
 }
 
 func (q Query) HasFilters() bool {

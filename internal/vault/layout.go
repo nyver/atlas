@@ -14,10 +14,11 @@ type ViewTab struct {
 }
 
 type Layout struct {
-	Tabs         []ViewTab `json:"tabs"`
-	ActiveID     string    `json:"activeId"`
-	SidebarWidth int       `json:"sidebarWidth"`
-	Missing      []string  `json:"missing"`
+	Tabs           []ViewTab `json:"tabs"`
+	ActiveID       string    `json:"activeId"`
+	SidebarWidth   int       `json:"sidebarWidth"`
+	AssistantWidth int       `json:"assistantWidth"`
+	Missing        []string  `json:"missing"`
 }
 
 type savedTab struct {
@@ -28,14 +29,15 @@ type savedTab struct {
 }
 
 type layoutFile struct {
-	Version      int        `json:"schemaVersion"`
-	Tabs         []savedTab `json:"tabs"`
-	ActivePath   string     `json:"activePath"`
-	SidebarWidth int        `json:"sidebarWidth"`
+	Version        int        `json:"schemaVersion"`
+	Tabs           []savedTab `json:"tabs"`
+	ActivePath     string     `json:"activePath"`
+	SidebarWidth   int        `json:"sidebarWidth"`
+	AssistantWidth int        `json:"assistantWidth,omitempty"`
 }
 
 func (w *Workspace) ReadLayout() Layout {
-	result := Layout{Tabs: []ViewTab{}, Missing: []string{}, SidebarWidth: 280}
+	result := Layout{Tabs: []ViewTab{}, Missing: []string{}, SidebarWidth: 280, AssistantWidth: 360}
 	var persisted layoutFile
 	filename := filepath.Join(w.DataDir, "layout.json")
 	if ReadJSON(filename, &persisted) != nil || persisted.Version != 1 || len(persisted.Tabs) > 40 {
@@ -43,6 +45,9 @@ func (w *Workspace) ReadLayout() Layout {
 	}
 	if persisted.SidebarWidth >= 210 && persisted.SidebarWidth <= 420 {
 		result.SidebarWidth = persisted.SidebarWidth
+	}
+	if persisted.AssistantWidth >= 325 && persisted.AssistantWidth <= 450 {
+		result.AssistantWidth = persisted.AssistantWidth
 	}
 	for _, tab := range persisted.Tabs {
 		node, err := w.lookup(tab.Path)
@@ -62,7 +67,8 @@ func (w *Workspace) ReadLayout() Layout {
 }
 
 func (w *Workspace) WriteLayout(layout Layout) error {
-	if len(layout.Tabs) > 40 || layout.SidebarWidth < 210 || layout.SidebarWidth > 420 {
+	if len(layout.Tabs) > 40 || layout.SidebarWidth < 210 || layout.SidebarWidth > 420 ||
+		(layout.AssistantWidth != 0 && (layout.AssistantWidth < 325 || layout.AssistantWidth > 450)) {
 		return ErrExceeded
 	}
 	filename := filepath.Join(w.DataDir, "layout.json")
@@ -70,7 +76,7 @@ func (w *Workspace) WriteLayout(layout Layout) error {
 	if err := ReadJSON(filename, &existing); !errors.Is(err, fs.ErrNotExist) && (err != nil || existing.Version != 1) {
 		return ErrOperation
 	}
-	persisted := layoutFile{Version: 1, SidebarWidth: layout.SidebarWidth, Tabs: []savedTab{}}
+	persisted := layoutFile{Version: 1, SidebarWidth: layout.SidebarWidth, AssistantWidth: layout.AssistantWidth, Tabs: []savedTab{}}
 	for _, tab := range layout.Tabs {
 		node, err := w.node(tab.FileID)
 		if err != nil || !textNode(node) || !validView(tab.Mode, tab.PreviewScroll, tab.EditorScroll) {

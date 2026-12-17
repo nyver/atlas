@@ -50,6 +50,7 @@ type Link struct {
 type Chunk struct {
 	Heading, Body, Hash string
 	First, Last         int
+	Offset              int
 }
 
 type Snapshot struct {
@@ -59,6 +60,7 @@ type Snapshot struct {
 	Headings                    []Heading
 	Links                       []Link
 	Chunks                      []Chunk
+	Text                        string
 }
 
 func Key(value string) string {
@@ -103,8 +105,9 @@ func Parse(filename, kind string, raw []byte) Snapshot {
 	}
 	raw = bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
 	raw = bytes.ReplaceAll(bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")), []byte("\r"), []byte("\n"))
+	out.Text = string(raw)
 	if kind != "md" {
-		out.Chunks = sections(string(raw), nil, 1)
+		out.Chunks = sections(out.Text, nil, 1, 0)
 		return out
 	}
 	body, first, yamlText, invalid := frontMatter(raw)
@@ -137,7 +140,8 @@ func Parse(filename, kind string, raw []byte) Snapshot {
 	} else if i := slices.IndexFunc(out.Headings, func(h Heading) bool { return h.Level == 1 && h.Title != "" }); i >= 0 {
 		out.Title = out.Headings[i].Title
 	}
-	out.Chunks = sections(string(body), out.Headings, first)
+	offset := len(raw) - len(body)
+	out.Chunks = sections(out.Text[offset:], out.Headings, first, offset)
 	return out
 }
 
@@ -320,7 +324,7 @@ func scalars(node *yaml.Node) []string {
 	return values
 }
 
-func sections(body string, headings []Heading, first int) []Chunk {
+func sections(body string, headings []Heading, first, offset int) []Chunk {
 	offsets := lineOffsets([]byte(body))
 	chunks := []Chunk{}
 	add := func(heading string, start, end int) {
@@ -337,7 +341,7 @@ func sections(body string, headings []Heading, first int) []Chunk {
 				}
 			}
 			value := body[cursor:next]
-			chunks = append(chunks, Chunk{heading, value, hash(value), first + lineFor(offsets, cursor), first + lineFor(offsets, next-1)})
+			chunks = append(chunks, Chunk{heading, value, hash(value), first + lineFor(offsets, cursor), first + lineFor(offsets, next-1), offset + cursor})
 			cursor = next
 		}
 	}

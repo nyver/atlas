@@ -82,6 +82,12 @@ type job struct {
 	id, kind string
 }
 
+type refreshRequest struct {
+	ctx   context.Context
+	paths []string
+	reply chan error
+}
+
 type Service struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -105,6 +111,7 @@ type Service struct {
 	cursors   map[string]pageCursor
 	wake      chan struct{}
 	requests  chan *job
+	refreshes chan refreshRequest
 }
 
 func Start(ctx context.Context, sessionID, home string, source Source, emit func(Event)) *Service {
@@ -112,7 +119,7 @@ func Start(ctx context.Context, sessionID, home string, source Source, emit func
 	s := &Service{
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), sessionID: sessionID, home: home,
 		source: source, emit: emit, pending: make(map[string]string), opened: make(map[string]int64), cursors: make(map[string]pageCursor),
-		wake: make(chan struct{}, 1), requests: make(chan *job, 1),
+		wake: make(chan struct{}, 1), requests: make(chan *job, 1), refreshes: make(chan refreshRequest, 1),
 	}
 	first := s.newJob("scanning")
 	go s.run(first)
@@ -341,6 +348,8 @@ func (s *Service) run(first *job) {
 		case work := <-s.requests:
 			counts, err := s.rebuild(work, watcher)
 			s.finish(work, counts, err)
+		case work := <-s.refreshes:
+			work.reply <- s.refresh(work.ctx, work.paths)
 		case <-ticker.C:
 			s.requestReconcile()
 		case <-s.wake:

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"sync"
 
+	"atlas/internal/assistant"
 	"atlas/internal/gitversion"
 	"atlas/internal/index"
 	"atlas/internal/platform"
@@ -32,14 +33,15 @@ type Dialogs interface {
 }
 
 type App struct {
-	mu       sync.Mutex
-	dialogMu sync.Mutex
-	ctx      context.Context
-	dialogs  Dialogs
-	profiles session.Profiles
-	current  *active
-	fts5     bool
-	publish  func(index.Event)
+	mu            sync.Mutex
+	dialogMu      sync.Mutex
+	ctx           context.Context
+	dialogs       Dialogs
+	profiles      session.Profiles
+	current       *active
+	fts5          bool
+	publish       func(index.Event)
+	publishAnswer func(assistant.Event)
 }
 
 type active struct {
@@ -53,6 +55,7 @@ type active struct {
 	git       *gitversion.Repository
 	gitTask   *gitTask
 	gitUnsafe bool
+	assistant *assistant.Service
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
@@ -72,6 +75,7 @@ func Shutdown(a *App) {
 
 func (s *active) stop() {
 	s.cancel()
+	s.assistant.Close()
 	if s.gitTask != nil {
 		<-s.gitTask.done
 	}
@@ -106,6 +110,9 @@ func result[T any](value T, err error) Result[T] {
 }
 
 func failureFor(err error) Failure {
+	if failure := answerFailure(err); failure != nil {
+		return *failure
+	}
 	var syntax search.SyntaxError
 	switch {
 	case errors.Is(err, gitversion.ErrUnavailable):
@@ -305,6 +312,7 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 	if a.fts5 {
 		a.current.index = index.Start(ctx, a.current.id, w.DataDir, w.IndexSource(), a.publish)
 	}
+	a.current.assistant = newAssistant(a.current, a.publishAnswer)
 	return result(OpenResponse{Session: &SessionInfo{
 		SessionID: a.current.id, VaultID: profile.VaultID, Name: profile.Name, RootID: w.RootID,
 		InitialFileID: initial, FTS5: a.fts5, Layout: layout,

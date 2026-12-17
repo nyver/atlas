@@ -1,0 +1,317 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import { bindings, call, explanation, type assistant, type app } from '../../bridge'
+import { useWorkspace } from '../workspace/store'
+import { renderAnswer } from './answerMarkdown'
+import { useAssistant, type QuestionInput, type Scope } from './store'
+
+const emit = defineEmits<{
+  close: []
+  navigate: [citation: app.CitationResponse]
+}>()
+const workspace = useWorkspace()
+const store = useAssistant()
+const { sessionId, question, scope, overview, settings, models, settingsError, history, viewing, busy, preparing, stopping, running, exchange, error } = storeToRefs(store)
+const input = useTemplateRef('question')
+const settingsOpen = ref(false)
+const settingsBusy = ref(false)
+const checked = ref(false)
+const config = ref<assistant.Settings>()
+const secret = ref('')
+const citation = ref<app.CitationResponse>()
+const citationLoading = ref(false)
+const citationError = ref('')
+let citationVersion = 0
+
+const selection = computed(() => {
+  const tab = workspace.current
+  const state = tab && workspace.state(tab)
+  const range = state?.selection.main
+  if (!tab || !state || !range || range.empty || workspace.current?.mode === 'read') return
+  return { tab, state, range }
+})
+const dirty = computed(() => scope.value === 'document' && !!workspace.current?.dirty)
+const ready = computed(() => settings.value?.mode === 'LOCAL_ONLY' && !!settings.value.model)
+const rendered = computed(() => {
+  const answer = exchange.value?.answer
+  return answer && answer.status !== 'running' ? renderAnswer(answer.text, answer.citedIds) : ''
+})
+
+watch(settings, value => {
+  if (!value) {
+    config.value = undefined
+    return
+  }
+  config.value = { mode: value.mode, baseUrl: value.baseUrl, model: value.model,
+    contextTokens: value.contextTokens, outputTokens: value.outputTokens }
+}, { immediate: true })
+watch(viewing, () => {
+  citationVersion++
+  citation.value = undefined
+  citationError.value = ''
+  citationLoading.value = false
+})
+
+function command(questionText: string, summarize = false, requestScope: Scope = 'document') {
+  scope.value = requestScope
+  overview.value = summarize
+  question.value = questionText
+  void nextTick(() => input.value?.focus())
+}
+
+function focus() {
+  input.value?.focus()
+}
+
+defineExpose({ command, focus })
+onMounted(focus)
+
+async function submit() {
+  if (busy.value || !ready.value || dirty.value || !question.value.trim()) return
+  const ref = sessionId.value
+  const textBefore = question.value
+  const selectedScope = scope.value
+  const tab = workspace.current
+  const tabRevision = tab?.base.revision
+  const editSeq = tab?.editSeq
+  const selected = selection.value
+  const selectedFolder = workspace.selectedFolder
+  const isOverview = overview.value
+  const isCurrent = () => {
+    if (sessionId.value !== ref || question.value !== textBefore || scope.value !== selectedScope || overview.value !== isOverview) return false
+    switch (selectedScope) {
+      case 'vault': return true
+      case 'folder': return workspace.selectedFolder === selectedFolder
+      case 'document':
+        return workspace.current?.key === tab?.key && workspace.current?.base.revision === tabRevision && !workspace.current?.dirty
+      case 'selection':
+        return selected?.state === selection.value?.state && workspace.current?.key === tab?.key &&
+          workspace.current?.editSeq === editSeq && workspace.current?.base.revision === tabRevision
+    }
+  }
+  const request: QuestionInput = {
+    scope: selectedScope, scopeId: '', overview: selectedScope === 'document' && overview.value,
+  }
+  if (selectedScope === 'folder') request.scopeId = selectedFolder
+  if (selectedScope === 'document' || selectedScope === 'selection') {
+    if (!tab) return
+    request.scopeId = tab.fileId
+  }
+  if (selectedScope === 'selection') {
+    if (!selected || !tab || !tabRevision || editSeq === undefined) return
+    const { state, range } = selected
+    const line = state.doc.lineAt(range.from)
+    const text = state.doc.sliceString(range.from, range.to)
+    const bytes = new TextEncoder()
+    const content = bytes.encode(text)
+    if (content.length > 65536) {
+      error.value = 'Сократите выделение до 64 КиБ.'
+      return
+    }
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', content))
+    if (!isCurrent()) return
+    request.selection = {
+      text, digest: Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join(''),
+      start: bytes.encode(state.doc.sliceString(0, range.from)).length, firstLine: line.number,
+      column: Array.from(state.doc.sliceString(line.from, range.from)).length + 1,
+      revision: tabRevision, editSeq, draft: tab.dirty,
+    }
+  }
+  await store.ask(request, isCurrent)
+}
+
+function enter(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void submit()
+}
+
+async function updateSettings(probe = false) {
+  if (!config.value || settingsBusy.value) return
+  settingsBusy.value = true
+  checked.value = false
+  try {
+    const saved = await store.saveSettings({ ...config.value })
+    if (probe && saved) checked.value = await store.probe()
+  } finally {
+    settingsBusy.value = false
+  }
+}
+
+async function saveKey(remove = false) {
+  if (settingsBusy.value) return
+  const value = remove ? '' : secret.value
+  secret.value = ''
+  settingsBusy.value = true
+  try {
+    await store.setSecret(value)
+  } finally {
+    settingsBusy.value = false
+  }
+}
+
+async function showCitation(sourceId: string, navigate = false) {
+  const requestId = viewing.value
+  if (!requestId) return
+  const sequence = ++citationVersion
+  const ref = { sessionId: sessionId.value, requestId, sourceId }
+  citationError.value = ''
+  citationLoading.value = true
+  try {
+    const result = await call(() => bindings.OpenCitation(ref))
+    if (sequence !== citationVersion || ref.sessionId !== sessionId.value) return
+    citation.value = result
+    if (navigate) emit('navigate', result)
+  } catch (reason) {
+    if (sequence === citationVersion && ref.sessionId === sessionId.value) citationError.value = explanation(reason)
+  } finally {
+    if (sequence === citationVersion) citationLoading.value = false
+  }
+}
+
+function readCitation(event: MouseEvent) {
+  if (event.target instanceof HTMLButtonElement && event.target.dataset.source) {
+    void showCitation(event.target.dataset.source)
+  }
+}
+
+async function copyAnswer() {
+  const text = exchange.value?.answer.text
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    error.value = 'Не удалось скопировать ответ.'
+  }
+}
+
+const providerMessages: Record<string, string> = {
+  PROVIDER_AUTH: 'Сервер отклонил авторизацию. Проверьте ключ.',
+  PROVIDER_BALANCE: 'Сервер ограничил доступ для этого профиля.',
+  PROVIDER_ACCESS: 'Сервер запретил доступ к модели.',
+  PROVIDER_RATE_LIMIT: 'Сервер ограничил частоту запросов.',
+  PROVIDER_TIMEOUT: 'Модель не ответила за отведённое время.',
+  PROVIDER_STREAM: 'Поток ответа прервался.',
+  PROVIDER_UNAVAILABLE: 'Модель недоступна. Проверьте llama-server и настройки.',
+}
+</script>
+
+<template>
+  <aside class="assistant-panel" aria-label="Локальный ассистент" @keydown.esc.stop="emit('close')">
+    <header class="assistant-header">
+      <h2>Ассистент</h2>
+      <button class="ghost" type="button" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">Настройки модели</button>
+      <button class="ghost" type="button" aria-label="Закрыть ассистента" @click="emit('close')">×</button>
+    </header>
+    <div class="assistant-scroll">
+      <section v-if="settingsOpen" class="assistant-settings" aria-label="Настройки модели">
+        <p v-if="settingsError" class="message error" role="alert">{{ settingsError }}</p>
+        <template v-if="config">
+          <form class="assistant-form" @submit.prevent="updateSettings()">
+            <label>Режим
+              <select v-model="config.mode"><option value="LOCAL_ONLY">Локальная модель</option><option value="OFF">Выключен</option></select>
+            </label>
+            <label>Адрес llama-server<input v-model.trim="config.baseUrl" type="text" required maxlength="100"></label>
+            <label>ID модели<input v-model.trim="config.model" type="text" aria-label="ID модели" list="atlas-local-models" maxlength="256"></label>
+            <datalist id="atlas-local-models"><option v-for="model in models" :key="model" :value="model" /></datalist>
+            <div class="assistant-budgets">
+              <label>Токены контекста<input v-model.number="config.contextTokens" type="number" min="512" max="262144" required></label>
+              <label>Токены ответа<input v-model.number="config.outputTokens" type="number" min="1" :max="config.contextTokens - 1" required></label>
+            </div>
+            <div class="row-actions">
+              <button class="button" type="submit" :disabled="settingsBusy">Сохранить настройки модели</button>
+              <button class="button" type="button" :disabled="settingsBusy || config.mode === 'OFF'" @click="updateSettings(true)">Сохранить и проверить подключение</button>
+            </div>
+            <p v-if="checked" role="status">{{ models.length ? 'Модели получены. Выберите или введите ID.' : 'Список пуст. Введите ID модели вручную.' }}</p>
+          </form>
+          <div class="assistant-form">
+            <label>Ключ локального сервера<input v-model="secret" type="password" maxlength="2048" autocomplete="off"></label>
+            <div class="row-actions">
+              <button class="button" type="button" :disabled="settingsBusy || !secret || config.baseUrl !== settings?.baseUrl" @click="saveKey()">Сохранить ключ</button>
+              <button v-if="settings?.hasSecret" class="ghost" type="button" :disabled="settingsBusy" @click="saveKey(true)">Удалить ключ</button>
+            </div>
+            <span v-if="settings?.hasSecret">Ключ сохранён.</span>
+          </div>
+        </template>
+        <button v-else class="button" type="button" @click="store.loadSettings()">Повторить чтение настроек</button>
+      </section>
+
+      <label v-if="history.length > 1" class="assistant-history">Предыдущие вопросы
+        <select v-model="viewing">
+          <option v-for="item in [...history].reverse()" :key="item.answer.requestId" :value="item.answer.requestId">{{ item.question }}</option>
+        </select>
+      </label>
+      <article v-if="exchange" class="assistant-answer" aria-label="Ответ модели">
+        <h3>{{ exchange.question }}</h3>
+        <p class="assistant-muted">Фрагменты {{ exchange.plan.sources.length }} из {{ exchange.plan.total }}<span v-if="exchange.plan.partial"> · Индекс частичный</span></p>
+        <details>
+          <summary>Переданные источники</summary>
+          <div v-for="source in exchange.plan.sources" :key="source.id" class="assistant-context">
+            <p>{{ source.id }} · {{ source.path }} · строки {{ source.firstLine }}–{{ source.lastLine }}<span v-if="source.draft"> · Черновик</span></p>
+            <pre>{{ source.text }}</pre>
+          </div>
+        </details>
+        <p v-if="exchange.answer.status === 'cancelled'" role="status">Генерация остановлена.</p>
+        <p v-if="exchange.answer.status === 'partial'" role="status">Ответ неполный.</p>
+        <p v-if="exchange.answer.code" role="alert">
+          {{ providerMessages[exchange.answer.code] }}
+          <span v-if="exchange.answer.retryAfter"> Retry-After {{ exchange.answer.retryAfter }}.</span>
+        </p>
+        <p v-if="exchange.answer.finishReason === 'length' || exchange.answer.finishReason === 'limit'">Достигнут лимит ответа.</p>
+        <pre v-if="exchange.answer.status === 'running'" class="assistant-stream">{{ exchange.answer.text }}</pre>
+        <!-- eslint-disable-next-line vue/no-v-html -->
+        <div v-else class="assistant-answer-body" @click="readCitation" v-html="rendered" />
+        <p v-if="exchange.answer.status !== 'running' && exchange.answer.text && !exchange.answer.citedIds.length" class="assistant-muted">Ответ без подтверждённых ссылок.</p>
+        <p v-if="exchange.answer.unknownIds.length" class="assistant-muted">Неизвестные ссылки {{ exchange.answer.unknownIds.join(', ') }}.</p>
+        <div v-if="exchange.answer.status !== 'running'" class="row-actions">
+          <button v-if="exchange.answer.text" type="button" class="ghost" @click="copyAnswer">Копировать ответ</button>
+          <button type="button" class="ghost" @click="question = exchange.question; focus()">Повторить вопрос</button>
+        </div>
+      </article>
+      <section v-if="citation" class="assistant-citation" aria-label="Цитата">
+        <header><h3>{{ citation.source.id }} · {{ citation.source.path }}</h3><button class="ghost" aria-label="Закрыть цитату" @click="citation = undefined">×</button></header>
+        <p v-if="citation.source.heading">{{ citation.source.heading }}</p>
+        <p class="assistant-muted">Строки {{ citation.source.firstLine }}–{{ citation.source.lastLine }}</p>
+        <p v-if="citation.state === 'changed'" role="status">Источник изменился. Показан снимок на момент ответа.</p>
+        <p v-if="citation.state === 'missing' || citation.state === 'unavailable'" role="status">Исходный файл недоступен. Показан снимок.</p>
+        <p v-if="citation.source.draft" role="status">Черновик</p>
+        <pre>{{ citation.source.text }}</pre>
+        <button v-if="citation.fileId" class="button" type="button" :disabled="citationLoading" @click="showCitation(citation.source.id, true)">
+          {{ citation.state === 'changed' ? 'Найти отрывок в текущей версии' : 'Перейти к источнику' }}
+        </button>
+      </section>
+      <p v-if="citationError" class="message error" role="alert">{{ citationError }}</p>
+    </div>
+
+    <form class="assistant-composer" @submit.prevent="submit">
+      <p v-if="!ready" class="assistant-muted">{{ settings?.mode === 'OFF' ? 'Ассистент выключен для этой базы.' : 'Настройте локальную модель.' }}</p>
+      <label>Область
+        <select v-model="scope" @change="overview = false">
+          <option value="vault">Вся база</option>
+          <option value="folder" :disabled="!workspace.selectedFolder">Выбранная папка</option>
+          <option value="document" :disabled="!workspace.current">Открытый документ</option>
+          <option value="selection" :disabled="!selection">Выделение</option>
+        </select>
+      </label>
+      <div v-if="workspace.current" class="row-actions assistant-commands">
+        <button v-if="selection" type="button" class="link-button" @click="command('Объясни выделенный текст.', false, 'selection')">Спросить о выделении</button>
+        <button type="button" class="link-button" @click="command('Объясни содержание документа.', true)">Объяснить</button>
+        <button type="button" class="link-button" @click="command('Кратко изложи содержание документа.', true)">Кратко изложить</button>
+        <button type="button" class="link-button" @click="command('Найди противоречия и укажи источники.', true)">Найти противоречия</button>
+      </div>
+      <p v-if="dirty" class="assistant-muted">Сохраните документ или явно выберите выделение.</p>
+      <p v-if="error" class="message error" role="alert">{{ error }}</p>
+      <label>Вопрос<textarea ref="question" v-model="question" rows="3" maxlength="8192" @keydown="enter" /></label>
+      <div class="row-actions">
+        <button v-if="running" type="button" class="button" :disabled="stopping" @click="store.stop()">{{ stopping ? 'Останавливается…' : 'Остановить' }}</button>
+        <button
+          v-else type="submit" class="button primary"
+          :disabled="busy || !ready || dirty || !question.trim() || (scope === 'selection' && !selection) || (scope === 'document' && !workspace.current)"
+        >
+          {{ preparing ? 'Подготовка…' : 'Задать вопрос' }}
+        </button>
+      </div>
+    </form>
+  </aside>
+</template>

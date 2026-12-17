@@ -3,7 +3,7 @@ import type { index } from '../../wailsjs/go/models'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 
 export { bindings }
-export type { app, gitversion, index, session, vault } from '../../wailsjs/go/models'
+export type { app, assistant, gitversion, index, session, vault } from '../../wailsjs/go/models'
 
 export class BridgeError extends Error {
   constructor(readonly code: string, message: string, readonly retryable = false) {
@@ -59,6 +59,30 @@ export function onIndex(callback: (sessionId: string, value: index.Status) => vo
     EventsOn(topic, (event: unknown) => {
       if (record(event) && typeof event.sessionId === 'string' && isIndexStatus(event.data)) {
         callback(event.sessionId, event.data)
+      }
+    }),
+  )
+  return () => subscriptions.forEach(unsubscribe => unsubscribe())
+}
+
+export interface AnswerEvent {
+  sessionId: string
+  requestId: string
+  seq: number
+  topic: 'answer.delta' | 'answer.done'
+  text: string
+}
+
+export function onAnswer(callback: (event: AnswerEvent) => void): () => void {
+  if (!('runtime' in window)) return () => {}
+  const subscriptions = (['answer.delta', 'answer.done'] as const).map(topic =>
+    EventsOn(topic, (value: unknown) => {
+      if (record(value) && value.topic === topic && typeof value.sessionId === 'string' &&
+        typeof value.jobId === 'string' && typeof value.seq === 'number' &&
+        Number.isSafeInteger(value.seq) && value.seq > 0 && record(value.data)) {
+        const text = value.data.text
+        if (topic === 'answer.delta' && typeof text !== 'string') return
+        callback({ sessionId: value.sessionId, requestId: value.jobId, seq: value.seq, topic, text: typeof text === 'string' ? text : '' })
       }
     }),
   )

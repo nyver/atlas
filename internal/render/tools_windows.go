@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -117,16 +116,12 @@ func WriteTools(dir string, tools Tools) error {
 		}
 	}
 	fields["renderers"], _ = json.Marshal(renderers)
-	return vault.WriteJSON(filepath.Join(dir, "config.json"), fields)
+	return vault.WriteConfig(dir, fields)
 }
 
 func toolConfig(dir string) (map[string]json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	err := vault.ReadJSON(filepath.Join(dir, "config.json"), &fields)
-	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]json.RawMessage{"schemaVersion": json.RawMessage(`1`)}, nil
-	}
-	if err != nil || string(fields["schemaVersion"]) != "1" {
+	fields, err := vault.ReadConfig(dir)
+	if err != nil {
 		return nil, ErrConfig
 	}
 	return fields, nil

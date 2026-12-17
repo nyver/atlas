@@ -94,6 +94,15 @@ func (s IndexSource) directory(relative string) (*platform.Directory, error) {
 	return dir, nil
 }
 
+func (s IndexSource) VerifyDirectory(relative string) error {
+	dir, err := s.directory(relative)
+	if err != nil {
+		return err
+	}
+	dir.Close()
+	return nil
+}
+
 // Enumerate calls watch while the checked directory and its ancestors are pinned.
 func (s IndexSource) Enumerate(ctx context.Context, relative string, watch func(string), visit func(IndexEntry) error) error {
 	dir, err := s.directory(relative)
