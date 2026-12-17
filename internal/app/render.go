@@ -7,6 +7,7 @@ import (
 	"math"
 	"path"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"atlas/internal/document"
@@ -109,6 +110,7 @@ func (a *App) RenderDiagram(req PreviewRequest) Result[PreviewResponse] {
 			}
 		}
 		if diagnostic != nil {
+			_ = s.log.write(renderModule, renderOutcome(diagnostic), 0, s.renders.Pending(), 0)
 			failure := failureFor(diagnostic)
 			response.Diagnostic = &failure
 			var details render.Diagnostic
@@ -196,10 +198,16 @@ func (a *App) CancelPreview(req JobRequest) Result[Done] {
 }
 
 func (a *App) runPreview(ref SessionRef, id, engine string, run func(context.Context) (render.Picture, error)) Result[render.Picture] {
+	started := time.Now()
 	queue := within(a, ref, func(s *active) (*render.Queue, error) { return s.renders, nil })
 	if !queue.OK {
 		return Result[render.Picture]{Error: queue.Error}
 	}
 	picture, err := (*queue.Value).Run(id, engine, run)
-	return within(a, ref, func(*active) (render.Picture, error) { return picture, err })
+	return within(a, ref, func(s *active) (render.Picture, error) {
+		if err != nil {
+			_ = s.log.write(renderModule, renderOutcome(err), time.Since(started), s.renders.Pending(), 0)
+		}
+		return picture, err
+	})
 }

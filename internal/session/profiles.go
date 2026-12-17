@@ -20,9 +20,10 @@ var (
 )
 
 type Recent struct {
-	VaultID    string    `json:"vaultId"`
-	Name       string    `json:"name"`
-	LastOpened time.Time `json:"lastOpened"`
+	VaultID       string    `json:"vaultId"`
+	Name          string    `json:"name"`
+	LastOpened    time.Time `json:"lastOpened"`
+	ForgetPending bool      `json:"forgetPending,omitempty"`
 }
 
 type profile struct {
@@ -65,7 +66,9 @@ func (p Profiles) Recent() ([]Recent, error) {
 		return nil, err
 	}
 	for _, entry := range data.Profiles {
-		result = append(result, entry.Recent)
+		recent := entry.Recent
+		recent.ForgetPending = p.forgetPending(recent.VaultID)
+		result = append(result, recent)
 	}
 	slices.SortFunc(result, func(a, b Recent) int { return b.LastOpened.Compare(a.LastOpened) })
 	return result, nil
@@ -79,6 +82,9 @@ func (p Profiles) OpenRecent(id string) (*vault.Workspace, Recent, error) {
 	for _, entry := range data.Profiles {
 		if entry.VaultID != id {
 			continue
+		}
+		if p.forgetPending(id) {
+			return nil, Recent{}, ErrForgetPending
 		}
 		return p.open(entry.Path, false, false, data)
 	}
@@ -125,6 +131,9 @@ func (p Profiles) open(root string, rebind, resetCatalogue bool, data catalogue)
 	entry.LastOpened = time.Now().UTC()
 	if index >= 0 {
 		old := data.Profiles[index]
+		if p.forgetPending(old.VaultID) {
+			return nil, Recent{}, ErrForgetPending
+		}
 		if old.Identity != w.RootIdentity && !rebind {
 			return nil, Recent{}, ErrRebind
 		}

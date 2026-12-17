@@ -125,8 +125,33 @@ func (d Draft) checksum() string {
 }
 
 func (w *Workspace) validDraft(draft Draft, id string) bool {
-	return draft.VaultID == w.VaultID && draft.ID == id && draftID(draft.Path) == id &&
-		validRevision(draft.BaseRevision) && validSeq(draft.EditSeq) && draft.Checksum == draft.checksum()
+	return draft.valid(w.VaultID, id)
+}
+
+func (d Draft) valid(vaultID, id string) bool {
+	return d.VaultID == vaultID && d.ID == id && draftID(d.Path) == id &&
+		validRevision(d.BaseRevision) && validSeq(d.EditSeq) && d.Checksum == d.checksum()
+}
+
+// RecoveryPath inspects a service record without opening the original vault.
+func RecoveryPath(vaultID, directory, name string, data []byte) (string, bool) {
+	id, ok := strings.CutSuffix(name, ".json")
+	if !ok {
+		return "", false
+	}
+	switch directory {
+	case "drafts":
+		var draft Draft
+		if json.Unmarshal(data, &draft) == nil && draft.valid(vaultID, id) && IndexPathAllowed(draft.Path) {
+			return draft.Path, true
+		}
+	case "recovery":
+		var record Recovery
+		if json.Unmarshal(data, &record) == nil && record.valid(id) && IndexPathAllowed(record.Path) {
+			return record.Path, true
+		}
+	}
+	return "", false
 }
 
 func (w *Workspace) clearDraft(relative string, editSeq int) {

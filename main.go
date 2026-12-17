@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,6 +23,9 @@ import (
 
 //go:embed all:frontend/dist
 var assets embed.FS
+
+//go:embed wails.json
+var applicationMetadata []byte
 
 type workspaceAssets struct{ fs.FS }
 
@@ -69,6 +73,11 @@ func (d *dialogs) SaveCopy() (string, error) {
 		DefaultFilename: "Копия.md", Filters: []runtime.FileFilter{{DisplayName: "Markdown", Pattern: "*.md"}}})
 }
 
+func (d *dialogs) SaveDiagnostics() (string, error) {
+	return runtime.SaveFileDialog(d.ctx, runtime.SaveDialogOptions{Title: "Сохранить отчёт диагностики",
+		DefaultFilename: "Atlas-диагностика.json", Filters: []runtime.FileFilter{{DisplayName: "JSON", Pattern: "*.json"}}})
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == render.BrowserMode {
 		worker, err := fs.Sub(assets, "frontend/dist/render")
@@ -89,9 +98,14 @@ func main() {
 	if err != nil {
 		return
 	}
-	_, probeErr := index.Probe(ctx, ":memory:")
+	sqliteVersion, probeErr := index.Probe(ctx, ":memory:")
 	home := filepath.Join(base, "Atlas")
 	facade := app.New(ctx, home, picker, probeErr == nil)
+	var metadata struct {
+		Info struct{ ProductVersion string }
+	}
+	_ = json.Unmarshal(applicationMetadata, &metadata)
+	app.SetBuildVersions(facade, metadata.Info.ProductVersion, sqliteVersion)
 	_ = wails.Run(&options.App{
 		Title: "Атлас", Width: 1440, Height: 940, MinWidth: 720, MinHeight: 540,
 		AssetServer: &assetserver.Options{Assets: workspaceAssets{appAssets}},

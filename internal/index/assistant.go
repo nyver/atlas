@@ -71,8 +71,8 @@ func (s *Service) Evidence(ctx context.Context, match, folder, file string, link
 	}
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
-	if s.active == nil {
-		return EvidenceResult{}, ErrDisabled
+	if s.active == nil || s.active.corrupt.Load() {
+		return EvidenceResult{}, s.unavailable()
 	}
 	s.mu.Lock()
 	partial := s.status.Partial || s.status.Running
@@ -117,18 +117,18 @@ func (s *Service) Evidence(ctx context.Context, match, folder, file string, link
 		WHERE search_fts MATCH ? AND `+where+`
 		ORDER BY score,f.norm_path,f.path,c.ordinal LIMIT ?`, args...)
 	if err != nil {
-		return EvidenceResult{}, sqliteError(err)
+		return EvidenceResult{}, s.active.checked(err)
 	}
 	defer rows.Close()
 	result := EvidenceResult{Partial: partial, Generation: s.generation}
 	for rows.Next() {
 		var chunk EvidenceChunk
 		if err := rows.Scan(&chunk.Path, &chunk.Revision, &chunk.Hash, &chunk.Ordinal, &chunk.Score); err != nil {
-			return EvidenceResult{}, sqliteError(err)
+			return EvidenceResult{}, s.active.checked(err)
 		}
 		result.Chunks = append(result.Chunks, chunk)
 	}
-	return result, sqliteError(rows.Err())
+	return result, s.active.checked(rows.Err())
 }
 
 // RefreshEvidence asks the index worker to apply a bounded, checked file update

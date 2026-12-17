@@ -1,6 +1,8 @@
 param(
-    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly,
-    [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion
+    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly,
+    [int]$Width = 0, [int]$Height = 0,
+    [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion,
+    [string]$PreviousInstaller, [string]$UpgradeInstaller, [string]$CleanInstaller, [switch]$RequireCleanEnvironment
 )
 
 $ErrorActionPreference = 'Stop'
@@ -8,6 +10,7 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
 
+if (-not ('AtlasSmokeWindow' -as [type])) {
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -24,8 +27,20 @@ public static class AtlasSmokeWindow {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wp, string text, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint first, uint second, bool attach);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+
+    public static bool Resize(IntPtr hwnd, int width, int height) {
+        return SetWindowPos(hwnd, IntPtr.Zero, 0, 0, width, height, 0x16);
+    }
+
+    public static bool PutText(IntPtr hwnd, string text) {
+        IntPtr result;
+        return SendMessageTimeout(hwnd, 0x000c, IntPtr.Zero, text, 2, 2000, out result) != IntPtr.Zero && result != IntPtr.Zero;
+    }
 
     public static bool Focus(IntPtr hwnd) {
         SetForegroundWindow(hwnd);
@@ -74,7 +89,57 @@ public static class AtlasSmokeWindow {
         return name.ToString();
     }
 }
+public static class AtlasSmokeCredential {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct Credential {
+        public uint Flags, Type;
+        public string Target, Comment;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Written;
+        public uint Size;
+        public IntPtr Blob;
+        public uint Persist, AttributeCount;
+        public IntPtr Attributes;
+        public string TargetAlias, User;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredWrite(ref Credential credential, uint flags);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredRead(string target, uint type, uint flags, out IntPtr credential);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredDelete(string target, uint type, uint flags);
+    [DllImport("advapi32.dll")]
+    private static extern void CredFree(IntPtr buffer);
+
+    public static void Put(string target) {
+        var fixture = Encoding.UTF8.GetBytes("synthetic-release-test");
+        var memory = Marshal.AllocHGlobal(fixture.Length);
+        try {
+            Marshal.Copy(fixture, 0, memory, fixture.Length);
+            var credential = new Credential { Type = 1, Target = target, Persist = 2,
+                Size = (uint)fixture.Length, Blob = memory, User = "atlas-release-test" };
+            if (!CredWrite(ref credential, 0)) throw new System.ComponentModel.Win32Exception();
+        } finally { Marshal.FreeHGlobal(memory); }
+    }
+
+    public static bool Exists(string target) {
+        IntPtr credential;
+        if (CredRead(target, 1, 0, out credential)) {
+            CredFree(credential);
+            return true;
+        }
+        var error = Marshal.GetLastWin32Error();
+        if (error == 1168) return false;
+        throw new System.ComponentModel.Win32Exception(error);
+    }
+
+    public static void Remove(string target) {
+        if (!CredDelete(target, 1, 0) && Marshal.GetLastWin32Error() != 1168)
+            throw new System.ComponentModel.Win32Exception();
+    }
+}
 '@
+}
 
 function Wait-For([scriptblock]$Probe, [string]$Message) {
     $seconds = if ($VisualOnly) { 24 } else { 12 }
@@ -154,6 +219,76 @@ function Fixture-Git([string]$Directory, [string[]]$Arguments) {
     $result
 }
 
+function Start-AtlasTest([string]$Executable, [string]$Directory) {
+    $running = Start-Process -FilePath $Executable -WorkingDirectory $Directory -PassThru
+    $handle = Wait-For {
+        $running.Refresh()
+        if ($running.HasExited) { throw "Atlas exited with code $($running.ExitCode)" }
+        if ($running.MainWindowHandle -ne [IntPtr]::Zero) { $running.MainWindowHandle }
+    } 'The Atlas window did not appear'
+    @{ Process = $running; Handle = $handle; UI = [System.Windows.Automation.AutomationElement]::FromHandle($handle) }
+}
+
+function Install-AtlasTest([string]$Package, [string]$Directory) {
+    $file = Get-Item -LiteralPath $Package
+    $sumFile = Join-Path $file.DirectoryName 'SHA256SUMS.txt'
+    $expected = ((Get-Content -Raw -LiteralPath $sumFile).Trim() -split '\s+')[0]
+    if ($expected -notmatch '^[A-Fa-f0-9]{64}$' -or
+        $expected -ne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash) {
+        throw 'Package SHA-256 verification failed'
+    }
+    $setup = Start-Process -FilePath $file.FullName -ArgumentList "/S /D=$Directory" -WindowStyle Hidden -PassThru
+    if (-not $setup.WaitForExit(60000) -or $setup.ExitCode -ne 0) { throw 'Test installer failed' }
+    $installed = Get-Item -LiteralPath (Join-Path $Directory 'Atlas.exe')
+    $registration = Get-ItemProperty -LiteralPath 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/AtlasDesktop'
+    if ($registration.DisplayVersion -ne $file.VersionInfo.ProductVersion -or $registration.InstallLocation -ne $Directory) {
+        throw 'Unexpected installed version or path'
+    }
+    $installed
+}
+
+function Assert-CleanReleaseEnvironment {
+    $os = Get-CimInstance Win32_OperatingSystem
+    if ([int]$os.BuildNumber -lt 22000 -or
+        [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
+        throw 'Clean T16 requires Windows 11 x64'
+    }
+    if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Atlas')) {
+        throw 'Clean T16 requires a Windows profile without existing Atlas data'
+    }
+    $toolNames = 'go.exe', 'node.exe', 'wails.exe', 'git.exe', 'java.exe', 'ollama.exe', 'llama-server.exe'
+    $commands = @(Get-Command $toolNames -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+    $uninstallKeys = 'HKLM:/Software/Microsoft/Windows/CurrentVersion/Uninstall',
+        'HKLM:/Software/WOW6432Node/Microsoft/Windows/CurrentVersion/Uninstall',
+        'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall'
+    $packages = @(Get-ChildItem -LiteralPath $uninstallKeys -ErrorAction SilentlyContinue |
+        ForEach-Object { (Get-ItemProperty -LiteralPath $_.PSPath -Name DisplayName -ErrorAction SilentlyContinue).DisplayName } |
+        Where-Object { $_ -match '^(Go Programming Language|Node\.js|Git( version|$)|Java\b|Liberica\b|OpenJDK\b|Eclipse Temurin\b|Microsoft Build of OpenJDK\b|Ollama\b|LM Studio\b)' })
+    if ($commands.Count -or $packages.Count) {
+        $tools = ($commands + $packages | Sort-Object -Unique) -join ', '
+        throw "Clean T16 prerequisite failed. Found development tools or model software: $tools"
+    }
+}
+
+function Assert-AtlasSearch([string]$Query, [string]$ExpectedResult) {
+    Wait-For { Find-UI 'Индекс готов' ([System.Windows.Automation.ControlType]::Text) } 'The profile index did not finish' | Out-Null
+    Click-UI 'Поиск'
+    Set-UIValue 'Запрос поиска' $Query
+    Wait-For {
+        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [Windows.Automation.ControlType]::Button)
+        $window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition) |
+            Where-Object { $_.Current.Name -match $ExpectedResult } | Select-Object -First 1
+    } "The expected result did not appear for $Query" | Out-Null
+    Click-UI 'Закрыть поиск'
+}
+
+$upgrade = $PreviousInstaller -or $UpgradeInstaller
+if (($upgrade -and (!$PreviousInstaller -or !$UpgradeInstaller -or $CleanInstaller)) -or ($RequireCleanEnvironment -and !$CleanInstaller)) {
+    throw 'Provide either -CleanInstaller with optional -RequireCleanEnvironment, or both upgrade package paths'
+}
+if ($RequireCleanEnvironment) { Assert-CleanReleaseEnvironment }
+
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ('atlas-smoke-' + [guid]::NewGuid().ToString('N'))
 $vaultPath = Join-Path $root 'vault'
 $barePath = Join-Path $root 'remote.git'
@@ -163,6 +298,8 @@ $atlas = $null
 $network = $null
 $assistantServer = $null
 $originalLocal = $env:LOCALAPPDATA
+$testUninstaller = $null
+$testCredentials = @()
 try {
     New-Item -ItemType Directory -Path $root, $profilePath | Out-Null
     Copy-Item -LiteralPath (Resolve-Path -LiteralPath 'tests/fixtures/training').Path -Destination $vaultPath -Recurse
@@ -211,6 +348,19 @@ invalid declaration xx
         [IO.File]::AppendAllText((Join-Path $vaultPath '00 Главная.md'), "`n![Внешняя]($endpoint)`n", $utf8)
     }
     $before = Read-TreeHashes $vaultPath
+    $lifecycle = $upgrade -or $CleanInstaller
+    if ($lifecycle) {
+        $registration = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/AtlasDesktop'
+        $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Атлас.lnk'
+        if ((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $shortcut)) {
+            throw 'The test requires an account without an existing Atlas installer registration or shortcut'
+        }
+        $testInstall = Join-Path $root 'install'
+        $testUninstaller = Join-Path $testInstall 'uninstall.exe'
+        $firstInstaller = if ($upgrade) { $PreviousInstaller } else { $CleanInstaller }
+        $installedApp = Install-AtlasTest $firstInstaller $testInstall
+        $AtlasExe = $installedApp.FullName
+    }
     $env:LOCALAPPDATA = $profilePath
     $atlas = Start-Process -FilePath (Resolve-Path -LiteralPath $AtlasExe).Path -WorkingDirectory $vaultPath -PassThru
     $mainHandle = Wait-For {
@@ -219,6 +369,10 @@ invalid declaration xx
         if ($atlas.MainWindowHandle -ne [IntPtr]::Zero) { $atlas.MainWindowHandle }
     } 'The Atlas window did not appear'
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($mainHandle)
+    if ($Width -gt 0 -and $Height -gt 0) {
+        if (-not [AtlasSmokeWindow]::Resize($mainHandle, $Width, $Height)) { throw 'Could not resize the test window' }
+        "Atlas window test at ${Width}x${Height}, DPI $([AtlasSmokeWindow]::GetDpiForWindow($mainHandle))"
+    }
 
     Click-UI 'Выбрать папку'
     $picker = Wait-Dialog
@@ -240,6 +394,167 @@ invalid declaration xx
     Wait-For { Find-UI 'Решение о периоде' ([System.Windows.Automation.ControlType]::Button) } 'The selected Markdown fixture did not appear in WebView2' | Out-Null
     if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'Viewing changed the fixture' }
     'PASS native WebView2 -> Wails -> Go -> NTFS read and T01 hashes'
+
+    if ($lifecycle) {
+        $firstId = $opened[0].vaultId
+        if ($firstId -notmatch '^[0-9a-f-]{36}$') { throw 'Invalid temporary profile identifier' }
+        if ($CleanInstaller) { Assert-AtlasSearch 'event_id' 'Финансовый календарь.*строка 13' }
+        Click-UI 'Закрыть базу'
+        Wait-For { Find-UI 'Папка не выбрана' ([System.Windows.Automation.ControlType]::Text) } 'Closing the previous test profile did not finish' | Out-Null
+        [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        if (-not $atlas.WaitForExit(8000)) { throw 'The first test instance did not close normally' }
+        Copy-Item -LiteralPath (Resolve-Path -LiteralPath 'tests/fixtures/training').Path -Destination $secondPath -Recurse
+        [IO.File]::AppendAllText((Join-Path $secondPath '00 Главная.md'), "`nдругой-профиль-999`n", [Text.UTF8Encoding]::new($false))
+        $secondBefore = Read-TreeHashes $secondPath
+        $running = Start-AtlasTest $AtlasExe $secondPath
+        $atlas = $running.Process
+        $mainHandle = $running.Handle
+        $window = $running.UI
+        Click-UI 'Выбрать папку'
+        $picker = Wait-Dialog
+        $okay = [AtlasSmokeWindow]::Child($picker, 'Button', 1)
+        [AtlasSmokeWindow]::PostMessage($okay, 0xf5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        Wait-For { Find-UI 'Решение о периоде' ([System.Windows.Automation.ControlType]::Button) } 'The second synthetic profile did not open' | Out-Null
+        $profiles = (Get-Content -Raw -Encoding utf8 -LiteralPath $catalogue | ConvertFrom-Json).profiles
+        $selected = $profiles | Where-Object path -EQ $secondPath
+        if ($profiles.Count -ne 2 -or $selected.vaultId -notmatch '^[0-9a-f-]{36}$') { throw 'Second synthetic profile was not registered' }
+        $secondId = $selected.vaultId
+        foreach ($id in $firstId, $secondId) {
+            foreach ($provider in 'local', 'router') {
+                $target = "Atlas/$id/$provider"
+                [AtlasSmokeCredential]::Put($target)
+                $testCredentials += $target
+            }
+        }
+        $data = Join-Path $profilePath 'Atlas/vaults'
+        $services = Join-Path $data $secondId
+        Click-UI 'Правка'
+        $editor = Wait-For { Find-UI 'Исходник заметки' ([System.Windows.Automation.ControlType]::Edit) } 'The second editor did not appear'
+        if (-not [AtlasSmokeWindow]::Focus($mainHandle)) { throw 'Cannot focus the synthetic editor' }
+        $editor.SetFocus()
+        [System.Windows.Forms.SendKeys]::SendWait('^{END}')
+        [System.Windows.Forms.SendKeys]::SendWait('upgrade draft')
+        Wait-For {
+            @(Get-ChildItem -LiteralPath (Join-Path $services 'drafts') -Filter '*.json' -ErrorAction SilentlyContinue).Count -gt 0
+        } 'The synthetic draft did not reach local recovery' | Out-Null
+        $draftHashes = Read-TreeHashes (Join-Path $services 'drafts')
+        if ($atlas.Path -ne $AtlasExe -or $atlas.HasExited) { throw 'Unexpected test process before simulated crash' }
+        Stop-Process -Id $atlas.Id -Force
+        if (-not $atlas.WaitForExit(8000)) { throw 'Synthetic process did not stop' }
+        $settings = Join-Path $services 'config.json'
+        [IO.File]::WriteAllText($settings, '{"schemaVersion":1,"assistant":{"mode":"LOCAL_ONLY","baseUrl":"http://127.0.0.1:8082/v1","model":"upgrade-fixture","contextTokens":4096,"outputTokens":512}}')
+        $settingsHash = (Get-FileHash -LiteralPath $settings).Hash
+
+        $newApp = if ($upgrade) { Install-AtlasTest $UpgradeInstaller $testInstall } else { $installedApp }
+        if ((Compare-Object $draftHashes (Read-TreeHashes (Join-Path $services 'drafts'))) -or
+            (Compare-Object $before (Read-TreeHashes $vaultPath)) -or (Compare-Object $secondBefore (Read-TreeHashes $secondPath)) -or
+            $settingsHash -ne (Get-FileHash -LiteralPath $settings).Hash) {
+            throw 'The installer scenario changed synthetic sources or drafts'
+        }
+        foreach ($credential in $testCredentials) {
+            if (-not [AtlasSmokeCredential]::Exists($credential)) {
+                throw 'A synthetic profile credential is missing before reopening'
+            }
+        }
+        $running = Start-AtlasTest $newApp.FullName $secondPath
+        $atlas = $running.Process
+        $mainHandle = $running.Handle
+        $window = $running.UI
+        Click-UI 'second'
+        Assert-AtlasSearch 'другой-профиль-999' '00 Главная.*строка'
+        Click-UI 'Закрыть базу'
+        Wait-For { Find-UI 'Папка не выбрана' ([System.Windows.Automation.ControlType]::Text) } 'Closing the second profile did not finish' | Out-Null
+        $secondServiceBefore = Read-TreeHashes $services
+        Click-UI 'Забыть базу vault'
+        Click-UI 'Удалить данные профиля'
+        Wait-For {
+            $rest = (Get-Content -Raw -Encoding utf8 -LiteralPath $catalogue | ConvertFrom-Json).profiles
+            $rest.Count -eq 1 -and $rest[0].vaultId -eq $secondId
+        } 'The first profile did not disappear from the catalogue' | Out-Null
+        if (Test-Path -LiteralPath (Join-Path $data $firstId)) { throw 'The first profile data survived cleanup' }
+        if (Compare-Object $secondServiceBefore (Read-TreeHashes $services)) { throw 'Cleanup changed the remaining service directory' }
+        foreach ($credential in $testCredentials) {
+            $exists = [AtlasSmokeCredential]::Exists($credential)
+            $expected = $credential.StartsWith("Atlas/$secondId/")
+            if ($exists -ne $expected) {
+                throw "Profile credential isolation failed for $($credential.Split('/')[-1]); expected presence $expected"
+            }
+        }
+        [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        if (-not $atlas.WaitForExit(8000)) { throw 'Updated Atlas did not close normally' }
+        $unrelated = Join-Path $testInstall 'keep-user-document.txt'
+        [IO.File]::WriteAllText($unrelated, 'keep')
+        $uninstall = Start-Process -FilePath $testUninstaller -ArgumentList '/S' -WindowStyle Hidden -PassThru
+        if (-not $uninstall.WaitForExit(60000) -or $uninstall.ExitCode -ne 0) { throw 'Uninstall failed' }
+        Wait-For {
+            !(Test-Path -LiteralPath $newApp.FullName) -and !(Test-Path -LiteralPath $registration)
+        } 'Uninstall left files or installer registration' | Out-Null
+        if (!(Test-Path -LiteralPath $unrelated)) { throw 'Uninstall removed the unrelated file next to the executable' }
+        if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'The first vault changed during the release test' }
+        if (Compare-Object $secondBefore (Read-TreeHashes $secondPath)) { throw 'The second vault changed during the release test' }
+        if (Compare-Object $draftHashes (Read-TreeHashes (Join-Path $services 'drafts'))) { throw 'The remaining profile draft changed' }
+        if ($settingsHash -ne (Get-FileHash -LiteralPath $settings).Hash) { throw 'The remaining profile settings changed' }
+        foreach ($provider in 'local', 'router') {
+            if (-not [AtlasSmokeCredential]::Exists("Atlas/$secondId/$provider")) {
+                throw 'Uninstall removed a credential of the remaining profile'
+            }
+        }
+        if ($RequireCleanEnvironment) {
+            'PASS T16 on a clean Windows profile after checking development tools and model software'
+        } elseif ($upgrade) {
+            'PASS packaged install, update, one-profile cleanup and uninstall with preserved original files'
+        } else {
+            'PASS packaged fresh install, both profile searches, one-profile cleanup and uninstall in the current environment'
+        }
+        return
+    }
+
+    if ($DiagnosticsOnly) {
+        Wait-For { Find-UI 'Индекс готов' ([System.Windows.Automation.ControlType]::Text) } 'The local index did not finish' | Out-Null
+        Click-UI 'Диагностика'
+        Click-UI 'Просмотреть отчёт'
+        Click-UI 'Сохранить отчёт'
+        $saveDialog = Wait-For {
+            $handle = [AtlasSmokeWindow]::Dialog($atlas.Id, 'Сохранить отчёт диагностики')
+            if ($handle -ne [IntPtr]::Zero) { $handle }
+        } 'Native diagnostics Save dialog did not appear'
+        $edit = [AtlasSmokeWindow]::Child($saveDialog, 'Edit', 1001)
+        if ($edit -eq [IntPtr]::Zero) { $edit = [AtlasSmokeWindow]::Child($saveDialog, 'Edit', 0) }
+        if ($edit -eq [IntPtr]::Zero) { throw 'Save dialog filename field is missing' }
+        $reportPath = Join-Path $root 'report.json'
+        if (-not [AtlasSmokeWindow]::PutText($edit, $reportPath)) { throw 'Could not set the report destination' }
+        $save = [AtlasSmokeWindow]::Child($saveDialog, 'Button', 1)
+        if ($save -eq [IntPtr]::Zero) { throw 'Save button is missing' }
+        [AtlasSmokeWindow]::PostMessage($save, 0xf5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        Wait-For { Test-Path -LiteralPath $reportPath } 'The report was not saved to the temporary path' | Out-Null
+        $content = Get-Content -Raw -Encoding utf8 -LiteralPath $reportPath
+        $report = ConvertFrom-Json -InputObject $content
+        if ($report.index.indexed -ne 7 -or !$report.index.lastSuccess -or $content -match '"path":' -or
+            (Compare-Object $before (Read-TreeHashes $vaultPath))) {
+            throw 'Unexpected report content or modified fixture'
+        }
+        'PASS native WebView2 diagnostics export via Windows Save dialog'
+        return
+    }
+
+    if ($ForgetOnly) {
+        Click-UI 'Закрыть базу'
+        Click-UI 'Забыть базу vault'
+        Click-UI 'Отмена'
+        if (!(Test-Path -LiteralPath $catalogue)) { throw 'Cancelled profile is missing' }
+        Click-UI 'Забыть базу vault'
+        Click-UI 'Удалить данные профиля'
+        Wait-For {
+            $remaining = (Get-Content -Raw -Encoding utf8 -LiteralPath $catalogue | ConvertFrom-Json).profiles
+            $remaining.Count -eq 0
+        } 'Profile cleanup did not finish in WebView2' | Out-Null
+        $service = Join-Path (Join-Path $profilePath 'Atlas/vaults') $opened[0].vaultId
+        if ((Test-Path -LiteralPath $service) -or (Compare-Object $before (Read-TreeHashes $vaultPath))) {
+            throw 'Cleanup did not isolate the selected service data'
+        }
+        'PASS native WebView2 profile cleanup and original file hashes'
+        return
+    }
 
     if ($AssistantOnly) {
         if (-not ('AtlasAssistantServer' -as [type])) {
@@ -481,8 +796,19 @@ invalid declaration xx
 } finally {
     if ($network) { $network.Stop() }
     $env:LOCALAPPDATA = $originalLocal
-    if ($atlas -and -not $atlas.HasExited) { Stop-Process -Id $atlas.Id }
+    if ($atlas -and -not $atlas.HasExited) {
+        Stop-Process -Id $atlas.Id
+        [void]$atlas.WaitForExit(8000)
+    }
     if ($assistantServer) { $assistantServer.Dispose() }
+    foreach ($credential in $testCredentials) { [AtlasSmokeCredential]::Remove($credential) }
+    if ($testUninstaller -and (Test-Path -LiteralPath $testUninstaller)) {
+        $registration = Get-ItemProperty -LiteralPath 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/AtlasDesktop' -ErrorAction SilentlyContinue
+        if ($registration.InstallLocation -eq (Split-Path -Parent $testUninstaller)) {
+            $uninstall = Start-Process -FilePath $testUninstaller -ArgumentList '/S' -WindowStyle Hidden -PassThru
+            [void]$uninstall.WaitForExit(60000)
+        }
+    }
     if (Test-Path -LiteralPath $root) {
         $target = (Resolve-Path -LiteralPath $root).Path
         $expectedParent = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\')

@@ -407,6 +407,20 @@ func (p Profiles) targetFor(current profile) string {
 	return p.target
 }
 
+// ForgetSecrets does not read the configuration. Both credential names remain
+// known even when the profile's service files have already been removed.
+func (p Profiles) ForgetSecrets() error {
+	return errors.Join(p.secrets.remove(p.target), p.secrets.remove(p.targetFor(profile{
+		Settings: Settings{ProfileID: RouterProfile},
+	})))
+}
+
+func (p Profiles) HasStoredSecrets() (bool, error) {
+	local, localErr := p.secrets.read(p.target)
+	router, routerErr := p.secrets.read(p.targetFor(profile{Settings: Settings{ProfileID: RouterProfile}}))
+	return local != "" || router != "", errors.Join(localErr, routerErr)
+}
+
 func (p Profiles) secret(current profile) (string, error) {
 	raw, err := p.secrets.read(p.targetFor(current))
 	if err != nil {

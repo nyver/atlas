@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"atlas/internal/platform"
 )
 
 const (
@@ -35,6 +37,34 @@ type cachedPicture struct {
 
 func NewCache(profile string) *Cache {
 	return &Cache{dir: filepath.Join(profile, "cache", "previews"), limit: CacheLimit, ram: make(map[string]cachedPicture)}
+}
+
+func (c *Cache) DiskBytes() (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	dir, err := platform.OpenDirectory(c.dir)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer dir.Close()
+	entries, err := dir.Entries()
+	if err != nil {
+		return 0, err
+	}
+	var bytes int64
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && len(entry.Name()) == 68 && strings.HasSuffix(entry.Name(), ".png") {
+			info, err := entry.Info()
+			if err != nil {
+				return 0, err
+			}
+			bytes += info.Size()
+		}
+	}
+	return bytes, nil
 }
 
 func SourceHash(source string) string {

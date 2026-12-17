@@ -57,6 +57,12 @@ func NewQueue(ctx context.Context) *Queue {
 		web: make(chan struct{}, 1), java: make(chan struct{}, 2), timeout: Timeout}
 }
 
+func (q *Queue) Pending() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.jobs)
+}
+
 func (q *Queue) Run(id, engine string, run func(context.Context) (Picture, error)) (Picture, error) {
 	q.mu.Lock()
 	if q.ctx.Err() != nil {

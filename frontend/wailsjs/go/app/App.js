@@ -18,6 +18,10 @@ export function CancelCommit(arg1) {
   return window['go']['app']['App']['CancelCommit'](arg1);
 }
 
+export function CancelForget(arg1) {
+  return window['go']['app']['App']['CancelForget'](arg1);
+}
+
 export function CancelGit(arg1) {
   return window['go']['app']['App']['CancelGit'](arg1);
 }
@@ -66,8 +70,16 @@ export function CreateNote(arg1) {
   return window['go']['app']['App']['CreateNote'](arg1);
 }
 
+export function Diagnostics(arg1) {
+  return window['go']['app']['App']['Diagnostics'](arg1);
+}
+
 export function DiscardBuffer(arg1) {
   return window['go']['app']['App']['DiscardBuffer'](arg1);
+}
+
+export function ForgetVault(arg1) {
+  return window['go']['app']['App']['ForgetVault'](arg1);
 }
 
 export function GetOperation(arg1) {
@@ -138,12 +150,20 @@ export function PrepareCommit(arg1) {
   return window['go']['app']['App']['PrepareCommit'](arg1);
 }
 
+export function PrepareDiagnosticReport(arg1) {
+  return window['go']['app']['App']['PrepareDiagnosticReport'](arg1);
+}
+
 export function PrepareQuestion(arg1) {
   return window['go']['app']['App']['PrepareQuestion'](arg1);
 }
 
 export function PrepareSync(arg1) {
   return window['go']['app']['App']['PrepareSync'](arg1);
+}
+
+export function PreviewForget(arg1) {
+  return window['go']['app']['App']['PreviewForget'](arg1);
 }
 
 export function Probe(arg1) {
@@ -208,6 +228,10 @@ export function ResolveVisual(arg1) {
 
 export function SaveCopy(arg1) {
   return window['go']['app']['App']['SaveCopy'](arg1);
+}
+
+export function SaveDiagnosticReport(arg1) {
+  return window['go']['app']['App']['SaveDiagnosticReport'](arg1);
 }
 
 export function SaveFile(arg1) {

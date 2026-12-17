@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"atlas/internal/document"
 )
@@ -28,8 +29,17 @@ var (
 )
 
 type store struct {
+	corrupt        atomic.Bool
 	writer, reader *sql.DB
 	filename       string
+}
+
+func (s *store) checked(err error) error {
+	err = sqliteError(err)
+	if errors.Is(err, ErrCorrupt) {
+		s.corrupt.Store(true)
+	}
+	return err
 }
 
 func openStore(ctx context.Context, filename string) (*store, error) {

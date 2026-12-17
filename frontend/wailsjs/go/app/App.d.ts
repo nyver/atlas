@@ -10,6 +10,8 @@ export function Cancel(arg1:app.JobRequest):Promise<app.Result_atlas_internal_ap
 
 export function CancelCommit(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_Snapshot_>;
 
+export function CancelForget(arg1:app.ForgetRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
 export function CancelGit(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function CancelPreview(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
@@ -34,7 +36,11 @@ export function CreateDir(arg1:app.CreateRequest):Promise<app.Result_atlas_inter
 
 export function CreateNote(arg1:app.CreateRequest):Promise<app.Result_atlas_internal_vault_Node_>;
 
+export function Diagnostics(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_DiagnosticSnapshot_>;
+
 export function DiscardBuffer(arg1:app.DiscardRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function ForgetVault(arg1:app.ForgetRequest):Promise<app.Result_atlas_internal_session_ForgetResult_>;
 
 export function GetOperation(arg1:app.OperationRequest):Promise<app.Result_atlas_internal_vault_OperationStatus_>;
 
@@ -70,9 +76,13 @@ export function OpenRecent(arg1:app.RecentRequest):Promise<app.Result_atlas_inte
 
 export function PrepareCommit(arg1:app.GitCommitRequest):Promise<app.Result_atlas_internal_gitversion_CommitReview_>;
 
+export function PrepareDiagnosticReport(arg1:app.DiagnosticRequest):Promise<app.Result_atlas_internal_app_DiagnosticReport_>;
+
 export function PrepareQuestion(arg1:app.QuestionRequest):Promise<app.Result_atlas_internal_assistant_Plan_>;
 
 export function PrepareSync(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_SyncReview_>;
+
+export function PreviewForget(arg1:app.RecentRequest):Promise<app.Result_atlas_internal_app_ForgetPreview_>;
 
 export function Probe(arg1:app.SessionRef):Promise<app.Result_atlas_internal_assistant_ModelList_>;
 
@@ -105,6 +115,8 @@ export function ResolveLink(arg1:app.LinkRequest):Promise<app.Result_atlas_inter
 export function ResolveVisual(arg1:app.VisualRequest):Promise<app.Result_atlas_internal_vault_Node_>;
 
 export function SaveCopy(arg1:app.CopyRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function SaveDiagnosticReport(arg1:app.DiagnosticSaveRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function SaveFile(arg1:app.SaveRequest):Promise<app.Result_atlas_internal_vault_Receipt_>;
 

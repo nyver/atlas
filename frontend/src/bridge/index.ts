@@ -1,5 +1,5 @@
 import * as bindings from '../../wailsjs/go/app/App'
-import type { index } from '../../wailsjs/go/models'
+import type { app, index, session } from '../../wailsjs/go/models'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 
 export { bindings }
@@ -38,6 +38,58 @@ export async function call<T>(request: () => Promise<{ value?: T }>): Promise<T>
 
 export function explanation(error: unknown): string {
   return error instanceof BridgeError ? error.message : 'Операцию не удалось завершить.'
+}
+
+function stringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string')
+}
+
+export async function previewForget(vaultId: string): Promise<app.ForgetPreview> {
+  const value: unknown = await call(() => bindings.PreviewForget({ vaultId }))
+  if (record(value) && value.vaultId === vaultId && typeof value.name === 'string' &&
+    typeof value.confirmationId === 'string' && stringArray(value.drafts) && stringArray(value.recovery) &&
+    typeof value.unreadable === 'number' && Number.isSafeInteger(value.unreadable) &&
+    typeof value.forgetPending === 'boolean' && typeof value.filesRemain === 'boolean' &&
+    typeof value.credentialsRemain === 'boolean') {
+    return value as unknown as app.ForgetPreview
+  }
+  throw new BridgeError('BRIDGE_UNAVAILABLE', 'Приложение вернуло неполный просмотр очистки.', true)
+}
+
+export async function confirmForget(request: app.ForgetRequest): Promise<session.ForgetResult> {
+  const value: unknown = await call(() => bindings.ForgetVault(request))
+  if (record(value) && typeof value.complete === 'boolean' && stringArray(value.remaining)) {
+    return { complete: value.complete, remaining: value.remaining }
+  }
+  throw new BridgeError('BRIDGE_UNAVAILABLE', 'Приложение не подтвердило результат очистки.', true)
+}
+
+export async function diagnosticSnapshot(sessionId: string): Promise<app.DiagnosticSnapshot> {
+  const value: unknown = await call(() => bindings.Diagnostics({ sessionId }))
+  if (record(value) && typeof value.application === 'string' &&
+    typeof value.cacheBytes === 'number' && typeof value.renderPending === 'number' && stringArray(value.warnings) &&
+    Array.isArray(value.engines) && value.engines.every((engine: unknown) =>
+      record(engine) && typeof engine.name === 'string' && typeof engine.state === 'string' &&
+      (engine.version === undefined || typeof engine.version === 'string')) &&
+    isDiagnosticIndex(value.index)) {
+    return value as unknown as app.DiagnosticSnapshot
+  }
+  throw new BridgeError('BRIDGE_UNAVAILABLE', 'Приложение вернуло неполные данные диагностики.', true)
+}
+
+function isDiagnosticIndex(value: unknown): boolean {
+  return record(value) && typeof value.lastSuccess === 'string' && typeof value.code === 'string' &&
+    ['indexed', 'stale', 'skipped', 'failed', 'pending', 'bytes'].every(key => typeof value[key] === 'number') &&
+    Array.isArray(value.issues) && value.issues.every((issue: unknown) =>
+      record(issue) && typeof issue.reason === 'string' && (issue.path === undefined || typeof issue.path === 'string'))
+}
+
+export async function diagnosticReport(sessionId: string, includePaths: boolean): Promise<app.DiagnosticReport> {
+  const value: unknown = await call(() => bindings.PrepareDiagnosticReport({ sessionId, includePaths }))
+  if (record(value) && typeof value.id === 'string' && typeof value.text === 'string') {
+    return { id: value.id, text: value.text }
+  }
+  throw new BridgeError('BRIDGE_UNAVAILABLE', 'Приложение вернуло неполный отчёт.', true)
 }
 
 export function onClose(callback: () => void): () => void {

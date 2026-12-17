@@ -1,0 +1,276 @@
+package session
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"atlas/internal/platform"
+	"atlas/internal/vault"
+)
+
+var (
+	ErrForgetPending = errors.New("profile cleanup pending")
+	ErrForgetStale   = errors.New("profile cleanup preview changed")
+)
+
+type ForgetPreview struct {
+	VaultID       string   `json:"vaultId"`
+	Name          string   `json:"name"`
+	Drafts        []string `json:"drafts"`
+	Recovery      []string `json:"recovery"`
+	Unreadable    int      `json:"unreadable"`
+	ForgetPending bool     `json:"forgetPending"`
+	FilesRemain   bool     `json:"filesRemain"`
+}
+
+type ForgetPlan struct {
+	Preview  ForgetPreview
+	entry    profile
+	objectID string
+	recovery [32]byte
+}
+
+type ForgetResult struct {
+	Complete  bool     `json:"complete"`
+	Remaining []string `json:"remaining"`
+}
+
+type forgetMarker struct {
+	ObjectID string `json:"objectId"`
+}
+
+func markerName(id string) string { return "forget-" + id + ".json" }
+
+func (p Profiles) forgetPending(id string) bool {
+	_, err := os.Lstat(filepath.Join(p.Home, markerName(id)))
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+func (p Profiles) PreviewForget(ctx context.Context, id string) (ForgetPlan, error) {
+	home, err := platform.OpenDirectory(p.Home)
+	if err != nil {
+		return ForgetPlan{}, err
+	}
+	defer home.Close()
+	data, err := p.read()
+	if err != nil {
+		return ForgetPlan{}, err
+	}
+	return p.inspectForget(ctx, data, id)
+}
+
+func (p Profiles) inspectForget(ctx context.Context, data catalogue, id string) (ForgetPlan, error) {
+	at := slices.IndexFunc(data.Profiles, func(entry profile) bool { return entry.VaultID == id })
+	if at < 0 {
+		return ForgetPlan{}, fs.ErrNotExist
+	}
+	for _, entry := range data.Profiles {
+		if vault.Overlaps(entry.Path, p.Home) {
+			return ForgetPlan{}, platform.ErrBoundary
+		}
+	}
+	entry := data.Profiles[at]
+	plan := ForgetPlan{entry: entry, Preview: ForgetPreview{
+		VaultID: id, Name: entry.Name, Drafts: []string{}, Recovery: []string{}, ForgetPending: p.forgetPending(id),
+	}}
+	root := filepath.Join(p.Home, "vaults", id)
+	directory, err := platform.OpenDirectory(root)
+	if err == nil {
+		defer directory.Close()
+		plan.objectID = directory.Info.ID
+		plan.Preview.FilesRemain = true
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return ForgetPlan{}, err
+	}
+	if plan.Preview.ForgetPending {
+		var marker forgetMarker
+		if err := readForgetMarker(p.Home, id, &marker); err != nil {
+			return ForgetPlan{}, err
+		}
+		if plan.objectID != "" && plan.objectID != marker.ObjectID {
+			return ForgetPlan{}, platform.ErrBoundary
+		}
+	}
+	hash := sha256.New()
+	if directory != nil {
+		for _, kind := range []string{"drafts", "recovery"} {
+			if err := scanRecovery(ctx, root, kind, json.NewEncoder(hash), &plan.Preview); err != nil {
+				return ForgetPlan{}, err
+			}
+		}
+	}
+	copy(plan.recovery[:], hash.Sum(nil))
+	return plan, nil
+}
+
+func readForgetMarker(home, id string, marker *forgetMarker) error {
+	directory, err := platform.OpenDirectory(home)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	file, data, err := directory.OpenFile(markerName(id))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if data.Links != 1 {
+		return platform.ErrBoundary
+	}
+	decoder := json.NewDecoder(io.LimitReader(file, 1024))
+	if err := decoder.Decode(marker); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return ErrForgetStale
+	}
+	return nil
+}
+
+func scanRecovery(ctx context.Context, root, kind string, records *json.Encoder, preview *ForgetPreview) error {
+	directory, err := platform.OpenDirectory(filepath.Join(root, kind))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	entries, err := directory.Entries()
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	if err := records.Encode([2]string{kind, directory.Info.ID}); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		file, object, err := directory.OpenFile(entry.Name())
+		var content []byte
+		const limit = 6*vault.MaxText + 65536
+		if err == nil {
+			if object.Links != 1 {
+				_ = file.Close()
+				return platform.ErrBoundary
+			}
+			content, err = io.ReadAll(io.LimitReader(file, limit+1))
+			err = errors.Join(err, file.Close())
+		} else if errors.Is(err, platform.ErrBoundary) {
+			return err
+		}
+		valid := false
+		if err == nil && len(content) <= limit {
+			if path, ok := vault.RecoveryPath(preview.VaultID, kind, entry.Name(), content); ok {
+				if kind == "drafts" {
+					preview.Drafts = append(preview.Drafts, path)
+				} else {
+					preview.Recovery = append(preview.Recovery, path)
+				}
+				valid = true
+			}
+		}
+		if !valid {
+			preview.Unreadable++
+		}
+		state := struct {
+			Name, ID string
+			Modified time.Time
+			Size     int64
+			Hash     [32]byte
+			Valid    bool
+		}{entry.Name(), object.ID, info.ModTime(), info.Size(), sha256.Sum256(content), valid}
+		if err := records.Encode(state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p Profiles) Forget(ctx context.Context, plan ForgetPlan, removeSecrets func(string) error) (ForgetResult, error) {
+	home, err := platform.OpenDirectory(p.Home)
+	if err != nil {
+		return ForgetResult{}, err
+	}
+	defer home.Close()
+	data, err := p.read()
+	if err != nil {
+		return ForgetResult{}, err
+	}
+	id := plan.entry.VaultID
+	actual, err := p.inspectForget(ctx, data, id)
+	if err != nil {
+		return ForgetResult{}, err
+	}
+	if actual.entry != plan.entry || actual.objectID != plan.objectID || actual.recovery != plan.recovery ||
+		actual.Preview.ForgetPending != plan.Preview.ForgetPending {
+		return ForgetResult{}, ErrForgetStale
+	}
+	result := ForgetResult{Remaining: []string{}}
+	marker := filepath.Join(p.Home, markerName(id))
+	if !actual.Preview.ForgetPending {
+		expected := forgetMarker{ObjectID: actual.objectID}
+		if err := vault.WriteJSON(marker, expected); err != nil {
+			var saved forgetMarker
+			if readForgetMarker(p.Home, id, &saved) != nil || saved != expected {
+				return result, err
+			}
+		}
+	}
+	if err := p.removeForgetTree(ctx, actual); err != nil {
+		result.Remaining = append(result.Remaining, "files")
+	}
+	if err := removeSecrets(id); err != nil {
+		result.Remaining = append(result.Remaining, "credentials")
+	}
+	if len(result.Remaining) != 0 {
+		return result, nil
+	}
+	data.Profiles = slices.DeleteFunc(data.Profiles, func(entry profile) bool { return entry.VaultID == id })
+	if err := vault.WriteJSON(filepath.Join(p.Home, "profiles.json"), data); err != nil {
+		saved, readErr := p.read()
+		if readErr != nil || slices.ContainsFunc(saved.Profiles, func(entry profile) bool { return entry.VaultID == id }) {
+			result.Remaining = append(result.Remaining, "catalogue")
+			return result, nil
+		}
+	}
+	// A leftover marker for a removed ID is inert. New profiles use fresh IDs.
+	_ = home.Remove(markerName(id))
+	result.Complete = true
+	return result, nil
+}
+
+func (p Profiles) removeForgetTree(ctx context.Context, plan ForgetPlan) error {
+	parent, err := platform.OpenDirectory(filepath.Join(p.Home, "vaults"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	id := plan.entry.VaultID
+	if plan.objectID != "" {
+		err = parent.RemoveTree(ctx, id, plan.objectID)
+	}
+	_, checkErr := parent.Stat(id)
+	if errors.Is(checkErr, fs.ErrNotExist) {
+		return nil
+	}
+	return errors.Join(ErrForgetPending, err, checkErr)
+}

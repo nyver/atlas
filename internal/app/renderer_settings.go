@@ -85,6 +85,7 @@ func (a *App) ChooseRendererTool(req ToolRequest) Result[RendererSettings] {
 			tools.Graphviz = selected
 		}
 		tools.JARVersion, tools.JARHash = "", ""
+		tools.JavaVersion, tools.GraphvizVersion = "", ""
 		return rendererSettings(tools), render.WriteTools(s.vault.DataDir, tools)
 	})
 }

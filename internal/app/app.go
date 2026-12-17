@@ -34,16 +34,19 @@ type Dialogs interface {
 }
 
 type App struct {
-	mu                 sync.Mutex
-	dialogMu           sync.Mutex
-	ctx                context.Context
-	dialogs            Dialogs
-	profiles           session.Profiles
-	current            *active
-	fts5               bool
-	publish            func(index.Event)
-	publishAnswer      func(assistant.Event)
-	assistantTransport http.RoundTripper
+	mu                     sync.Mutex
+	dialogMu               sync.Mutex
+	ctx                    context.Context
+	dialogs                Dialogs
+	profiles               session.Profiles
+	current                *active
+	fts5                   bool
+	publish                func(index.Event)
+	publishAnswer          func(assistant.Event)
+	assistantTransport     http.RoundTripper
+	forget                 *forgetApproval
+	removeProfileSecrets   func(string) error
+	version, sqliteVersion string
 }
 
 type active struct {
@@ -58,6 +61,8 @@ type active struct {
 	gitTask   *gitTask
 	gitUnsafe bool
 	assistant *assistant.Service
+	log       *diagnosticLog
+	report    DiagnosticReport
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
@@ -88,7 +93,8 @@ func (s *active) stop() {
 }
 
 func New(ctx context.Context, home string, dialogs Dialogs, fts5 bool) *App {
-	return &App{ctx: ctx, profiles: session.Profiles{Home: home}, dialogs: dialogs, fts5: fts5}
+	return &App{ctx: ctx, profiles: session.Profiles{Home: home}, dialogs: dialogs, fts5: fts5,
+		removeProfileSecrets: func(id string) error { return assistant.NewProfiles("", id).ForgetSecrets() }}
 }
 
 type Failure struct {
@@ -199,6 +205,12 @@ func failureFor(err error) Failure {
 		return Failure{"DIALOG_UNAVAILABLE", "Не удалось открыть системный диалог.", true}
 	case errors.Is(err, session.ErrRebind):
 		return Failure{"ROOT_CHANGED", "По этому пути находится другой каталог. Выберите папку заново и подтвердите привязку.", false}
+	case errors.Is(err, errForgetOpen):
+		return Failure{"PROFILE_OPEN", "Закройте базу перед очисткой профиля.", true}
+	case errors.Is(err, session.ErrForgetPending):
+		return Failure{"FORGET_PENDING", "Завершите очистку профиля из списка недавних баз.", true}
+	case errors.Is(err, session.ErrForgetStale):
+		return Failure{"FORGET_STALE", "Состояние профиля изменилось. Проверьте остатки и подтвердите заново.", true}
 	case errors.Is(err, session.ErrProfiles):
 		return Failure{"PROFILES_DAMAGED", "Список профилей повреждён. Папку можно выбрать заново.", false}
 	case errors.Is(err, session.ErrManaged), errors.Is(err, platform.ErrBoundary), errors.Is(err, windows.ERROR_CANT_ACCESS_FILE):
@@ -296,6 +308,9 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 	if err != nil {
 		return result(OpenResponse{}, err)
 	}
+	if a.forget != nil && a.forget.plan.Preview.VaultID == w.VaultID {
+		a.forget = nil
+	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	if _, err := w.CollectRecovery(); err != nil {
 		cancel()
@@ -306,15 +321,41 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 	}
 	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w,
 		git: gitversion.New(w, rasterizeGitSVG), renders: render.NewQueue(ctx), previews: render.NewCache(w.DataDir)}
+	log := &diagnosticLog{profile: w.DataDir, limit: 5 << 20}
+	a.current.log = log
 	layout := w.ReadLayout()
 	initial := layout.ActiveID
 	if initial == "" {
 		initial = w.InitialNote(ctx)
 	}
 	if a.fts5 {
-		a.current.index = index.Start(ctx, a.current.id, w.DataDir, w.IndexSource(), a.publish)
+		publish := a.publish
+		a.current.index = index.Start(ctx, a.current.id, w.DataDir, w.IndexSource(), func(event index.Event) {
+			if event.Topic == "index.ready" || event.Topic == "job.failed" {
+				_ = log.write(indexModule, indexOutcome(event.Data), 0, 0, event.Data.Scanned)
+			}
+			if publish != nil {
+				publish(event)
+			}
+		})
 	}
-	a.current.assistant = newAssistant(a.current, a.publishAnswer, a.assistantTransport)
+	publishAnswer := a.publishAnswer
+	a.current.assistant = newAssistant(a.current, func(event assistant.Event) {
+		if event.Topic == "answer.done" {
+			outcome := diagnosticOK
+			switch event.Data.Status {
+			case "complete":
+			case "cancelled":
+				outcome = diagnosticCancelled
+			default:
+				outcome = diagnosticFailed
+			}
+			_ = log.write(assistantModule, outcome, 0, 0, 0)
+		}
+		if publishAnswer != nil {
+			publishAnswer(event)
+		}
+	}, a.assistantTransport)
 	return result(OpenResponse{Session: &SessionInfo{
 		SessionID: a.current.id, VaultID: profile.VaultID, Name: profile.Name, RootID: w.RootID,
 		InitialFileID: initial, FTS5: a.fts5, Layout: layout,

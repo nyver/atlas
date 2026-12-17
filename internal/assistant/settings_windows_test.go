@@ -11,6 +11,37 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestForgetWindowsCredentials(t *testing.T) {
+	first := NewProfiles(t.TempDir(), uuid.NewString())
+	second := NewProfiles(t.TempDir(), uuid.NewString())
+	for _, profiles := range []Profiles{first, second} {
+		t.Cleanup(func() {
+			if err := profiles.ForgetSecrets(); err != nil {
+				t.Error(err)
+			}
+		})
+		for _, id := range []string{LocalProfile, RouterProfile} {
+			if err := profiles.secrets.write(profiles.targetFor(profile{Settings: Settings{ProfileID: id}}), "synthetic-cleanup"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for range 2 {
+		if err := first.ForgetSecrets(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{LocalProfile, RouterProfile} {
+		selected := profile{Settings: Settings{ProfileID: id}}
+		if value, err := first.secrets.read(first.targetFor(selected)); value != "" || err != nil {
+			t.Fatal("selected credential survived")
+		}
+		if value, err := second.secrets.read(second.targetFor(selected)); value == "" || err != nil {
+			t.Fatal("other credential removed")
+		}
+	}
+}
+
 func TestProfilesAndWindowsCredential(t *testing.T) {
 	first := NewProfiles(t.TempDir(), uuid.NewString())
 	second := NewProfiles(t.TempDir(), uuid.NewString())

@@ -98,20 +98,22 @@ type Service struct {
 
 	dbMu       sync.RWMutex
 	active     *store
+	loadErr    error
 	generation uint64
 	pointer    databasePointer
 
-	mu        sync.Mutex
-	status    Status
-	current   *job
-	protected bool
-	pending   map[string]string
-	opened    map[string]int64
-	overflow  bool
-	cursors   map[string]pageCursor
-	wake      chan struct{}
-	requests  chan *job
-	refreshes chan refreshRequest
+	mu          sync.Mutex
+	lastSuccess time.Time
+	status      Status
+	current     *job
+	protected   bool
+	pending     map[string]string
+	opened      map[string]int64
+	overflow    bool
+	cursors     map[string]pageCursor
+	wake        chan struct{}
+	requests    chan *job
+	refreshes   chan refreshRequest
 }
 
 func Start(ctx context.Context, sessionID, home string, source Source, emit func(Event)) *Service {
@@ -132,12 +134,18 @@ func (s *Service) Close() {
 }
 
 func (s *Service) Status(jobID string) (Status, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if jobID != "" && jobID != s.status.JobID {
 		return Status{}, ErrCursor
 	}
-	return s.status, nil
+	status := s.status
+	if s.active != nil && s.active.corrupt.Load() {
+		status.Available, status.Partial, status.Code = false, true, "INDEX_CORRUPT"
+	}
+	return status, nil
 }
 
 func (s *Service) Rebuild() (Status, error) {
@@ -270,7 +278,7 @@ func (s *Service) statusEvent(kind string, update func(*Status)) {
 func (s *Service) finish(work *job, counts Status, err error) {
 	work.cancel()
 	s.dbMu.RLock()
-	available, generation := s.active != nil, s.generation
+	available, generation := s.active != nil && !s.active.corrupt.Load(), s.generation
 	s.dbMu.RUnlock()
 	s.statusEvent(topic(err), func(status *Status) {
 		s.current = nil
@@ -279,6 +287,9 @@ func (s *Service) finish(work *job, counts Status, err error) {
 		status.Skipped, status.Failed = counts.Skipped, counts.Failed
 		status.State, status.Code = "ready", ""
 		status.Partial = counts.Partial
+		if err == nil {
+			s.lastSuccess = time.Now()
+		}
 		if err != nil {
 			status.Partial = true
 			status.State, status.Code = "error", statusCode(err)
@@ -375,6 +386,21 @@ func (s *Service) watch(watcher *fsnotify.Watcher, done chan<- struct{}) {
 				return
 			}
 			if relative, ok := s.source.Relative(event.Name); ok {
+				// Windows reports the watched parent's timestamp change as a Write
+				// alongside the file events. Directory create, rename and removal
+				// still trigger reconciliation through their own events.
+				if event.Op == fsnotify.Write {
+					if relative == "." || slices.ContainsFunc(watcher.WatchList(), func(directory string) bool {
+						return strings.EqualFold(directory, event.Name)
+					}) {
+						continue
+					}
+					// The initial walk may not have reached this directory yet.
+					entry, err := s.source.Inspect(relative)
+					if err == nil && entry.Err == nil && entry.Directory {
+						continue
+					}
+				}
 				s.Notify(relative)
 			}
 		case _, open := <-watcher.Errors:
@@ -389,6 +415,9 @@ func (s *Service) watch(watcher *fsnotify.Watcher, done chan<- struct{}) {
 func (s *Service) runInitial(work *job, watcher *fsnotify.Watcher) {
 	catalogue, pointer, err := s.load(work.ctx)
 	if err != nil {
+		s.dbMu.Lock()
+		s.loadErr = err
+		s.dbMu.Unlock()
 		s.finish(work, Status{}, err)
 		return
 	}
@@ -447,7 +476,7 @@ func (s *Service) write(active bool, run func() error) error {
 	s.dbMu.Lock()
 	defer s.dbMu.Unlock()
 	if err := run(); err != nil {
-		return err
+		return s.active.checked(err)
 	}
 	s.generation++
 	return nil
@@ -647,8 +676,8 @@ func (s *Service) Search(ctx context.Context, input SearchInput) (SearchPage, er
 	}
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
-	if s.active == nil {
-		return SearchPage{}, ErrDisabled
+	if s.active == nil || s.active.corrupt.Load() {
+		return SearchPage{}, s.unavailable()
 	}
 	key := fmt.Sprintf("%t\x00%s\x00%s\x00%s", input.NamesOnly, input.Raw, input.Scope, input.ExactPath)
 	offset := 0
@@ -665,7 +694,7 @@ func (s *Service) Search(ctx context.Context, input SearchInput) (SearchPage, er
 	s.mu.Unlock()
 	items, err := s.active.search(ctx, query, input.Scope, input.ExactPath, input.Limit+1, offset)
 	if err != nil {
-		return SearchPage{}, err
+		return SearchPage{}, s.active.checked(err)
 	}
 	result := SearchPage{Items: items, Generation: s.generation, Partial: partial}
 	if len(items) > input.Limit {
@@ -684,19 +713,32 @@ func (s *Service) Search(ctx context.Context, input SearchInput) (SearchPage, er
 func (s *Service) Resolve(ctx context.Context, source, raw string, wiki bool) (Resolution, error) {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
-	if s.active == nil {
-		return Resolution{}, ErrDisabled
+	if s.active == nil || s.active.corrupt.Load() {
+		return Resolution{}, s.unavailable()
 	}
-	return s.active.resolve(ctx, source, raw, wiki)
+	value, err := s.active.resolve(ctx, source, raw, wiki)
+	return value, s.active.checked(err)
 }
 
 func (s *Service) Info(ctx context.Context, relative string) (DocumentInfo, error) {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
-	if s.active == nil {
-		return DocumentInfo{}, ErrDisabled
+	if s.active == nil || s.active.corrupt.Load() {
+		return DocumentInfo{}, s.unavailable()
 	}
-	return s.active.documentInfo(ctx, relative)
+	value, err := s.active.documentInfo(ctx, relative)
+	return value, s.active.checked(err)
+}
+
+// unavailable is called with dbMu held.
+func (s *Service) unavailable() error {
+	if s.active != nil && s.active.corrupt.Load() || errors.Is(s.loadErr, ErrCorrupt) {
+		return ErrCorrupt
+	}
+	if errors.Is(s.loadErr, ErrSchema) {
+		return ErrSchema
+	}
+	return ErrDisabled
 }
 
 type databasePointer struct {
@@ -742,6 +784,9 @@ func (s *Service) load(ctx context.Context) (*store, databasePointer, error) {
 	}
 	if !errors.Is(err, ErrCorrupt) && !errors.Is(err, fs.ErrNotExist) {
 		return nil, pointer, err
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		err = fmt.Errorf("%w: %w", ErrCorrupt, err)
 	}
 	if pointer.Previous == "" {
 		return nil, pointer, err
@@ -809,9 +854,9 @@ func (s *Service) rebuild(work *job, watcher *fsnotify.Watcher) (Status, error) 
 			}
 		}
 	}
-	if s.active != nil {
+	if s.active != nil && !s.active.corrupt.Load() {
 		opened, err := s.active.openedPaths(ctx)
-		if err != nil {
+		if err := s.active.checked(err); err != nil && !errors.Is(err, ErrCorrupt) {
 			return counts, err
 		}
 		if err := next.markOpened(ctx, opened); err != nil {
@@ -838,10 +883,12 @@ func (s *Service) rebuild(work *job, watcher *fsnotify.Watcher) (Status, error) 
 	}
 	previous := s.active
 	pointer := databasePointer{Active: name}
-	if previous != nil {
-		if err := previous.checkpoint(ctx); err != nil {
+	if previous != nil && !previous.corrupt.Load() {
+		if err := previous.checked(previous.checkpoint(ctx)); err != nil && !errors.Is(err, ErrCorrupt) {
 			return counts, err
 		}
+	}
+	if previous != nil && !previous.corrupt.Load() {
 		pointer.Previous = filepath.Base(previous.filename)
 		if err := vault.WriteJSON(filepath.Join(s.home, "index-previous.json"), databasePointer{Active: pointer.Previous}); err != nil {
 			return counts, err
@@ -851,7 +898,7 @@ func (s *Service) rebuild(work *job, watcher *fsnotify.Watcher) (Status, error) 
 		return counts, err
 	}
 	expired := s.pointer.Previous
-	s.active, s.pointer = next, pointer
+	s.active, s.pointer, s.loadErr = next, pointer, nil
 	s.generation++
 	swapped = true
 	if previous != nil {

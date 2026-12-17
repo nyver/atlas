@@ -3,6 +3,8 @@
 /openspec/
 /.history/
 /build/bin/
+/build/windows/installer/wails_tools.nsh
+/build/windows/installer/tmp/
 /frontend/node_modules/
 /frontend/dist/*
 !/frontend/dist/.gitkeep

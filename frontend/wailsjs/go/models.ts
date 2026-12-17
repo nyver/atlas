@@ -176,6 +176,104 @@ export namespace app {
 	        this.operationId = source["operationId"];
 	    }
 	}
+	export class DiagnosticEngine {
+	    name: string;
+	    version?: string;
+	    state: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticEngine(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.version = source["version"];
+	        this.state = source["state"];
+	    }
+	}
+	export class DiagnosticReport {
+	    id: string;
+	    text: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.text = source["text"];
+	    }
+	}
+	export class DiagnosticRequest {
+	    sessionId: string;
+	    includePaths: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.includePaths = source["includePaths"];
+	    }
+	}
+	export class DiagnosticSaveRequest {
+	    sessionId: string;
+	    id: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticSaveRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.id = source["id"];
+	    }
+	}
+	export class DiagnosticSnapshot {
+	    application: string;
+	    engines: DiagnosticEngine[];
+	    index: index.Diagnostics;
+	    cacheBytes: number;
+	    renderPending: number;
+	    warnings: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticSnapshot(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.application = source["application"];
+	        this.engines = this.convertValues(source["engines"], DiagnosticEngine);
+	        this.index = this.convertValues(source["index"], index.Diagnostics);
+	        this.cacheBytes = source["cacheBytes"];
+	        this.renderPending = source["renderPending"];
+	        this.warnings = source["warnings"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class DiscardRequest {
 	    sessionId: string;
 	    fileId: string;
@@ -232,6 +330,48 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionId = source["sessionId"];
 	        this.fileId = source["fileId"];
+	    }
+	}
+	export class ForgetPreview {
+	    vaultId: string;
+	    name: string;
+	    drafts: string[];
+	    recovery: string[];
+	    unreadable: number;
+	    forgetPending: boolean;
+	    filesRemain: boolean;
+	    confirmationId: string;
+	    credentialsRemain: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ForgetPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.vaultId = source["vaultId"];
+	        this.name = source["name"];
+	        this.drafts = source["drafts"];
+	        this.recovery = source["recovery"];
+	        this.unreadable = source["unreadable"];
+	        this.forgetPending = source["forgetPending"];
+	        this.filesRemain = source["filesRemain"];
+	        this.confirmationId = source["confirmationId"];
+	        this.credentialsRemain = source["credentialsRemain"];
+	    }
+	}
+	export class ForgetRequest {
+	    vaultId: string;
+	    confirmationId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ForgetRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.vaultId = source["vaultId"];
+	        this.confirmationId = source["confirmationId"];
 	    }
 	}
 	export class GitCommitRequest {
@@ -1149,6 +1289,74 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class Result_atlas_internal_app_DiagnosticReport_ {
+	    ok: boolean;
+	    value?: DiagnosticReport;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_DiagnosticReport_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], DiagnosticReport);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_DiagnosticSnapshot_ {
+	    ok: boolean;
+	    value?: DiagnosticSnapshot;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_DiagnosticSnapshot_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], DiagnosticSnapshot);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Result_atlas_internal_app_Done_ {
 	    ok: boolean;
 	    value?: Done;
@@ -1162,6 +1370,40 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.value = this.convertValues(source["value"], Done);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_ForgetPreview_ {
+	    ok: boolean;
+	    value?: ForgetPreview;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_ForgetPreview_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], ForgetPreview);
 	        this.error = this.convertValues(source["error"], Failure);
 	    }
 	
@@ -2000,6 +2242,40 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.value = this.convertValues(source["value"], index.Status);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_session_ForgetResult_ {
+	    ok: boolean;
+	    value?: session.ForgetResult;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_session_ForgetResult_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], session.ForgetResult);
 	        this.error = this.convertValues(source["error"], Failure);
 	    }
 	
@@ -3028,6 +3304,66 @@ export namespace gitversion {
 
 export namespace index {
 	
+	export class DiagnosticIssue {
+	    path?: string;
+	    reason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticIssue(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class Diagnostics {
+	    indexed: number;
+	    stale: number;
+	    skipped: number;
+	    failed: number;
+	    pending: number;
+	    lastSuccess: string;
+	    bytes: number;
+	    issues: DiagnosticIssue[];
+	    code: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Diagnostics(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.indexed = source["indexed"];
+	        this.stale = source["stale"];
+	        this.skipped = source["skipped"];
+	        this.failed = source["failed"];
+	        this.pending = source["pending"];
+	        this.lastSuccess = source["lastSuccess"];
+	        this.bytes = source["bytes"];
+	        this.issues = this.convertValues(source["issues"], DiagnosticIssue);
+	        this.code = source["code"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class LinkItem {
 	    path: string;
 	    label: string;
@@ -3112,11 +3448,26 @@ export namespace search {
 
 export namespace session {
 	
+	export class ForgetResult {
+	    complete: boolean;
+	    remaining: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ForgetResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.complete = source["complete"];
+	        this.remaining = source["remaining"];
+	    }
+	}
 	export class Recent {
 	    vaultId: string;
 	    name: string;
 	    // Go type: time
 	    lastOpened: any;
+	    forgetPending?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Recent(source);
@@ -3127,6 +3478,7 @@ export namespace session {
 	        this.vaultId = source["vaultId"];
 	        this.name = source["name"];
 	        this.lastOpened = this.convertValues(source["lastOpened"], null);
+	        this.forgetPending = source["forgetPending"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

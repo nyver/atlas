@@ -17,20 +17,25 @@ import (
 )
 
 var (
-	ErrJava      = errors.New("java unavailable")
-	ErrJAR       = errors.New("plantuml jar unavailable")
-	ErrGraphviz  = errors.New("graphviz unavailable")
-	ErrConfig    = errors.New("renderer configuration version unsupported")
-	ErrToolPath  = errors.New("renderer tool path invalid")
-	plantVersion = regexp.MustCompile(`(?i)PlantUML version ([0-9][0-9.a-z-]{0,40})`)
+	ErrJava          = errors.New("java unavailable")
+	ErrJAR           = errors.New("plantuml jar unavailable")
+	ErrGraphviz      = errors.New("graphviz unavailable")
+	ErrConfig        = errors.New("renderer configuration version unsupported")
+	ErrToolPath      = errors.New("renderer tool path invalid")
+	plantVersion     = regexp.MustCompile(`(?i)PlantUML version ([0-9][0-9.a-z-]{0,40})`)
+	javaVersion      = regexp.MustCompile(`(?i)version "([0-9][0-9.a-z+_-]{0,40})"`)
+	graphvizVersion  = regexp.MustCompile(`(?i)graphviz version ([0-9][0-9.a-z+_-]{0,40})`)
+	validToolVersion = regexp.MustCompile(`(?i)^[0-9][0-9.a-z+_-]{0,40}$`)
 )
 
 type Tools struct {
-	Java       string `json:"java,omitempty"`
-	JAR        string `json:"jar,omitempty"`
-	Graphviz   string `json:"graphviz,omitempty"`
-	JARVersion string `json:"jarVersion,omitempty"`
-	JARHash    string `json:"jarHash,omitempty"`
+	Java            string `json:"java,omitempty"`
+	JAR             string `json:"jar,omitempty"`
+	Graphviz        string `json:"graphviz,omitempty"`
+	JARVersion      string `json:"jarVersion,omitempty"`
+	JARHash         string `json:"jarHash,omitempty"`
+	JavaVersion     string `json:"javaVersion,omitempty"`
+	GraphvizVersion string `json:"graphvizVersion,omitempty"`
 }
 
 func VerifyTools(ctx context.Context, root string, tools Tools) (Tools, error) {
@@ -47,6 +52,7 @@ func VerifyTools(ctx context.Context, root string, tools Tools) (Tools, error) {
 	if err != nil || version.exitCode != 0 {
 		return Tools{}, toolFailure(ctx, ErrJava)
 	}
+	tools.JavaVersion = parsedVersion(javaVersion, string(version.stderr)+"\n"+string(version.stdout))
 	tools.JARHash, err = jarChecksum(ctx, tools.JAR)
 	if err != nil {
 		return Tools{}, err
@@ -59,13 +65,22 @@ func VerifyTools(ctx context.Context, root string, tools Tools) (Tools, error) {
 		return Tools{}, toolFailure(ctx, ErrJAR)
 	}
 	tools.JARVersion = string(match[1])
+	tools.GraphvizVersion = ""
 	if tools.Graphviz != "" {
 		version, err = runChild(ctx, tools.Graphviz, dir, []string{"-V"}, nil, nil, 64<<10, 64<<10)
 		if err != nil || version.exitCode != 0 || !strings.Contains(string(version.stderr)+string(version.stdout), "graphviz version") {
 			return Tools{}, toolFailure(ctx, ErrGraphviz)
 		}
+		tools.GraphvizVersion = parsedVersion(graphvizVersion, string(version.stderr)+"\n"+string(version.stdout))
 	}
 	return tools, nil
+}
+
+func parsedVersion(pattern *regexp.Regexp, output string) string {
+	if match := pattern.FindStringSubmatch(output); len(match) == 2 {
+		return match[1]
+	}
+	return ""
 }
 
 func toolFailure(ctx context.Context, fallback error) error {
@@ -95,6 +110,11 @@ func ReadTools(dir string) (Tools, error) {
 	if raw := fields["renderers"]; raw != nil && json.Unmarshal(raw, &result) != nil {
 		return Tools{}, ErrConfig
 	}
+	for _, version := range []*string{&result.JARVersion, &result.JavaVersion, &result.GraphvizVersion} {
+		if !validToolVersion.MatchString(*version) {
+			*version = ""
+		}
+	}
 	return result, nil
 }
 
@@ -108,7 +128,7 @@ func WriteTools(dir string, tools Tools) error {
 		return ErrConfig
 	}
 	for key, value := range map[string]string{"java": tools.Java, "jar": tools.JAR, "graphviz": tools.Graphviz,
-		"jarVersion": tools.JARVersion, "jarHash": tools.JARHash} {
+		"jarVersion": tools.JARVersion, "jarHash": tools.JARHash, "javaVersion": tools.JavaVersion, "graphvizVersion": tools.GraphvizVersion} {
 		if value == "" {
 			delete(renderers, key)
 		} else {

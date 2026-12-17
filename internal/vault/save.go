@@ -279,10 +279,18 @@ func publish(dir *platform.Directory, name string, data []byte) error {
 
 // SaveCopy is called only with a path returned by the native Save dialog.
 func SaveCopy(ctx context.Context, destination, text string) error {
+	return saveExport(ctx, destination, text, ".md")
+}
+
+func SaveDiagnosticReport(ctx context.Context, destination, text string) error {
+	return saveExport(ctx, destination, text, ".json")
+}
+
+func saveExport(ctx context.Context, destination, text, extension string) error {
 	if len(text) > MaxText {
 		return ErrExceeded
 	}
-	if !allowedName(filepath.Base(destination)) || !strings.EqualFold(filepath.Ext(destination), ".md") {
+	if !allowedName(filepath.Base(destination)) || !strings.EqualFold(filepath.Ext(destination), extension) {
 		return ErrName
 	}
 	dir, err := platform.OpenDirectory(filepath.Dir(destination))

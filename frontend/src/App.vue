@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { bindings, BridgeError, call, explanation, onAnswer, onClose, type app, type vault } from './bridge'
+import { bindings, BridgeError, call, confirmForget, explanation, onAnswer, onClose, previewForget, type app, type vault } from './bridge'
 import { useWorkspace, type Tab } from './features/workspace/store'
 import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
 import SourceEditor from './features/editor/SourceEditor.vue'
@@ -16,6 +16,7 @@ import NoteLinks from './features/search/NoteLinks.vue'
 import { useIndexStatus } from './features/search/indexStatus'
 import AssistantPanel from './features/assistant/AssistantPanel.vue'
 import { useAssistant } from './features/assistant/store'
+import DiagnosticsPanel from './features/diagnostics/DiagnosticsPanel.vue'
 
 const store = useWorkspace()
 const { active, recent, tabs, activeKey, current, selectedFolder, sidebarWidth, assistantWidth, error, notice, recovery, switching } = storeToRefs(store)
@@ -32,8 +33,11 @@ const documentMode = computed(() => gitSettings.value?.readOnly ? 'read' : curre
 const editor = useTemplateRef('editor')
 const preview = useTemplateRef('preview')
 const dialog = useTemplateRef('dialog')
+const chooseFolder = useTemplateRef('chooseFolder')
+const forgetting = ref(false)
 const explorerOpen = ref(true)
 const recoveryOpen = ref(false)
+const diagnosticsOpen = ref(false)
 const inspectedImage = ref<vault.Node>()
 const imageEngine = computed(() => inspectedImage.value && visualEngine(inspectedImage.value.path) === 'svg' ? 'svg' : 'image')
 const rendererSettingsOpen = ref(false)
@@ -48,6 +52,7 @@ const { status: indexStatus, snapshot: refreshIndex } = useIndexStatus(computed(
 const previewEpoch = computed(() => renderEpoch.value + (indexStatus.value?.generation ?? 0))
 watch(() => active.value?.sessionId, id => {
   rendererSettingsOpen.value = false
+  diagnosticsOpen.value = false
   gitOpen.value = false
   git.bind(id ?? '')
   assistantOpen.value = false
@@ -84,6 +89,7 @@ interface Modal {
   alternative?: string
   field?: string
   tabs?: Tab[]
+  forget?: app.ForgetPreview
 }
 
 const modal = ref<Modal>()
@@ -103,6 +109,7 @@ async function ask(options: Modal) {
   selected.value = options.tabs?.map(tab => tab.key) ?? []
   await nextTick()
   dialog.value?.showModal()
+  if (options.forget) dialog.value?.querySelector<HTMLButtonElement>('.dialog-actions button')?.focus()
   return new Promise<'cancel' | 'primary' | 'alternative'>(resolve => { completeModal = resolve })
 }
 
@@ -176,6 +183,49 @@ async function openRecent(vaultId: string) {
   }
 }
 
+const cleanupLabels: Record<string, string> = {
+  files: 'служебные файлы', credentials: 'ключи моделей', catalogue: 'запись в списке профилей',
+}
+
+async function forgetRecent(vaultId: string) {
+  if (forgetting.value || switching.value || active.value) return
+  forgetting.value = true
+  error.value = ''
+  let removed = false
+  try {
+    const preview = await previewForget(vaultId)
+    const request = { vaultId, confirmationId: preview.confirmationId }
+    const action = await ask({
+      title: 'Забыть базу «' + preview.name + '»',
+      message: 'Будут удалены локальные настройки, индекс, черновики и ключи этого профиля. Документы и история Git сохранятся.',
+      primary: 'Удалить данные профиля',
+      forget: preview,
+    })
+    if (action !== 'primary') {
+      await call(() => bindings.CancelForget(request))
+      return
+    }
+    const result = await confirmForget(request)
+    removed = result.complete
+    if (result.complete) {
+      notice.value = 'Служебные данные профиля удалены.'
+    } else {
+      const remaining = result.remaining.map(category => cleanupLabels[category] ?? category).join(', ')
+      error.value = 'Очистка завершена частично. Осталось удалить: ' + remaining + '.'
+    }
+    await store.loadRecent()
+  } catch (reason) {
+    error.value = explanation(reason)
+    await store.loadRecent()
+  } finally {
+    forgetting.value = false
+    if (removed) {
+      await nextTick()
+      chooseFolder.value?.focus()
+    }
+  }
+}
+
 async function closeTab(tab: Tab) {
   if (await guard([tab])) store.closeTab(tab)
 }
@@ -194,6 +244,7 @@ async function closeVault(quit = false) {
     choices.value = []
     inspectedImage.value = undefined
     recoveryOpen.value = false
+    diagnosticsOpen.value = false
     if (quit) await call(bindings.Quit)
   } catch (reason) {
     error.value = explanation(reason)
@@ -498,7 +549,7 @@ async function navigateCitation(citation: app.CitationResponse) {
 }
 
 function keys(event: KeyboardEvent) {
-  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value || assistant.review) return
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value || diagnosticsOpen.value || assistant.review) return
   const tab = current.value
   switch (event.code) {
     case 'KeyA':
@@ -577,7 +628,7 @@ onBeforeUnmount(() => {
           Восстановление<span v-if="recoveryCount"> · {{ recoveryCount }}</span>
         </button>
         <button v-if="active" class="ghost" :disabled="switching" @click="closeVault()">Закрыть базу</button>
-        <button class="button" :disabled="switching" @click="choose()">Открыть папку</button>
+        <button class="button" :disabled="switching || forgetting" @click="choose()">Открыть папку</button>
       </div>
     </header>
 
@@ -595,12 +646,20 @@ onBeforeUnmount(() => {
       <section>
         <h1>Локальная база знаний</h1>
         <p>Откройте папку с заметками Markdown.</p>
-        <button class="button primary" :disabled="switching" @click="choose()">Выбрать папку</button>
+        <button ref="chooseFolder" class="button primary" :disabled="switching || forgetting" @click="choose()">Выбрать папку</button>
         <div v-if="recent.length" class="recent">
           <h2>Недавние базы</h2>
-          <button v-for="profile in recent" :key="profile.vaultId" class="recent-item" :disabled="switching" @click="openRecent(profile.vaultId)">
-            {{ profile.name }} <span aria-hidden="true">›</span>
-          </button>
+          <div v-for="profile in recent" :key="profile.vaultId" class="recent-row">
+            <button class="recent-item" :disabled="switching || forgetting || profile.forgetPending" @click="openRecent(profile.vaultId)">
+              {{ profile.name }} <span aria-hidden="true">›</span>
+            </button>
+            <button
+              type="button" class="ghost" :aria-disabled="forgetting || switching"
+              :aria-label="(profile.forgetPending ? 'Повторить очистку ' : 'Забыть базу ') + profile.name" @click="forgetRecent(profile.vaultId)"
+            >
+              {{ profile.forgetPending ? 'Повторить очистку' : 'Забыть базу' }}
+            </button>
+          </div>
         </div>
       </section>
     </main>
@@ -786,8 +845,10 @@ onBeforeUnmount(() => {
         {{ assistantSettings?.mode === 'OFF' ? 'Ассистент выключен' : assistantSettings?.model || 'Модель не настроена' }}
       </button>
       <span v-if="current" class="encoding">UTF-8{{ current.base.bom ? ' BOM' : '' }} · {{ current.base.eol === 'NONE' ? 'Без переносов' : current.base.eol }}</span>
+      <button v-if="active" type="button" class="link-button" @click="diagnosticsOpen = true">Диагностика</button>
     </footer>
 
+    <DiagnosticsPanel v-if="active && diagnosticsOpen" :key="active.sessionId" :session-id="active.sessionId" @close="diagnosticsOpen = false" />
     <SearchDialog
       v-if="searchMode && active" :mode="searchMode" :session-id="active.sessionId"
       :scope-id="selectedFolder === active.rootId ? '' : selectedFolder"
@@ -807,6 +868,21 @@ onBeforeUnmount(() => {
       <form v-if="modal" @submit.prevent="answer('primary')">
         <h2 id="modal-title">{{ modal.title }}</h2>
         <p v-if="modal.message">{{ modal.message }}</p>
+        <div v-if="modal.forget" class="cleanup-preview">
+          <p v-if="modal.forget.forgetPending">
+            Остаток профиля. Служебные файлы {{ modal.forget.filesRemain ? 'есть' : 'удалены' }},
+            ключи {{ modal.forget.credentialsRemain ? 'требуют проверки или очистки' : 'отсутствуют' }}.
+          </p>
+          <template v-if="modal.forget.drafts.length">
+            <h3>Черновики</h3>
+            <ul><li v-for="(path, index) in modal.forget.drafts" :key="index">{{ path }}</li></ul>
+          </template>
+          <template v-if="modal.forget.recovery.length">
+            <h3>Восстановление</h3>
+            <ul><li v-for="(path, index) in modal.forget.recovery" :key="index">{{ path }}</li></ul>
+          </template>
+          <p v-if="modal.forget.unreadable">Записей, которые не удалось прочитать: {{ modal.forget.unreadable }}.</p>
+        </div>
         <label v-if="modal.field" class="name-field">{{ modal.field }}<input v-model="name" required autofocus maxlength="255"></label>
         <div v-if="modal.tabs" class="dirty-list">
           <label v-for="tab in modal.tabs" :key="tab.key">

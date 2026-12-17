@@ -24,6 +24,7 @@ async function setup(page: Page) {
     }
     let text = '# Учебная база\n\nЛокальная заметка.\n'
     let revision = 'r1'
+    let cleanup = 0
     browser.atlas = { saves: [], drafts: [], finished: false, failSave: false, cancelled: false, queries: [], opens: [] }
     const readFile = () => ok({
       fileId: 'note', path: '00 Главная.md', text: browser.atlas.external ?? text,
@@ -31,7 +32,32 @@ async function setup(page: Page) {
     })
     browser.go = { app: { App: {
       ChooseVault: () => browser.atlas.cancelled ? ok({ cancelled: true }) : ok({ session, cancelled: false }),
-      RecentProfiles: () => ok([{ vaultId: 'vault', name: 'Учебная база', lastOpened: '2026-12-16T00:00:00Z' }]),
+      RecentProfiles: () => ok(cleanup === 2 ? [] : [{
+        vaultId: 'vault', name: 'Учебная база', lastOpened: '2026-12-16T00:00:00Z', forgetPending: cleanup === 1,
+      }]),
+      CloseVault: () => ok({}),
+      SaveLayout: () => ok({}),
+      DiscardBuffer: () => ok({}),
+      PreviewForget: () => ok({
+        vaultId: 'vault', name: 'Учебная база', confirmationId: 'confirm-' + cleanup, unreadable: 0,
+        drafts: cleanup === 0 ? ['Оставшийся черновик.md'] : [], recovery: [],
+        forgetPending: cleanup === 1, filesRemain: cleanup === 0, credentialsRemain: true,
+      }),
+      CancelForget: () => ok({}),
+      ForgetVault: request => {
+        if (request?.confirmationId !== 'confirm-' + cleanup) return { ok: false }
+        cleanup++
+        return ok({ complete: cleanup === 2, remaining: cleanup === 1 ? ['credentials'] : [] })
+      },
+      Diagnostics: () => ok({
+        application: '0.2.0', engines: [{ name: 'Java', state: 'unavailable' }], cacheBytes: 0, renderPending: 0, warnings: [],
+        index: { indexed: 1, stale: 0, skipped: 1, failed: 0, pending: 0, lastSuccess: '2026-12-17T12:00:00Z',
+          bytes: 42000, issues: [{ path: 'Длинная заметка.md', reason: 'UNSUPPORTED' }], code: '' },
+      }),
+      PrepareDiagnosticReport: request => ok({
+        id: 'report', text: JSON.stringify({ indexed: 1, ...(request?.includePaths ? { path: 'Длинная заметка.md' } : {}) }),
+      }),
+      SaveDiagnosticReport: () => ok({ cancelled: false }),
       ListDrafts: () => ok({ drafts: [], uncertain: [], unreadable: 0 }),
       ListDir: () => ok({ items: [{ id: 'note', path: '00 Главная.md', name: '00 Главная.md', kind: 'note', readOnly: false }], nextCursor: '', skipped: 0 }),
       PutDraft: request => {
@@ -75,9 +101,80 @@ async function setup(page: Page) {
     } } }
   })
   await page.goto('/')
-  await expect(page.getByRole('button', { name: 'Учебная база' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Учебная база', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Выбрать папку' }).click()
   await expect(page.getByRole('heading', { name: 'Учебная база' })).toBeVisible()
+}
+
+test('T16 asks to close dirty buffers and previews, cancels and retries profile cleanup', async ({ page }) => {
+  await setup(page)
+  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Исходник заметки' }).press('End')
+  await page.keyboard.insertText('Правки перед закрытием')
+  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  const modal = page.getByRole('dialog')
+  await expect(modal.getByRole('heading', { name: 'Несохранённые вкладки' })).toBeVisible()
+  await modal.getByRole('button', { name: 'Отбросить выбранные' }).click()
+  const forget = page.getByRole('button', { name: 'Забыть базу Учебная база' })
+  await forget.click()
+  await expect(modal.getByText('Оставшийся черновик.md')).toBeVisible()
+  await expect(modal.getByRole('button', { name: 'Отмена' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(forget).toBeFocused()
+  await forget.click()
+  await modal.getByRole('button', { name: 'Удалить данные профиля' }).click()
+  await expect(page.getByRole('alert')).toContainText('ключи моделей')
+  await page.getByRole('button', { name: 'Повторить очистку Учебная база' }).click()
+  await expect(modal.getByText(/Служебные файлы удалены/)).toBeVisible()
+  await modal.getByRole('button', { name: 'Удалить данные профиля' }).click()
+  await expect(page.getByRole('button', { name: 'Выбрать папку' })).toBeFocused()
+  await expect(page.getByRole('heading', { name: 'Недавние базы' })).toHaveCount(0)
+})
+
+test('diagnostic report hides paths by default and supports keyboard cancellation', async ({ page }) => {
+  await setup(page)
+  const trigger = page.getByRole('button', { name: 'Диагностика' })
+  await trigger.click()
+  const dialog = page.getByRole('dialog', { name: 'Диагностика' })
+  await expect(dialog.getByText('Длинная заметка.md')).toBeVisible()
+  const include = dialog.getByRole('checkbox', { name: 'Включить относительные пути в отчёт' })
+  await expect(include).not.toBeChecked()
+  await dialog.getByRole('button', { name: 'Просмотреть отчёт' }).click()
+  const preview = dialog.getByLabel('Предварительный просмотр отчёта')
+  await expect(preview).toHaveText('{"indexed":1}')
+  await dialog.getByRole('button', { name: 'Отменить экспорт' }).click()
+  await expect(preview).toHaveCount(0)
+  await include.check()
+  await dialog.getByRole('button', { name: 'Просмотреть отчёт' }).click()
+  await expect(preview).toContainText('Длинная заметка.md')
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+})
+
+for (const viewport of [{ width: 1024, height: 720 }, { width: 1440, height: 940 }]) {
+  for (const scale of [1, 1.25, 1.5]) {
+    test(`workspace keyboard actions at ${viewport.width}×${viewport.height} and device scale ${scale}`, async ({ browser, baseURL }) => {
+      const context = await browser.newContext({ baseURL, viewport, deviceScaleFactor: scale })
+      try {
+        const page = await context.newPage()
+        await setup(page)
+        const diagnostics = page.getByRole('button', { name: 'Диагностика' })
+        await expect(diagnostics).toBeInViewport()
+        await diagnostics.press('Enter')
+        await expect(page.getByRole('dialog', { name: 'Диагностика' })).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(diagnostics).toBeFocused()
+        const search = page.getByRole('button', { name: 'Поиск', exact: true })
+        await expect(search).toBeInViewport()
+        await search.press('Enter')
+        await expect(page.getByRole('textbox', { name: 'Запрос поиска' })).toBeFocused()
+        await page.keyboard.press('Escape')
+        await expect(search).toBeFocused()
+      } finally {
+        await context.close()
+      }
+    })
+  }
 }
 
 test('T03 keeps newer input while the saved edit sequence is in flight', async ({ page }) => {

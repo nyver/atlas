@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"atlas/internal/vault"
+	"github.com/google/uuid"
 )
 
 func indexedFixture(t *testing.T, training bool) (*vault.Workspace, string) {
@@ -72,6 +73,57 @@ func hits(t *testing.T, s *Service, query string) []Hit {
 		t.Fatal(err)
 	}
 	return page.Items
+}
+
+type countingSource struct {
+	vault.IndexSource
+	scans atomic.Int64
+}
+
+func (s *countingSource) Enumerate(ctx context.Context, relative string, watch func(string), visit func(vault.IndexEntry) error) error {
+	if relative == "." {
+		s.scans.Add(1)
+	}
+	return s.IndexSource.Enumerate(ctx, relative, watch, visit)
+}
+
+func TestSaveUpdatesIndexWithoutFullScan(t *testing.T) {
+	w, home := indexedFixture(t, true)
+	source := &countingSource{IndexSource: w.IndexSource()}
+	service := Start(t.Context(), "save", home, source, nil)
+	t.Cleanup(service.Close)
+	ready(t, service)
+	const filename = "Заметки/Финансовый календарь.md"
+	node, err := w.Lookup(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := w.Read(node.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, token := range []string{"a8firstterm", "a8secondterm", "a8thirdterm"} {
+		receipt, err := w.Save(t.Context(), vault.SaveInput{
+			FileID: doc.FileID, ExpectedRevision: doc.Revision, Text: doc.Text + "\n" + token + "\n",
+			EditSeq: i + 1, OperationID: uuid.NewString(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.Notify(filename)
+		waitIndex(t, func() bool {
+			items := hits(t, service, token)
+			return len(items) == 1 && items[0].Revision == receipt.Revision
+		})
+		doc, err = w.Read(node.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ready(t, service)
+	if count := source.scans.Load(); count != 1 {
+		t.Fatalf("ordinary saves started %d additional full scans", count-1)
+	}
 }
 
 func TestT05TrainingSearchAndRebuild(t *testing.T) {

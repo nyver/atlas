@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -112,6 +113,53 @@ func (d *Directory) Descend(name, expectedID string) error {
 	return nil
 }
 
+// RemoveTree removes objects by handle. Holding the parent and each child
+// without delete sharing prevents a rename from changing the target.
+func (d *Directory) RemoveTree(ctx context.Context, name, expectedID string) error {
+	if expectedID == "" {
+		return ErrBoundary
+	}
+	return d.removeChild(ctx, name, expectedID)
+}
+
+func (d *Directory) removeChild(ctx context.Context, name, expectedID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	handle, data, err := d.open(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.FILE_LIST_DIRECTORY,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if expectedID != "" && data.ID != expectedID || !data.Directory && data.Links != 1 {
+		return errors.Join(ErrBoundary, windows.CloseHandle(handle))
+	}
+	if data.Directory {
+		child := &Directory{handles: []windows.Handle{handle}}
+		// Enumeration must finish before deleting entries from that enumeration.
+		entries, err := child.Entries()
+		if err != nil {
+			return errors.Join(err, windows.CloseHandle(handle))
+		}
+		for _, entry := range entries {
+			if err := child.removeChild(ctx, entry.Name(), ""); err != nil {
+				return errors.Join(err, windows.CloseHandle(handle))
+			}
+		}
+	} else if expectedID != "" {
+		return errors.Join(ErrBoundary, windows.CloseHandle(handle))
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, windows.CloseHandle(handle))
+	}
+	disposition := byte(1)
+	err = windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &disposition, 1)
+	return errors.Join(err, windows.CloseHandle(handle))
+}
+
 func (d *Directory) Entries() ([]os.DirEntry, error) {
 	var entries []os.DirEntry
 	err := d.VisitEntries(-1, func(batch []os.DirEntry) error {
@@ -166,6 +214,19 @@ func (d *Directory) CreateFile(name string) (*os.File, error) {
 	handle, _, err := d.open(name, windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE)
 	if err != nil {
 		return nil, err
+	}
+	return os.NewFile(uintptr(handle), name), nil
+}
+
+func (d *Directory) AppendFile(name string) (*os.File, error) {
+	handle, object, err := d.open(name, windows.FILE_APPEND_DATA|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ, windows.FILE_OPEN_IF, windows.FILE_NON_DIRECTORY_FILE)
+	if err != nil {
+		return nil, err
+	}
+	if object.Links != 1 {
+		_ = windows.CloseHandle(handle)
+		return nil, ErrBoundary
 	}
 	return os.NewFile(uintptr(handle), name), nil
 }
