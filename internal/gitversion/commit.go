@@ -44,7 +44,7 @@ func (r *Repository) PrepareCommit(ctx context.Context, snapshotID string, ids [
 	if err := r.requireTrusted(ctx); err != nil {
 		return CommitReview{}, err
 	}
-	if len(message) > 16<<10 || !utf8.ValidString(message) || strings.ContainsRune(message, 0) || strings.TrimSpace(message) == "" ||
+	if len(message) > maxCommitMessage || !utf8.ValidString(message) || strings.ContainsRune(message, 0) || strings.TrimSpace(message) == "" ||
 		len(ids) == 0 || len(ids) > 100 {
 		return CommitReview{}, vault.ErrOperation
 	}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { bindings, BridgeError, call, explanation, type gitversion, type vault } from '../../bridge'
 import { useGit } from './store'
@@ -11,7 +11,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: []; refresh: []; restored: [node: vault.Node] }>()
 const git = useGit()
-const { settings, status, commit, sync } = storeToRefs(git)
+const { settings, status, commit, sync, autoCommit, autoCommitLabel, autoCommitJob } = storeToRefs(git)
 const dialog = useTemplateRef('dialog')
 const pending = ref('')
 const error = ref('')
@@ -19,6 +19,11 @@ const notice = ref('')
 const setup = ref<'trust' | 'init' | 'remote'>()
 const selected = ref<string[]>([])
 const message = ref('')
+const defaultTemplate = '{date} {time}'
+const autoEnabled = ref(false)
+const autoTemplate = ref(defaultTemplate)
+const autoPreview = ref('')
+const autoTemplateError = ref('')
 const comparison = ref<{ label: string; value: gitversion.Comparison }>()
 const history = ref<gitversion.History>()
 const historyFile = ref('')
@@ -34,11 +39,49 @@ const unsavedSelection = computed(() => props.dirty.filter(item => selectedChang
 const omittedImages = computed(() => unstaged.value.filter(change => !selected.value.includes(change.path) &&
   /\.(svg|png|jpe?g|gif|webp)$/i.test(change.path)))
 const locked = computed(() => !!pending.value || !!commit.value || !!sync.value || !!setup.value)
+const autoChanged = computed(() => autoEnabled.value !== !!settings.value?.autoCommit ||
+  autoTemplate.value !== (settings.value?.autoCommitTemplate ?? defaultTemplate))
 const syncLabels = { fetch: 'Fetch', pull: 'Pull', push: 'Push' } as const
 let alive = true
 let previous: HTMLElement | null = null
 
 type Job = { sessionId: string; jobId: string }
+
+watch([() => settings.value?.autoCommit, () => settings.value?.autoCommitTemplate, () => settings.value?.trusted],
+  ([enabled, template]) => {
+    autoEnabled.value = !!enabled
+    autoTemplate.value = template || defaultTemplate
+  }, { immediate: true })
+
+watch([autoTemplate, () => settings.value?.trusted && !!settings.value?.autoCommitTemplate], ([template, ready], _, onCleanup) => {
+  autoPreview.value = ''
+  autoTemplateError.value = ''
+  if (!ready) return
+  let current = true
+  const timer = setTimeout(async () => {
+    try {
+      const sample = await call(() => bindings.PreviewGitAutoCommit({ sessionId: props.sessionId, template }))
+      if (current) autoPreview.value = sample.message
+    } catch (reason) {
+      if (current) autoTemplateError.value = explanation(reason)
+    }
+  }, 140)
+  onCleanup(() => { current = false; clearTimeout(timer) })
+}, { immediate: true })
+
+watch(() => autoCommit.value?.outcome.oid, oid => {
+  if (!oid) return
+  history.value = undefined
+  version.value = undefined
+  comparison.value = undefined
+})
+
+function saveAutoCommit() {
+  void run(async job => {
+    const saved = await call(() => bindings.SetGitAutoCommit({ ...job, enabled: autoEnabled.value, template: autoTemplate.value }))
+    if (alive) settings.value = saved
+  })
+}
 
 async function run(action: (job: Job) => Promise<void>, recover = false) {
   if (pending.value) return
@@ -273,6 +316,7 @@ onBeforeUnmount(() => {
     <p v-if="pending" role="status">Git выполняет операцию…</p>
     <p v-if="error" class="message error" role="alert">{{ error }}</p>
     <p v-if="notice" class="message" role="status">{{ notice }}</p>
+    <p v-if="autoCommitLabel" class="message" role="status">{{ autoCommitLabel }}</p>
     <p v-if="settings?.readOnly" class="message error" role="alert">Запись приостановлена. Проверьте рабочую папку во внешнем Git и обновите статус.</p>
     <p v-if="settings && !settings.available">Git for Windows не найден.</p>
     <template v-else-if="settings">
@@ -301,6 +345,24 @@ onBeforeUnmount(() => {
           <button v-if="settings.remoteEnabled" class="ghost" :disabled="locked" @click="disable(true)">Выключить синхронизацию</button>
           <button v-else class="ghost" :disabled="locked" @click="setup = 'remote'">Настроить синхронизацию</button>
         </div>
+        <form class="git-section" aria-label="Автокоммит" @submit.prevent="saveAutoCommit">
+          <label><input v-model="autoEnabled" type="checkbox" :disabled="locked || !!autoCommitJob"> Коммитить при сохранении</label>
+          <label for="git-auto-template">Шаблон сообщения автокоммита</label>
+          <textarea
+            id="git-auto-template" v-model="autoTemplate" rows="2" :disabled="locked || !!autoCommitJob"
+            aria-describedby="git-auto-macros" :aria-invalid="!!autoTemplateError"
+          />
+          <p v-pre id="git-auto-macros"><code>{date}</code> — дата, <code>{time}</code> — время, <code>{file}</code> — имя файла, <code>{path}</code> — путь от корня. <code>{{</code> и <code>}}</code> — обычные скобки.</p>
+          <p v-if="autoPreview" role="status">Пример <code>{{ autoPreview }}</code></p>
+          <p v-if="autoTemplateError" class="message error" role="alert">{{ autoTemplateError }}</p>
+          <div class="row-actions">
+            <button type="submit" class="button" :disabled="locked || !!autoCommitJob || !autoChanged || !autoPreview">Сохранить настройки автокоммита</button>
+            <button
+              type="button" class="ghost" :disabled="locked || !!autoCommitJob || autoTemplate === defaultTemplate"
+              @click="autoTemplate = defaultTemplate"
+            >Сбросить шаблон</button>
+          </div>
+        </form>
         <template v-if="status">
           <p>
             <strong>{{ status.branch || 'Detached HEAD' }}</strong> · <code>{{ status.head?.slice(0, 12) || 'Нет первого коммита' }}</code>

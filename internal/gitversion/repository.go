@@ -40,22 +40,26 @@ var (
 const MaxDiff = 2 << 20
 
 type Settings struct {
-	Root       string `json:"root"`
-	Available  bool   `json:"available"`
-	Exists     bool   `json:"exists"`
-	Parent     string `json:"parent"`
-	Trusted    bool   `json:"trusted"`
-	Remote     bool   `json:"remoteEnabled"`
-	InitBranch string `json:"initBranch"`
-	ReadOnly   bool   `json:"readOnly"`
-	gitID      string
+	Root               string `json:"root"`
+	Available          bool   `json:"available"`
+	Exists             bool   `json:"exists"`
+	Parent             string `json:"parent"`
+	Trusted            bool   `json:"trusted"`
+	Remote             bool   `json:"remoteEnabled"`
+	InitBranch         string `json:"initBranch"`
+	ReadOnly           bool   `json:"readOnly"`
+	AutoCommit         bool   `json:"autoCommit"`
+	AutoCommitTemplate string `json:"autoCommitTemplate"`
+	gitID              string
 }
 
 type preferences struct {
-	Version int    `json:"version"`
-	RootID  string `json:"rootId"`
-	GitID   string `json:"gitId"`
-	Remote  bool   `json:"remoteEnabled"`
+	Version            int    `json:"version"`
+	RootID             string `json:"rootId"`
+	GitID              string `json:"gitId"`
+	Remote             bool   `json:"remoteEnabled"`
+	AutoCommit         bool   `json:"autoCommit,omitempty"`
+	AutoCommitTemplate string `json:"autoCommitTemplate,omitempty"`
 }
 
 // Repository belongs to one workspace session. Its caller serializes access.
@@ -65,6 +69,7 @@ type Repository struct {
 	files                   map[string]string
 	commit                  *commitPlan
 	sync                    *syncPlan
+	autoCommitUncertain     bool
 	history                 *historyPage
 	rasterizeSVG            func(context.Context, []byte) (vault.Asset, error)
 }
@@ -115,7 +120,7 @@ func (r *Repository) Settings() (Settings, error) {
 		return Settings{}, err
 	}
 	defer dir.Close()
-	state := Settings{Root: r.root, Available: r.exe != "", InitBranch: "main"}
+	state := Settings{Root: r.root, Available: r.exe != "", InitBranch: "main", AutoCommitTemplate: DefaultAutoCommitTemplate}
 	marker, err := dir.Stat(".git")
 	if errors.Is(err, fs.ErrNotExist) {
 		state.Parent, err = repositoryParent(r.root)
@@ -132,7 +137,55 @@ func (r *Repository) Settings() (Settings, error) {
 	}
 	state.Trusted = pref.RootID == r.rootID && pref.GitID == marker.ID
 	state.Remote = state.Trusted && pref.Remote
+	if state.Trusted {
+		state.AutoCommit = pref.AutoCommit
+		if pref.AutoCommitTemplate != "" {
+			state.AutoCommitTemplate = pref.AutoCommitTemplate
+		}
+	}
 	return state, nil
+}
+
+func (r *Repository) SetAutoCommit(ctx context.Context, enabled bool, template string) (Settings, error) {
+	state, err := r.Settings()
+	if err != nil {
+		return Settings{}, err
+	}
+	if !state.Trusted {
+		return Settings{}, ErrUntrusted
+	}
+	if _, err := PreviewAutoCommit(template); err != nil {
+		return Settings{}, err
+	}
+	if enabled {
+		if err := r.verifyTop(ctx, state.gitID); err != nil {
+			return Settings{}, err
+		}
+	}
+	pref, err := r.preferences()
+	if err != nil {
+		return Settings{}, err
+	}
+	checked, err := r.Settings()
+	if err != nil {
+		return Settings{}, err
+	}
+	if checked.gitID != state.gitID || !checked.Trusted || pref.RootID != r.rootID || pref.GitID != state.gitID {
+		return Settings{}, ErrStale
+	}
+	pref.AutoCommit, pref.AutoCommitTemplate = enabled, template
+	if err := vault.WriteJSON(r.preferencesPath(), pref); err != nil {
+		return Settings{}, err
+	}
+	return r.Settings()
+}
+
+func (r *Repository) AutoCommitSettings() (Settings, error) {
+	pref, err := r.preferences()
+	if err != nil || !pref.AutoCommit {
+		return Settings{}, err
+	}
+	return r.Settings()
 }
 
 func repositoryParent(root string) (string, error) {
@@ -208,6 +261,7 @@ func (r *Repository) SetTrust(ctx context.Context, expectedRoot string, trusted 
 		return Settings{}, err
 	}
 	r.current, r.sync, r.history = Snapshot{}, nil, nil
+	r.autoCommitUncertain = false
 	return r.Settings()
 }
 
@@ -415,6 +469,7 @@ func (r *Repository) Status(ctx context.Context) (Snapshot, error) {
 			}
 		}
 		r.current = state
+		r.autoCommitUncertain = false
 	}
 	return state, err
 }
@@ -443,7 +498,7 @@ func (r *Repository) readStatus(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	args := []string{"rev-parse", "--path-format=absolute"}
-	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"} {
+	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG", "index.lock"} {
 		args = append(args, "--git-path", name)
 	}
 	raw, err = r.run(ctx, 16<<10, args...)

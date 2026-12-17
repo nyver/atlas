@@ -50,19 +50,20 @@ type App struct {
 }
 
 type active struct {
-	id        string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	vault     *vault.Workspace
-	index     *index.Service
-	renders   *render.Queue
-	previews  *render.Cache
-	git       *gitversion.Repository
-	gitTask   *gitTask
-	gitUnsafe bool
-	assistant *assistant.Service
-	log       *diagnosticLog
-	report    DiagnosticReport
+	id          string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	vault       *vault.Workspace
+	index       *index.Service
+	renders     *render.Queue
+	previews    *render.Cache
+	git         *gitversion.Repository
+	gitTask     *gitTask
+	autoCommits map[string]*autoCommitAttempt
+	gitUnsafe   bool
+	assistant   *assistant.Service
+	log         *diagnosticLog
+	report      DiagnosticReport
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
@@ -129,6 +130,18 @@ func failureFor(err error) Failure {
 		return Failure{"GIT_UNTRUSTED", "Подтвердите доверие к репозиторию.", false}
 	case errors.Is(err, gitversion.ErrConfig):
 		return Failure{"GIT_CONFIG", "Локальные настройки Git повреждены или имеют неизвестную версию.", false}
+	case errors.Is(err, gitversion.ErrTemplateSyntax):
+		return Failure{"GIT_TEMPLATE_SYNTAX", "Проверьте имена макросов и фигурные скобки в шаблоне сообщения.", false}
+	case errors.Is(err, gitversion.ErrTemplateEmpty):
+		return Failure{"GIT_TEMPLATE_EMPTY", "Введите непустое сообщение коммита.", false}
+	case errors.Is(err, gitversion.ErrTemplateSize):
+		return Failure{"GIT_TEMPLATE_SIZE", "Шаблон и итоговое сообщение должны занимать до 16 КиБ.", false}
+	case errors.Is(err, gitversion.ErrAutoCommitIgnored):
+		return Failure{"GIT_IGNORED", "Файл исключён правилами Git.", false}
+	case errors.Is(err, gitversion.ErrAutoCommitNoChanges):
+		return Failure{"GIT_NO_CHANGES", "В Git нет изменений для коммита.", false}
+	case errors.Is(err, gitversion.ErrAutoCommitCheckState):
+		return Failure{"GIT_CHECK_STATE", "Обновите статус Git перед следующим автокоммитом.", true}
 	case errors.Is(err, gitversion.ErrNested):
 		return Failure{"GIT_NESTED", "Выберите корневую папку рабочего дерева Git.", false}
 	case errors.Is(err, gitversion.ErrStale):
@@ -490,25 +503,6 @@ func create(s *active, input vault.CreateInput, folder bool) (vault.Node, error)
 		s.index.Notify(node.Path)
 	}
 	return node, err
-}
-
-func (a *App) SaveFile(req SaveRequest) Result[vault.Receipt] {
-	return within(a, req.SessionRef, func(s *active) (vault.Receipt, error) {
-		if err := s.allowVaultWrite(); err != nil {
-			return vault.Receipt{}, err
-		}
-		receipt, err := s.vault.Save(s.ctx, req.SaveInput)
-		if err == nil && s.index != nil {
-			if node, lookup := s.vault.Registered(receipt.FileID); lookup == nil && s.index.Notify(node.Path) {
-				receipt.IndexState = "queued"
-			}
-		}
-		return receipt, err
-	})
-}
-
-func (a *App) GetOperation(req OperationRequest) Result[vault.OperationStatus] {
-	return within(a, req.SessionRef, func(s *active) (vault.OperationStatus, error) { return s.vault.Operation(req.OperationID), nil })
 }
 
 func (a *App) PutDraft(req PutDraftRequest) Result[Done] {

@@ -25,10 +25,11 @@ func rasterizeGitSVG(ctx context.Context, source []byte) (vault.Asset, error) {
 }
 
 type gitTask struct {
-	id     string
-	writes bool
-	done   chan struct{}
-	cancel context.CancelFunc
+	id       string
+	writes   bool
+	autoPath string
+	done     chan struct{}
+	cancel   context.CancelFunc
 }
 
 func (s *active) allowVaultWrite() error {
@@ -52,6 +53,7 @@ func runGit[T any](a *App, req JobRequest, prepare func(*active) (func(context.C
 		a.mu.Unlock()
 		return result(empty, errClosed)
 	}
+	s.clearFinishedAutoCommit()
 	if s.gitTask != nil {
 		a.mu.Unlock()
 		return result(empty, gitversion.ErrBusy)
@@ -130,6 +132,34 @@ type GitRemoteRequest struct {
 func (a *App) SetGitRemote(req GitRemoteRequest) Result[gitversion.Settings] {
 	return gitCommand(a, req.JobRequest, func(_ context.Context, git *gitversion.Repository) (gitversion.Settings, error) {
 		return git.SetRemote(req.Enabled)
+	})
+}
+
+type GitAutoCommitRequest struct {
+	JobRequest
+	Enabled  bool   `json:"enabled"`
+	Template string `json:"template"`
+}
+
+func (a *App) SetGitAutoCommit(req GitAutoCommitRequest) Result[gitversion.Settings] {
+	return gitCommand(a, req.JobRequest, func(ctx context.Context, git *gitversion.Repository) (gitversion.Settings, error) {
+		return git.SetAutoCommit(ctx, req.Enabled, req.Template)
+	})
+}
+
+type GitTemplateRequest struct {
+	SessionRef
+	Template string `json:"template"`
+}
+
+type GitTemplatePreview struct {
+	Message string `json:"message"`
+}
+
+func (a *App) PreviewGitAutoCommit(req GitTemplateRequest) Result[GitTemplatePreview] {
+	return within(a, req.SessionRef, func(_ *active) (GitTemplatePreview, error) {
+		message, err := gitversion.PreviewAutoCommit(req.Template)
+		return GitTemplatePreview{Message: message}, err
 	})
 }
 

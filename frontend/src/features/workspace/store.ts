@@ -5,6 +5,7 @@ import { bindings, BridgeError, call, explanation, type app, type session, type 
 import { makeEditorState } from '../editor/editorState'
 import { isMarkdown } from '../preview/formats'
 import { app as models } from '../../../wailsjs/go/models'
+import { useGit } from '../git/store'
 
 export interface Tab {
   key: string
@@ -35,6 +36,7 @@ export interface Folder {
 }
 
 export const useWorkspace = defineStore('workspace', () => {
+  const git = useGit()
   const active = ref<app.SessionInfo>()
   const recent = ref<session.Recent[]>([])
   const tabs = ref<Tab[]>([])
@@ -313,7 +315,7 @@ export const useWorkspace = defineStore('workspace', () => {
       editSeq: tab.editSeq, operationId: crypto.randomUUID(), normalizeEol,
     }
     try {
-      let receipt: vault.Receipt | undefined
+      let receipt: app.SaveReceipt | undefined
       try {
         receipt = await call(() => bindings.SaveFile(request))
       } catch (reason) {
@@ -338,6 +340,7 @@ export const useWorkspace = defineStore('workspace', () => {
       tab.dirty = tab.editSeq !== receipt.editSeq
       tab.draftError = undefined
       if (!tab.dirty) stopTimer(tab.key)
+      git.observeAutoCommit(request.sessionId, request.operationId, tab.path, receipt.autoCommit)
       return !tab.dirty
     } catch (reason) {
       if (!live(tab)) return false

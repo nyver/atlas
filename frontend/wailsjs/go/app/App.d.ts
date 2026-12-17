@@ -42,7 +42,7 @@ export function DiscardBuffer(arg1:app.DiscardRequest):Promise<app.Result_atlas_
 
 export function ForgetVault(arg1:app.ForgetRequest):Promise<app.Result_atlas_internal_session_ForgetResult_>;
 
-export function GetOperation(arg1:app.OperationRequest):Promise<app.Result_atlas_internal_vault_OperationStatus_>;
+export function GetOperation(arg1:app.OperationRequest):Promise<app.Result_atlas_internal_app_SaveOperation_>;
 
 export function GitDiff(arg1:app.GitDiffRequest):Promise<app.Result_atlas_internal_gitversion_Comparison_>;
 
@@ -84,6 +84,8 @@ export function PrepareSync(arg1:app.GitPlanRequest):Promise<app.Result_atlas_in
 
 export function PreviewForget(arg1:app.RecentRequest):Promise<app.Result_atlas_internal_app_ForgetPreview_>;
 
+export function PreviewGitAutoCommit(arg1:app.GitTemplateRequest):Promise<app.Result_atlas_internal_app_GitTemplatePreview_>;
+
 export function Probe(arg1:app.SessionRef):Promise<app.Result_atlas_internal_assistant_ModelList_>;
 
 export function PutDraft(arg1:app.PutDraftRequest):Promise<app.Result_atlas_internal_app_Done_>;
@@ -118,7 +120,7 @@ export function SaveCopy(arg1:app.CopyRequest):Promise<app.Result_atlas_internal
 
 export function SaveDiagnosticReport(arg1:app.DiagnosticSaveRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
-export function SaveFile(arg1:app.SaveRequest):Promise<app.Result_atlas_internal_vault_Receipt_>;
+export function SaveFile(arg1:app.SaveRequest):Promise<app.Result_atlas_internal_app_SaveReceipt_>;
 
 export function SaveLayout(arg1:app.LayoutRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
@@ -127,6 +129,8 @@ export function SaveProfile(arg1:app.ModelSettingsRequest):Promise<app.Result_at
 export function Search(arg1:app.SearchRequest):Promise<app.Result_atlas_internal_app_SearchResponse_>;
 
 export function Send(arg1:app.QuestionPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
+
+export function SetGitAutoCommit(arg1:app.GitAutoCommitRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
 
 export function SetGitRemote(arg1:app.GitRemoteRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
 

@@ -72,6 +72,52 @@ func changed(t *testing.T, state gitversion.Snapshot, path string) gitversion.Ch
 	return state.Changes[at]
 }
 
+func TestGitAutoCommitProfile(t *testing.T) {
+	root, second := t.TempDir(), t.TempDir()
+	a, opened, job := openGit(t, root, false)
+	ref := SessionRef{opened.SessionID}
+	settings := require(t, a.InitRepository(GitInitRequest{job(), root, "main"}))
+	if settings.AutoCommit || settings.AutoCommitTemplate != gitversion.DefaultAutoCommitTemplate {
+		t.Fatal(settings)
+	}
+	const template = "{file} — {date}"
+	require(t, a.SetGitRemote(GitRemoteRequest{job(), true}))
+	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, template}))
+	expectCode(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, "{bad}"}), "GIT_TEMPLATE_SYNTAX")
+	if got := require(t, a.PreviewGitAutoCommit(GitTemplateRequest{ref, template})); got.Message != "Проект.md — 2026-12-17" {
+		t.Fatal(got)
+	}
+	open := func(dir string) {
+		a.dialogs.(*testDialogs).directory = dir
+		opened = require(t, a.ChooseVault(ChooseRequest{})).Session
+		ref = SessionRef{opened.SessionID}
+		job = func() JobRequest { return JobRequest{ref, uuid.NewString()} }
+	}
+	open(second)
+	if other := require(t, a.GitSettings(ref)); other.AutoCommit || other.AutoCommitTemplate != gitversion.DefaultAutoCommitTemplate {
+		t.Fatal(other)
+	}
+	open(root)
+	if actual := require(t, a.GitSettings(ref)); !actual.AutoCommit || !actual.Remote || actual.AutoCommitTemplate != template {
+		t.Fatal(actual)
+	}
+	if actual := require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), false, template})); actual.AutoCommit {
+		t.Fatal(actual)
+	}
+	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, template}))
+	require(t, a.TrustRepository(GitTrustRequest{job(), root, false}))
+	if actual := require(t, a.TrustRepository(GitTrustRequest{job(), root, true})); actual.AutoCommit || actual.AutoCommitTemplate != gitversion.DefaultAutoCommitTemplate {
+		t.Fatal(actual)
+	}
+	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, template}))
+	if err := os.Rename(filepath.Join(root, ".git"), filepath.Join(root, "old-repo")); err != nil {
+		t.Fatal(err)
+	}
+	if actual := require(t, a.InitRepository(GitInitRequest{job(), root, "main"})); actual.AutoCommit || actual.AutoCommitTemplate != gitversion.DefaultAutoCommitTemplate {
+		t.Fatal(actual)
+	}
+}
+
 func TestT09GitCommitHistoryAndTrust(t *testing.T) {
 	root := t.TempDir()
 	a, opened, job := openGit(t, root, false)

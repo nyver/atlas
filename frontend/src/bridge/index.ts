@@ -15,6 +15,20 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+export type AutoCommitOutcome = Pick<app.AutoCommitStatus, 'status' | 'oid' | 'staged' | 'failure'>
+
+export function autoCommitOutcome(value: unknown): AutoCommitOutcome | undefined {
+  if (!record(value)) return
+  const { status, oid, staged, failure } = value
+  if (typeof status !== 'string' || !['pending', 'committed', 'skipped', 'failed', 'uncertain'].includes(status) ||
+    (status === 'committed' && (typeof oid !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid))) ||
+    (oid !== undefined && typeof oid !== 'string') || (staged !== undefined && typeof staged !== 'boolean')) return
+  if (failure === undefined) return { status, oid, staged }
+  if (record(failure) && typeof failure.code === 'string' && typeof failure.message === 'string' && typeof failure.retryable === 'boolean') {
+    return { status, oid, staged, failure: { code: failure.code, message: failure.message, retryable: failure.retryable } }
+  }
+}
+
 export async function call<T>(request: () => Promise<{ value?: T }>): Promise<T> {
   let envelope: unknown
   try {

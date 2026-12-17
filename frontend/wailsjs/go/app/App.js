@@ -166,6 +166,10 @@ export function PreviewForget(arg1) {
   return window['go']['app']['App']['PreviewForget'](arg1);
 }
 
+export function PreviewGitAutoCommit(arg1) {
+  return window['go']['app']['App']['PreviewGitAutoCommit'](arg1);
+}
+
 export function Probe(arg1) {
   return window['go']['app']['App']['Probe'](arg1);
 }
@@ -252,6 +256,10 @@ export function Search(arg1) {
 
 export function Send(arg1) {
   return window['go']['app']['App']['Send'](arg1);
+}
+
+export function SetGitAutoCommit(arg1) {
+  return window['go']['app']['App']['SetGitAutoCommit'](arg1);
 }
 
 export function SetGitRemote(arg1) {

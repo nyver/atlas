@@ -43,6 +43,8 @@ type operation struct {
 	err         error
 }
 
+const operationTTL = 10 * time.Minute
+
 func (w *Workspace) Save(ctx context.Context, input SaveInput) (Receipt, error) {
 	if !validRevision(input.ExpectedRevision) || !validID(input.OperationID) || !validSeq(input.EditSeq) {
 		return Receipt{}, ErrOperation
@@ -50,9 +52,29 @@ func (w *Workspace) Save(ctx context.Context, input SaveInput) (Receipt, error) 
 	if len(input.Text) > MaxText {
 		return Receipt{}, ErrExceeded
 	}
-	return w.runOperation(input.OperationID, fingerprint(input.FileID, input.ExpectedRevision, input.NormalizeEOL, input.Text, input.EditSeq), func() (Receipt, error) {
+	return w.runOperation(input.OperationID, saveFingerprint(input), func() (Receipt, error) {
 		return w.save(ctx, input)
 	})
+}
+
+func saveFingerprint(input SaveInput) string {
+	return fingerprint(input.FileID, input.ExpectedRevision, input.NormalizeEOL, input.Text, input.EditSeq)
+}
+
+func (w *Workspace) HasOperation(id string) bool {
+	op, ok := w.operations[id]
+	return ok && time.Since(op.at) <= operationTTL
+}
+
+func (w *Workspace) ReplaySave(input SaveInput) (Receipt, bool, error) {
+	if !w.HasOperation(input.OperationID) {
+		return Receipt{}, false, nil
+	}
+	op := w.operations[input.OperationID]
+	if len(input.Text) > MaxText || op.fingerprint != saveFingerprint(input) {
+		return Receipt{}, true, ErrOperation
+	}
+	return op.receipt, true, op.err
 }
 
 func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) {
@@ -176,7 +198,7 @@ func (w *Workspace) runOperation(id, fingerprint string, run func() (Receipt, er
 }
 
 func (w *Workspace) expireOperations() {
-	cutoff := time.Now().Add(-10 * time.Minute)
+	cutoff := time.Now().Add(-operationTTL)
 	for id, item := range w.operations {
 		if item.at.Before(cutoff) {
 			delete(w.operations, id)

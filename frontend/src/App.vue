@@ -26,7 +26,7 @@ const assistantOpen = ref(false)
 const assistantPanel = useTemplateRef('assistantPanel')
 const assistantToggle = useTemplateRef('assistantToggle')
 const git = useGit()
-const { settings: gitSettings, status: gitStatus } = storeToRefs(git)
+const { settings: gitSettings, status: gitStatus, autoCommitLabel, autoCommitJob } = storeToRefs(git)
 const gitOpen = ref(false)
 const gitDirty = computed(() => tabs.value.filter(tab => tab.dirty || tab.saving || tab.uncertain))
 const documentMode = computed(() => {
@@ -158,9 +158,23 @@ async function guard(items: Tab[]) {
   return true
 }
 
+async function guardWorkspace() {
+  if (!(await guard(tabs.value))) return false
+  if (!autoCommitJob.value) return true
+  const action = await ask({
+    title: 'Выполняется автокоммит',
+    message: 'Можно дождаться результата или остановить автокоммит перед закрытием базы.',
+    primary: 'Дождаться автокоммита', alternative: 'Остановить автокоммит',
+  })
+  if (action === 'cancel') return false
+  if (await git.finishAutoCommit(action === 'alternative')) return true
+  gitOpen.value = true
+  return false
+}
+
 async function choose(rebind = false, resetProfiles = false) {
   try {
-    await store.setWorkspace(() => bindings.ChooseVault({ rebind, resetProfiles }), () => guard(tabs.value))
+    await store.setWorkspace(() => bindings.ChooseVault({ rebind, resetProfiles }), guardWorkspace)
     recoveryOpen.value = recoveryCount.value > 0
     inspectedImage.value = undefined
   } catch (reason) {
@@ -186,7 +200,7 @@ async function offerRebind() {
 
 async function openRecent(vaultId: string) {
   try {
-    await store.setWorkspace(() => bindings.OpenRecent({ vaultId }), () => guard(tabs.value))
+    await store.setWorkspace(() => bindings.OpenRecent({ vaultId }), guardWorkspace)
     recoveryOpen.value = recoveryCount.value > 0
     inspectedImage.value = undefined
   } catch (reason) {
@@ -245,7 +259,7 @@ async function closeVault(quit = false) {
   if (closing || switching.value) return
   closing = true
   try {
-    if (!(await guard(tabs.value))) return
+    if (!(await guardWorkspace())) return
     if (active.value) {
       await store.saveLayout()
       await call(() => bindings.CloseVault(store.sessionRef()))
@@ -624,6 +638,7 @@ onBeforeUnmount(() => {
   unsubscribe?.()
   unsubscribeAnswer?.()
   assistant.bind('')
+  git.bind('')
   clearInterval(ticker)
   window.removeEventListener('keydown', keys, true)
   window.removeEventListener('focus', store.checkDisk)
@@ -658,6 +673,10 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="notice" class="message global-message" role="status">
       <span>{{ notice }}</span><button class="ghost" aria-label="Скрыть уведомление" @click="notice = ''">×</button>
+    </div>
+    <div v-if="autoCommitLabel" class="message global-message" role="status">
+      <span>{{ autoCommitLabel }}</span>
+      <button class="ghost" @click="gitOpen = true">Открыть Git</button>
     </div>
     <div v-if="gitSettings?.readOnly" class="message error global-message" role="alert">
       <span>Запись приостановлена после Pull. Проверьте рабочую папку и обновите статус Git.</span>
