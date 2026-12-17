@@ -32,7 +32,7 @@ type testIndex struct {
 	refreshes int
 }
 
-func (i *testIndex) Evidence(_ context.Context, _, _, _ string, linked []string, _ int) (index.EvidenceResult, error) {
+func (i *testIndex) Evidence(_ context.Context, _, _, _ string, linked []string, _ int, _ *index.EvidencePaths) (index.EvidenceResult, error) {
 	result := index.EvidenceResult{Partial: true}
 	if len(linked) == 0 {
 		result.Chunks = []index.EvidenceChunk{i.hit}
@@ -104,7 +104,7 @@ func TestOverviewBudgetAndPlanLifetime(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := &testFiles{file: snapshot}
-	app := New(t.Context(), "isolated", profiles, file, nil, nil)
+	app := New(t.Context(), "isolated", profiles, file, nil, nil, nil)
 	t.Cleanup(app.Close)
 	now := time.Now()
 	app.clock = func() time.Time { return now }

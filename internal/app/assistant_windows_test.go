@@ -298,3 +298,161 @@ func TestAssistantFolderBoundary(t *testing.T) {
 		t.Fatal("whole-vault request did not include the control source")
 	}
 }
+
+func TestAssistantExternalEvidenceBoundary(t *testing.T) {
+	root, home := fixture(t), t.TempDir()
+	put := func(name, text string) {
+		t.Helper()
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const first = "Контрольный event_scope описывает вычислительный модуль. [[Связь]] [[Запрет]]"
+	put("Разрешено/Источник.md", first)
+	put("Разрешено/Связь.md", "Контрольный event_scope описывает связанный вычислительный модуль.")
+	put("Разрешено/Закрыто/Запрет.md", "event_scope закрытый вычислительный материал.")
+	put("Разрешено2/Сосед.md", "event_scope вычислительный соседний материал.")
+	for i := range 40 {
+		put(fmt.Sprintf("Разрешено/Закрыто/%02d.md", i), "event_scope event_scope")
+	}
+	a := New(t.Context(), home, &testDialogs{directory: root}, true)
+	t.Cleanup(func() { Shutdown(a) })
+	opened := require(t, a.ChooseVault(ChooseRequest{})).Session
+	ref := SessionRef{opened.SessionID}
+	waitIndex(t, a, ref)
+	settings := assistant.Settings{Mode: assistant.ExternalReview, ProfileID: assistant.RouterProfile,
+		Model: "test/model", ContextTokens: 8192, OutputTokens: 1024}
+	require(t, a.SaveProfile(ModelSettingsRequest{ref, settings}))
+	question := QuestionRequest{SessionRef: ref, Scope: "vault", Question: "event_scope"}
+	if result := a.PrepareQuestion(question); result.OK || result.Error.Code != "POLICY_DENIED" {
+		t.Fatalf("empty allow list: %+v", result)
+	}
+	settings.AllowDirs, settings.DenyPaths = []string{"РАЗРЕШЕНО"}, []string{"разрешено/закрыто"}
+	require(t, a.SaveProfile(ModelSettingsRequest{ref, settings}))
+	for _, query := range []string{"event_scope", "вычисления"} {
+		question.Question = query
+		plan := require(t, a.PrepareQuestion(question))
+		if len(plan.Sources) != 2 {
+			t.Fatalf("%q: got %d eligible sources", query, len(plan.Sources))
+		}
+		for _, source := range plan.Sources {
+			if source.Path != "Разрешено/Источник.md" && source.Path != "Разрешено/Связь.md" {
+				t.Fatal("external policy leaked a forbidden candidate")
+			}
+		}
+	}
+	walk := func(parent, name string) vault.Node {
+		t.Helper()
+		tree := require(t, a.ListDir(ListRequest{SessionRef: ref, DirID: parent, Limit: 200}))
+		for _, node := range tree.Items {
+			if node.Name == name {
+				return node
+			}
+		}
+		t.Fatalf("missing node %s", name)
+		return vault.Node{}
+	}
+	folder := walk(opened.RootID, "Разрешено")
+	file := walk(folder.ID, "Источник.md")
+	deny := walk(walk(folder.ID, "Закрыто").ID, "Запрет.md")
+	question.Scope, question.ScopeID, question.Overview = "document", deny.ID, true
+	if result := a.PrepareQuestion(question); result.OK || result.Error.Code != "POLICY_DENIED" {
+		t.Fatalf("forbidden document overview: %+v", result)
+	}
+	question.ScopeID = file.ID
+	require(t, a.PrepareQuestion(question))
+	doc := require(t, a.ReadFile(FileRequest{ref, file.ID}))
+	text := "Контрольный event_scope"
+	sum := sha256.Sum256([]byte(text))
+	question.Scope, question.Overview = "selection", false
+	question.Selection = &assistant.Selection{Text: text, Start: 0, FirstLine: 1, Column: 1,
+		Revision: doc.Revision, Digest: hex.EncodeToString(sum[:])}
+	snapshot := require(t, a.PrepareQuestion(question))
+	if len(snapshot.Sources) != 1 || snapshot.Sources[0].Text != text {
+		t.Fatal("external selection included other text")
+	}
+	a.current.index.Close()
+	outside := t.TempDir()
+	if err := os.Rename(filepath.Join(root, "Разрешено"), filepath.Join(root, "Перенесено")); err != nil {
+		t.Fatal(err)
+	}
+	junction(t, filepath.Join(root, "Разрешено"), outside)
+	if result := a.PrepareQuestion(question); result.OK {
+		t.Fatal("a replaced directory was accepted")
+	}
+}
+
+type modelTransportFunc func(*http.Request) (*http.Response, error)
+
+func (f modelTransportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestAssistantExternalBridgeConfirmation(t *testing.T) {
+	root, home := fixture(t), t.TempDir()
+	a := New(t.Context(), home, &testDialogs{directory: root}, true)
+	t.Cleanup(func() { Shutdown(a) })
+	payloads := make(chan string, 2)
+	a.assistantTransport = modelTransportFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost || req.URL.String() != "https://openrouter.ai/api/v1/chat/completions" {
+			t.Error("unexpected provider request")
+		}
+		raw, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		payloads <- string(raw)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(
+			"data: {\"choices\":[{\"delta\":{\"content\":\"Учебный ответ [S1]\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))}, nil
+	})
+	opened := require(t, a.ChooseVault(ChooseRequest{})).Session
+	ref := SessionRef{opened.SessionID}
+	waitIndex(t, a, ref)
+	config := assistant.Settings{Mode: assistant.LocalOnly, ProfileID: assistant.RouterProfile, Model: "test/model",
+		ContextTokens: 8192, OutputTokens: 1024, AllowDirs: []string{"Заметки"}}
+	require(t, a.SaveProfile(ModelSettingsRequest{ref, config}))
+	require(t, a.SetSecret(ModelSecretRequest{SessionRef: ref, ProfileID: assistant.RouterProfile, Secret: "synthetic-bridge"}))
+	defer func() {
+		if !a.SetSecret(ModelSecretRequest{SessionRef: ref, ProfileID: assistant.RouterProfile}).OK {
+			t.Error("could not clear the test credential")
+		}
+	}()
+	if result := a.Probe(ref); result.OK || result.Error.Code != "POLICY_DENIED" {
+		t.Fatalf("blocked probe: %+v", result)
+	}
+	if result := a.Send(QuestionPlanRequest{ref, uuid.NewString(), strings.Repeat("0", 64)}); result.OK || result.Error.Code != "POLICY_DENIED" {
+		t.Fatalf("blocked direct send: %+v", result)
+	}
+	config.Mode = assistant.ExternalReview
+	require(t, a.SaveProfile(ModelSettingsRequest{ref, config}))
+	question := QuestionRequest{SessionRef: ref, Scope: "vault", Question: "pfin-events"}
+	plan := require(t, a.PrepareQuestion(question))
+	request := planRequest(ref, plan)
+	if result := a.Send(request); result.OK || result.Error.Code != "APPROVAL_REQUIRED" {
+		t.Fatalf("implicit approval: %+v", result)
+	}
+	other := request
+	other.SessionID = uuid.NewString()
+	if result := a.ConfirmQuestion(other); result.OK || result.Error.Code != "SESSION_CLOSED" {
+		t.Fatalf("foreign session: %+v", result)
+	}
+	other = request
+	other.PlanID = "../not-an-id"
+	if result := a.ConfirmQuestion(other); result.OK || result.Error.Code != "APPROVAL_STALE" {
+		t.Fatalf("invalid ID: %+v", result)
+	}
+	refined := require(t, a.RefinePlan(RefineQuestionRequest{request, []string{plan.Sources[0].ID}}))
+	if result := a.ConfirmQuestion(request); result.OK || result.Error.Code != "APPROVAL_STALE" {
+		t.Fatalf("refined plan reused: %+v", result)
+	}
+	if len(payloads) != 0 {
+		t.Fatal("blocked bridge calls reached HTTP")
+	}
+	started := require(t, a.ConfirmQuestion(planRequest(ref, refined)))
+	answer := answerDone(t, a, AnswerRequest{ref, started.RequestID})
+	if answer.Status != "complete" || len(payloads) != 1 || <-payloads != refined.Preview.JSON {
+		t.Fatal("confirmed request differs from the preview")
+	}
+}

@@ -26,7 +26,7 @@ func TestLocalTransport(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("HTTP_PROXY", "http://192.0.2.1:8080")
-	p := newLocalProvider()
+	p := newChatProvider()
 	config := Settings{Mode: LocalOnly, BaseURL: server.URL + "/v1"}
 	_, err := p.probe(t.Context(), config, "synthetic")
 	var status *ProviderError
@@ -50,6 +50,88 @@ func TestLocalTransport(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("requests = %d", calls.Load())
+	}
+}
+
+func TestRouterTransport(t *testing.T) {
+	p := newChatProvider()
+	config := Settings{Mode: ExternalReview, ProfileID: RouterProfile}
+	calls := 0
+	status := http.StatusOK
+	p.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Host != "openrouter.ai" || r.URL.Scheme != "https" || r.Header.Get("Authorization") != "Bearer synthetic" {
+			t.Errorf("unexpected router destination or authorization")
+		}
+		var response string
+		switch r.Method {
+		case http.MethodGet:
+			if r.URL.Path != "/api/v1/models" || r.Body != nil {
+				t.Error("probe included body or used wrong path")
+			}
+			response = `{"data":[{"id":"test/model"}]}`
+		case http.MethodPost:
+			body, err := io.ReadAll(r.Body)
+			if r.URL.Path != "/api/v1/chat/completions" || r.GetBody != nil || err != nil || string(body) != `{"test":true}` {
+				t.Error("unexpected generation request")
+			}
+			response = "data: [DONE]\n\n"
+		}
+		return &http.Response{StatusCode: status,
+			Header: http.Header{"Location": {"https://example.invalid"}, "Retry-After": {"12"}},
+			Body:   io.NopCloser(strings.NewReader(response)), Request: r}, nil
+	})
+	for _, mode := range []string{Off, LocalOnly, "unknown"} {
+		disabled := config
+		disabled.Mode = mode
+		if _, err := p.probe(t.Context(), disabled, "synthetic"); !errors.Is(err, ErrPolicy) {
+			t.Errorf("mode %s: %v", mode, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := p.probe(ctx, config, "synthetic"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("blocked calls = %d", calls)
+	}
+	models, err := p.probe(t.Context(), config, "synthetic")
+	if err != nil || len(models.Models) != 1 || models.Models[0] != "test/model" {
+		t.Fatalf("probe: %+v %v", models, err)
+	}
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{{307, "PROVIDER_REDIRECT"}, {401, "PROVIDER_AUTH"}, {402, "PROVIDER_BALANCE"},
+		{403, "PROVIDER_ACCESS"}, {429, "PROVIDER_RATE_LIMIT"}, {503, "PROVIDER_SERVER"}} {
+		status = tc.status
+		before := calls
+		_, err := p.stream(t.Context(), preparedRequest{settings: config, body: []byte(`{"test":true}`), secret: "synthetic"}, func(string) error {
+			t.Error("unexpected token")
+			return nil
+		})
+		code, retry := ProviderIssue(err)
+		if code != tc.code || calls != before+1 || (tc.status == 429 && retry != "12") {
+			t.Errorf("%d: %s %s, %d attempt(s)", status, code, retry, calls-before)
+		}
+	}
+	started := make(chan struct{})
+	p.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		close(started)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	ctx, cancel = context.WithCancel(t.Context())
+	cancelled := make(chan error, 1)
+	go func() {
+		_, err := p.stream(ctx, preparedRequest{settings: config, secret: "synthetic"}, func(string) error { return nil })
+		cancelled <- err
+	}()
+	<-started
+	cancel()
+	if err := <-cancelled; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled stream: %v", err)
 	}
 }
 
@@ -83,7 +165,7 @@ func TestLocalStream(t *testing.T) {
 			}))
 			defer server.Close()
 			got := strings.Builder{}
-			finish, err := newLocalProvider().stream(t.Context(), preparedRequest{settings: Settings{Mode: LocalOnly, BaseURL: server.URL + "/v1"}}, func(text string) error {
+			finish, err := newChatProvider().stream(t.Context(), preparedRequest{settings: Settings{Mode: LocalOnly, BaseURL: server.URL + "/v1"}}, func(text string) error {
 				got.WriteString(text)
 				return nil
 			})
@@ -106,7 +188,7 @@ func TestLocalTimeoutAndRateLimit(t *testing.T) {
 	}))
 	defer server.Close()
 	settings := Settings{Mode: LocalOnly, BaseURL: server.URL + "/v1"}
-	p := newLocalProvider()
+	p := newChatProvider()
 	p.first = 40 * time.Millisecond
 	_, err := p.stream(t.Context(), preparedRequest{settings: settings}, func(string) error { return nil })
 	if !errors.Is(err, ErrTimeout) {
@@ -126,7 +208,7 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { re
 func TestFirstTokenAndIdleDeadlines(t *testing.T) {
 	for _, before := range []bool{true, false} {
 		synctest.Test(t, func(t *testing.T) {
-			p := newLocalProvider()
+			p := newChatProvider()
 			p.client.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
 				if before {
 					<-request.Context().Done()

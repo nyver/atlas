@@ -76,6 +76,10 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .assistant-commands button, .assistant-answer-body .link-button { padding: 0; }
 .unconfirmed-source { color: var(--muted); }
 .assistant-status { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.assistant-review { width: min(660px, 92vw); max-height: 85dvh; overflow: auto; }
+.assistant-review h3 { margin-top: 10px; font-size: 14px; }
+.assistant-review pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.assistant-review-source { display: flex; align-items: center; gap: 6px; }
 @media (max-width: 1160px) {
   .workspace.with-assistant { position: relative; grid-template-columns: min(var(--sidebar-width, 280px), 38vw) 5px minmax(0, 1fr); }
   .workspace.with-assistant.explorer-hidden { grid-template-columns: minmax(0, 1fr); }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"sync"
 
 	"atlas/internal/assistant"
@@ -33,15 +34,16 @@ type Dialogs interface {
 }
 
 type App struct {
-	mu            sync.Mutex
-	dialogMu      sync.Mutex
-	ctx           context.Context
-	dialogs       Dialogs
-	profiles      session.Profiles
-	current       *active
-	fts5          bool
-	publish       func(index.Event)
-	publishAnswer func(assistant.Event)
+	mu                 sync.Mutex
+	dialogMu           sync.Mutex
+	ctx                context.Context
+	dialogs            Dialogs
+	profiles           session.Profiles
+	current            *active
+	fts5               bool
+	publish            func(index.Event)
+	publishAnswer      func(assistant.Event)
+	assistantTransport http.RoundTripper
 }
 
 type active struct {
@@ -312,7 +314,7 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 	if a.fts5 {
 		a.current.index = index.Start(ctx, a.current.id, w.DataDir, w.IndexSource(), a.publish)
 	}
-	a.current.assistant = newAssistant(a.current, a.publishAnswer)
+	a.current.assistant = newAssistant(a.current, a.publishAnswer, a.assistantTransport)
 	return result(OpenResponse{Session: &SessionInfo{
 		SessionID: a.current.id, VaultID: profile.VaultID, Name: profile.Name, RootID: w.RootID,
 		InitialFileID: initial, FTS5: a.fts5, Layout: layout,

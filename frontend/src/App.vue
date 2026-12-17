@@ -498,7 +498,7 @@ async function navigateCitation(citation: app.CitationResponse) {
 }
 
 function keys(event: KeyboardEvent) {
-  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value) return
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value || assistant.review) return
   const tab = current.value
   switch (event.code) {
     case 'KeyA':

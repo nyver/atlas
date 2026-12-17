@@ -583,6 +583,7 @@ export namespace app {
 	}
 	export class ModelSecretRequest {
 	    sessionId: string;
+	    profileId: string;
 	    secret: string;
 	
 	    static createFrom(source: any = {}) {
@@ -592,6 +593,7 @@ export namespace app {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionId = source["sessionId"];
+	        this.profileId = source["profileId"];
 	        this.secret = source["secret"];
 	    }
 	}
@@ -971,6 +973,24 @@ export namespace app {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.vaultId = source["vaultId"];
+	    }
+	}
+	export class RefineQuestionRequest {
+	    sessionId: string;
+	    planId: string;
+	    digest: string;
+	    keepSourceIds: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new RefineQuestionRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.planId = source["planId"];
+	        this.digest = source["digest"];
+	        this.keepSourceIds = source["keepSourceIds"];
 	    }
 	}
 	export class RendererSettings {
@@ -2381,6 +2401,50 @@ export namespace assistant {
 	        this.models = source["models"];
 	    }
 	}
+	export class ModelProfileView {
+	    id: string;
+	    baseUrl: string;
+	    model: string;
+	    contextTokens: number;
+	    outputTokens: number;
+	    hasSecret: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ModelProfileView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.baseUrl = source["baseUrl"];
+	        this.model = source["model"];
+	        this.contextTokens = source["contextTokens"];
+	        this.outputTokens = source["outputTokens"];
+	        this.hasSecret = source["hasSecret"];
+	    }
+	}
+	export class RequestPreview {
+	    provider: string;
+	    system: string;
+	    question: string;
+	    json: string;
+	    bytes: number;
+	    masked: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new RequestPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.provider = source["provider"];
+	        this.system = source["system"];
+	        this.question = source["question"];
+	        this.json = source["json"];
+	        this.bytes = source["bytes"];
+	        this.masked = source["masked"];
+	    }
+	}
 	export class Source {
 	    id: string;
 	    path: string;
@@ -2421,6 +2485,7 @@ export namespace assistant {
 	    total: number;
 	    partial: boolean;
 	    expiresAt: number;
+	    preview?: RequestPreview;
 	
 	    static createFrom(source: any = {}) {
 	        return new Plan(source);
@@ -2435,6 +2500,7 @@ export namespace assistant {
 	        this.total = source["total"];
 	        this.partial = source["partial"];
 	        this.expiresAt = source["expiresAt"];
+	        this.preview = this.convertValues(source["preview"], RequestPreview);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -2455,6 +2521,7 @@ export namespace assistant {
 		    return a;
 		}
 	}
+	
 	export class Selection {
 	    text: string;
 	    digest: string;
@@ -2483,10 +2550,13 @@ export namespace assistant {
 	}
 	export class Settings {
 	    mode: string;
+	    profileId: string;
 	    baseUrl: string;
 	    model: string;
 	    contextTokens: number;
 	    outputTokens: number;
+	    externalAllowDirs: string[];
+	    externalDenyPaths: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -2495,19 +2565,26 @@ export namespace assistant {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.mode = source["mode"];
+	        this.profileId = source["profileId"];
 	        this.baseUrl = source["baseUrl"];
 	        this.model = source["model"];
 	        this.contextTokens = source["contextTokens"];
 	        this.outputTokens = source["outputTokens"];
+	        this.externalAllowDirs = source["externalAllowDirs"];
+	        this.externalDenyPaths = source["externalDenyPaths"];
 	    }
 	}
 	export class SettingsView {
 	    mode: string;
+	    profileId: string;
 	    baseUrl: string;
 	    model: string;
 	    contextTokens: number;
 	    outputTokens: number;
+	    externalAllowDirs: string[];
+	    externalDenyPaths: string[];
 	    hasSecret: boolean;
+	    profiles: ModelProfileView[];
 	
 	    static createFrom(source: any = {}) {
 	        return new SettingsView(source);
@@ -2516,12 +2593,34 @@ export namespace assistant {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.mode = source["mode"];
+	        this.profileId = source["profileId"];
 	        this.baseUrl = source["baseUrl"];
 	        this.model = source["model"];
 	        this.contextTokens = source["contextTokens"];
 	        this.outputTokens = source["outputTokens"];
+	        this.externalAllowDirs = source["externalAllowDirs"];
+	        this.externalDenyPaths = source["externalDenyPaths"];
 	        this.hasSecret = source["hasSecret"];
+	        this.profiles = this.convertValues(source["profiles"], ModelProfileView);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

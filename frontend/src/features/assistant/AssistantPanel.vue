@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import { storeToRefs } from 'pinia'
 import { bindings, call, explanation, type assistant, type app } from '../../bridge'
 import { useWorkspace } from '../workspace/store'
@@ -12,12 +12,16 @@ const emit = defineEmits<{
 }>()
 const workspace = useWorkspace()
 const store = useAssistant()
-const { sessionId, question, scope, overview, settings, models, settingsError, history, viewing, busy, preparing, stopping, running, exchange, error } = storeToRefs(store)
+const { sessionId, question, scope, overview, settings, models, settingsError, history, viewing, busy, preparing, stopping, running,
+  exchange, error, review, refining } = storeToRefs(store)
 const input = useTemplateRef('question')
+const reviewDialog = useTemplateRef<HTMLDialogElement>('reviewDialog')
 const settingsOpen = ref(false)
 const settingsBusy = ref(false)
 const checked = ref(false)
 const config = ref<assistant.Settings>()
+const allowDirs = ref('')
+const denyPaths = ref('')
 const secret = ref('')
 const citation = ref<app.CitationResponse>()
 const citationLoading = ref(false)
@@ -32,7 +36,11 @@ const selection = computed(() => {
   return { tab, state, range }
 })
 const dirty = computed(() => scope.value === 'document' && !!workspace.current?.dirty)
-const ready = computed(() => settings.value?.mode === 'LOCAL_ONLY' && !!settings.value.model)
+const canConnect = (value: assistant.Settings) =>
+  value.mode === 'EXTERNAL_REVIEW' || (value.mode === 'LOCAL_ONLY' && value.profileId !== 'router')
+const ready = computed(() => !!settings.value?.model && canConnect(settings.value))
+const savedProfile = computed(() => !!config.value && config.value.profileId === settings.value?.profileId &&
+  config.value.baseUrl === settings.value.baseUrl)
 const rendered = computed(() => {
   const answer = exchange.value?.answer
   return answer && answer.status !== 'running' ? renderAnswer(answer.text, answer.citedIds) : ''
@@ -43,8 +51,11 @@ watch(settings, value => {
     config.value = undefined
     return
   }
-  config.value = { mode: value.mode, baseUrl: value.baseUrl, model: value.model,
-    contextTokens: value.contextTokens, outputTokens: value.outputTokens }
+  config.value = { mode: value.mode, profileId: value.profileId, baseUrl: value.baseUrl, model: value.model,
+    contextTokens: value.contextTokens, outputTokens: value.outputTokens,
+    externalAllowDirs: value.externalAllowDirs, externalDenyPaths: value.externalDenyPaths }
+  allowDirs.value = value.externalAllowDirs.join('\n')
+  denyPaths.value = value.externalDenyPaths.join('\n')
 }, { immediate: true })
 watch(viewing, () => {
   citationVersion++
@@ -52,6 +63,13 @@ watch(viewing, () => {
   citationError.value = ''
   citationLoading.value = false
 })
+watchEffect(() => { store.validateReview() })
+watch(() => !!review.value, async (open, wasOpen) => {
+  await nextTick()
+  if (open && review.value && !reviewDialog.value?.open) reviewDialog.value?.showModal()
+  if (!open && wasOpen && !review.value) focus()
+})
+onBeforeUnmount(() => { void store.dismissReview() })
 
 function command(questionText: string, summarize = false, requestScope: Scope = 'document') {
   scope.value = requestScope
@@ -70,6 +88,7 @@ onMounted(focus)
 async function submit() {
   if (busy.value || !ready.value || dirty.value || !question.value.trim()) return
   const ref = sessionId.value
+  const modelSettings = settings.value
   const textBefore = question.value
   const selectedScope = scope.value
   const tab = workspace.current
@@ -79,7 +98,8 @@ async function submit() {
   const selectedFolder = workspace.selectedFolder
   const isOverview = overview.value
   const isCurrent = () => {
-    if (sessionId.value !== ref || question.value !== textBefore || scope.value !== selectedScope || overview.value !== isOverview) return false
+    if (sessionId.value !== ref || settings.value !== modelSettings || question.value !== textBefore ||
+      scope.value !== selectedScope || overview.value !== isOverview) return false
     switch (selectedScope) {
       case 'vault': return true
       case 'folder': return workspace.selectedFolder === selectedFolder
@@ -132,20 +152,33 @@ async function updateSettings(probe = false) {
   settingsBusy.value = true
   checked.value = false
   try {
-    const saved = await store.saveSettings({ ...config.value })
+    const paths = (value: string) => value.split(/\r?\n/).map(line => line.trim().replaceAll('\\', '/')).filter(Boolean)
+    const saved = await store.saveSettings({ ...config.value,
+      externalAllowDirs: paths(allowDirs.value), externalDenyPaths: paths(denyPaths.value) })
     if (probe && saved) checked.value = await store.probe()
   } finally {
     settingsBusy.value = false
   }
 }
 
+function changeProfile() {
+  if (!config.value) return
+  const profile = settings.value?.profiles.find(item => item.id === config.value?.profileId)
+  if (!profile) return
+  const { baseUrl, model, contextTokens, outputTokens } = profile
+  Object.assign(config.value, { baseUrl, model, contextTokens, outputTokens })
+  secret.value = ''
+  checked.value = false
+  models.value = []
+}
+
 async function saveKey(remove = false) {
-  if (settingsBusy.value) return
+  if (settingsBusy.value || !savedProfile.value || !config.value) return
   const value = remove ? '' : secret.value
   secret.value = ''
   settingsBusy.value = true
   try {
-    await store.setSecret(value)
+    await store.setSecret(config.value.profileId, value)
   } finally {
     settingsBusy.value = false
   }
@@ -191,14 +224,16 @@ const providerMessages: Record<string, string> = {
   PROVIDER_BALANCE: 'Сервер ограничил доступ для этого профиля.',
   PROVIDER_ACCESS: 'Сервер запретил доступ к модели.',
   PROVIDER_RATE_LIMIT: 'Сервер ограничил частоту запросов.',
+  PROVIDER_REDIRECT: 'Сервер вернул перенаправление. Атлас его отклонил.',
+  PROVIDER_SERVER: 'Ошибка на стороне провайдера модели.',
   PROVIDER_TIMEOUT: 'Модель не ответила за отведённое время.',
   PROVIDER_STREAM: 'Поток ответа прервался.',
-  PROVIDER_UNAVAILABLE: 'Модель недоступна. Проверьте llama-server и настройки.',
+  PROVIDER_UNAVAILABLE: 'Модель недоступна. Проверьте подключение и настройки.',
 }
 </script>
 
 <template>
-  <aside class="assistant-panel" aria-label="Локальный ассистент" @keydown.esc.stop="emit('close')">
+  <aside class="assistant-panel" aria-label="Ассистент" @keydown.esc.stop="emit('close')">
     <header class="assistant-header">
       <h2>Ассистент</h2>
       <button class="ghost" type="button" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">Настройки модели</button>
@@ -210,9 +245,23 @@ const providerMessages: Record<string, string> = {
         <template v-if="config">
           <form class="assistant-form" @submit.prevent="updateSettings()">
             <label>Режим
-              <select v-model="config.mode"><option value="LOCAL_ONLY">Локальная модель</option><option value="OFF">Выключен</option></select>
+              <select v-model="config.mode" :disabled="settingsBusy">
+                <option value="LOCAL_ONLY">Только локальная модель</option>
+                <option value="EXTERNAL_REVIEW">Внешняя отправка с подтверждением</option>
+                <option value="OFF">Выключен</option>
+              </select>
             </label>
-            <label>Адрес llama-server<input v-model.trim="config.baseUrl" type="text" required maxlength="100"></label>
+            <label>Профиль модели
+              <select v-model="config.profileId" :disabled="settingsBusy" @change="changeProfile">
+                <option value="local">llama-server</option><option value="router">OpenRouter</option>
+              </select>
+            </label>
+            <label v-if="config.profileId !== 'router'">Адрес llama-server<input v-model.trim="config.baseUrl" type="text" required maxlength="100"></label>
+            <template v-if="config.mode === 'EXTERNAL_REVIEW'">
+              <label>Разрешённые папки<textarea v-model="allowDirs" rows="2" placeholder="Например, Заметки" /></label>
+              <label>Исключённые пути<textarea v-model="denyPaths" rows="2" /></label>
+              <p class="assistant-muted">Укажите по одному относительному пути на строку. Исключения имеют приоритет.</p>
+            </template>
             <label>ID модели<input v-model.trim="config.model" type="text" aria-label="ID модели" list="atlas-local-models" maxlength="256"></label>
             <datalist id="atlas-local-models"><option v-for="model in models" :key="model" :value="model" /></datalist>
             <div class="assistant-budgets">
@@ -221,17 +270,17 @@ const providerMessages: Record<string, string> = {
             </div>
             <div class="row-actions">
               <button class="button" type="submit" :disabled="settingsBusy">Сохранить настройки модели</button>
-              <button class="button" type="button" :disabled="settingsBusy || config.mode === 'OFF'" @click="updateSettings(true)">Сохранить и проверить подключение</button>
+              <button class="button" type="button" :disabled="settingsBusy || !canConnect(config)" @click="updateSettings(true)">Сохранить и проверить подключение</button>
             </div>
             <p v-if="checked" role="status">{{ models.length ? 'Модели получены. Выберите или введите ID.' : 'Список пуст. Введите ID модели вручную.' }}</p>
           </form>
           <div class="assistant-form">
-            <label>Ключ локального сервера<input v-model="secret" type="password" maxlength="2048" autocomplete="off"></label>
+            <label>{{ config.profileId === 'router' ? 'Ключ OpenRouter' : 'Ключ локального сервера' }}<input v-model="secret" type="password" maxlength="2048" autocomplete="off"></label>
             <div class="row-actions">
-              <button class="button" type="button" :disabled="settingsBusy || !secret || config.baseUrl !== settings?.baseUrl" @click="saveKey()">Сохранить ключ</button>
-              <button v-if="settings?.hasSecret" class="ghost" type="button" :disabled="settingsBusy" @click="saveKey(true)">Удалить ключ</button>
+              <button class="button" type="button" :disabled="settingsBusy || !secret || !savedProfile" @click="saveKey()">Сохранить ключ</button>
+              <button v-if="savedProfile && settings?.hasSecret" class="ghost" type="button" :disabled="settingsBusy" @click="saveKey(true)">Удалить ключ</button>
             </div>
-            <span v-if="settings?.hasSecret">Ключ сохранён.</span>
+            <span v-if="savedProfile && settings?.hasSecret">Ключ сохранён.</span>
           </div>
         </template>
         <button v-else class="button" type="button" @click="store.loadSettings()">Повторить чтение настроек</button>
@@ -252,11 +301,16 @@ const providerMessages: Record<string, string> = {
             <pre>{{ source.text }}</pre>
           </div>
         </details>
-        <p v-if="exchange.answer.status === 'cancelled'" role="status">Генерация остановлена.</p>
+        <p v-if="exchange.answer.status === 'cancelled'" role="status">
+          Генерация остановлена.<span v-if="exchange.plan.preview"> Уже переданные сведения остаются у провайдера.</span>
+        </p>
         <p v-if="exchange.answer.status === 'partial'" role="status">Ответ неполный.</p>
         <p v-if="exchange.answer.code" role="alert">
           {{ providerMessages[exchange.answer.code] }}
           <span v-if="exchange.answer.retryAfter"> Retry-After {{ exchange.answer.retryAfter }}.</span>
+          <span v-if="exchange.plan.preview && ['PROVIDER_TIMEOUT', 'PROVIDER_STREAM', 'PROVIDER_UNAVAILABLE', 'PROVIDER_SERVER'].includes(exchange.answer.code)">
+            Результат передачи может быть неизвестен. Повторный запрос может привести к повторному списанию.
+          </span>
         </p>
         <p v-if="exchange.answer.finishReason === 'length' || exchange.answer.finishReason === 'limit'">Достигнут лимит ответа.</p>
         <pre v-if="exchange.answer.status === 'running'" class="assistant-stream">{{ exchange.answer.text }}</pre>
@@ -285,7 +339,10 @@ const providerMessages: Record<string, string> = {
     </div>
 
     <form class="assistant-composer" @submit.prevent="submit">
-      <p v-if="!ready" class="assistant-muted">{{ settings?.mode === 'OFF' ? 'Ассистент выключен для этой базы.' : 'Настройте локальную модель.' }}</p>
+      <p v-if="!ready" class="assistant-muted">
+        {{ settings?.mode === 'OFF' ? 'Ассистент выключен для этой базы.' :
+          settings?.profileId === 'router' && settings.mode !== 'EXTERNAL_REVIEW' ? 'Политика базы разрешает только локальную модель.' : 'Настройте выбранную модель.' }}
+      </p>
       <label>Область
         <select v-model="scope" @change="overview = false">
           <option value="vault">Вся база</option>
@@ -309,9 +366,45 @@ const providerMessages: Record<string, string> = {
           v-else type="submit" class="button primary"
           :disabled="busy || !ready || dirty || !question.trim() || (scope === 'selection' && !selection) || (scope === 'document' && !workspace.current)"
         >
-          {{ preparing ? 'Подготовка…' : 'Задать вопрос' }}
+          {{ preparing ? 'Подготовка…' : settings?.profileId === 'router' ? 'Просмотреть запрос' : 'Задать вопрос' }}
         </button>
       </div>
     </form>
   </aside>
+  <Teleport to="body">
+    <dialog
+      v-if="review?.preview" ref="reviewDialog" class="dialog assistant-review" aria-labelledby="external-review-title"
+      @cancel.prevent="store.dismissReview()"
+    >
+      <h2 id="external-review-title">Передача во внешнюю модель</h2>
+      <p>{{ review.preview.provider }} · {{ review.model }} · {{ review.preview.bytes }} байт</p>
+      <p v-if="review.preview.masked" class="assistant-muted">Распознанные реквизиты скрыты в тексте запроса.</p>
+      <p v-if="review.partial" class="assistant-muted">Индекс частичный.</p>
+      <details>
+        <summary>Системная инструкция</summary>
+        <pre>{{ review.preview.system }}</pre>
+      </details>
+      <h3>Вопрос</h3>
+      <pre>{{ review.preview.question }}</pre>
+      <h3>Источники</h3>
+      <p v-if="!review.sources.length" role="status">Для отправки нужен хотя бы один источник.</p>
+      <div v-for="source in review.sources" :key="source.id" class="assistant-context">
+        <label class="assistant-review-source">
+          <input type="checkbox" checked :disabled="refining || preparing" @change="store.excludeSource(source.id)">
+          {{ source.id }}<span v-if="source.draft"> · Черновик</span>
+        </label>
+        <pre>{{ source.text }}</pre>
+      </div>
+      <details>
+        <summary>Точное тело JSON</summary>
+        <pre data-testid="external-json">{{ review.preview.json }}</pre>
+      </details>
+      <div class="dialog-actions">
+        <button type="button" class="button" autofocus @click="store.dismissReview()">Отмена</button>
+        <button type="button" class="button primary" :disabled="refining || preparing || !review.sources.length" @click="store.confirmReview()">
+          Подтвердить и отправить
+        </button>
+      </div>
+    </dialog>
+  </Teleport>
 </template>

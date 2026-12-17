@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,21 +31,23 @@ const (
 )
 
 type Plan struct {
-	ID        string   `json:"planId"`
-	Digest    string   `json:"digest"`
-	Model     string   `json:"model"`
-	Sources   []Source `json:"sources"`
-	Total     int      `json:"total"`
-	Partial   bool     `json:"partial"`
-	ExpiresAt int64    `json:"expiresAt"`
+	ID        string          `json:"planId"`
+	Digest    string          `json:"digest"`
+	Model     string          `json:"model"`
+	Sources   []Source        `json:"sources"`
+	Total     int             `json:"total"`
+	Partial   bool            `json:"partial"`
+	ExpiresAt int64           `json:"expiresAt"`
+	Preview   *RequestPreview `json:"preview,omitempty"`
 }
 
 type prepared struct {
-	plan    Plan
-	payload []byte
-	folder  string
-	profile profile
-	version uint64
+	plan           Plan
+	payload        []byte
+	scope          Question
+	profile        profile
+	version        uint64
+	questionMasked bool
 }
 
 type Answer struct {
@@ -90,6 +93,7 @@ type response struct {
 	text    strings.Builder
 	sources []Source
 	cancel  context.CancelFunc
+	planID  string
 }
 
 // Service owns the assistant's plans, provider calls and history for one vault session.
@@ -114,9 +118,13 @@ type Service struct {
 	history            []*response
 }
 
-func New(ctx context.Context, session string, profiles Profiles, source files, catalogue evidenceIndex, publish func(Event)) *Service {
+func New(ctx context.Context, session string, profiles Profiles, source files, catalogue evidenceIndex, publish func(Event), transport http.RoundTripper) *Service {
 	ctx, cancel := context.WithCancel(ctx)
-	return &Service{ctx: ctx, cancel: cancel, session: session, profiles: profiles, provider: newLocalProvider(),
+	client := newChatProvider()
+	if transport != nil {
+		client.client.Transport = transport
+	}
+	return &Service{ctx: ctx, cancel: cancel, session: session, profiles: profiles, provider: client,
 		retrieval: retrieval{index: catalogue, files: source}, publish: publish, clock: time.Now}
 }
 
@@ -145,10 +153,10 @@ func (s *Service) Save(settings Settings) (SettingsView, error) {
 	return result, err
 }
 
-func (s *Service) SetSecret(secret string) (SettingsView, error) {
+func (s *Service) SetSecret(profileID, secret string) (SettingsView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	result, err := s.profiles.SetSecret(secret)
+	result, err := s.profiles.SetSecret(profileID, secret)
 	if err == nil {
 		s.settingsChanged()
 	}
@@ -172,9 +180,9 @@ func (s *Service) Probe() (ModelList, error) {
 		s.mu.Unlock()
 		return ModelList{}, ErrBusy
 	}
-	config, _, err := s.profiles.load()
-	if err == nil && config.Mode != LocalOnly {
-		err = ErrPolicy
+	config, err := s.profiles.load()
+	if err == nil {
+		err = config.permit()
 	}
 	var secret string
 	if err == nil {
@@ -228,25 +236,47 @@ func (s *Service) Prepare(question Question) (Plan, error) {
 	}()
 	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 	defer cancel()
+	if err := s.retrieval.restrict(ctx, &question, config); err != nil {
+		return Plan{}, err
+	}
+	text := question.Text
+	var questionMasked bool
+	if config.ProfileID == RouterProfile {
+		text, questionMasked, err = reviewText(text)
+		if err != nil {
+			return Plan{}, err
+		}
+	}
 	sources, total, partial, err := s.retrieval.pick(ctx, question)
 	if err != nil {
 		return Plan{}, err
 	}
-	payload, sources, err := budget(config.Settings, question.Text, sources)
+	if config.ProfileID == RouterProfile {
+		if err := reviewSources(sources); err != nil {
+			return Plan{}, err
+		}
+	}
+	payload, sources, err := budget(config.Settings, text, sources)
 	if err != nil {
 		return Plan{}, err
 	}
-	sum := sha256.Sum256(payload)
-	plan := Plan{ID: uuid.NewString(), Digest: hex.EncodeToString(sum[:]), Model: config.Model,
+	var preview *RequestPreview
+	if config.ProfileID == RouterProfile {
+		payload, preview, err = makeReview(config.Settings, text, questionMasked, sources)
+		if err != nil {
+			return Plan{}, err
+		}
+	}
+	plan := Plan{Model: config.Model, Preview: preview,
 		Sources: sources, Total: total, Partial: partial, ExpiresAt: s.clock().Add(120 * time.Second).UnixMilli()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if version != s.version || s.ctx.Err() != nil {
 		return Plan{}, ErrStale
 	}
-	s.plan = &prepared{plan: plan, payload: payload, folder: question.Folder, profile: config, version: version}
-	s.planTimer = time.AfterFunc(120*time.Second, func() { s.CancelPlan(plan.ID) })
-	return plan, nil
+	scope := Question{Folder: question.Folder, File: question.File, paths: question.paths}
+	return s.installPlan(&prepared{plan: plan, payload: payload, scope: scope, profile: config,
+		version: version, questionMasked: questionMasked}), nil
 }
 
 type message struct {
@@ -262,8 +292,7 @@ type requestBody struct {
 }
 
 func budget(settings Settings, question string, candidates []Source) ([]byte, []Source, error) {
-	body := requestBody{Model: settings.Model, Stream: true, MaxTokens: settings.OutputTokens,
-		Messages: []message{{Role: "system", Content: systemPrompt}, {Role: "user", Content: "Вопрос: " + question}}}
+	body := makeRequest(settings, question)
 	limit := settings.ContextTokens - settings.OutputTokens - 512
 	baseline, err := json.Marshal(body)
 	if err != nil || len(baseline) >= limit {
@@ -273,14 +302,14 @@ func budget(settings Settings, question string, candidates []Source) ([]byte, []
 	var payload []byte
 	for _, source := range candidates {
 		source.ID = fmt.Sprintf("S%d", len(selected)+1)
-		trial := body.Messages[1].Content + "\n\n[" + source.ID + "]\n" + source.Text
-		body.Messages[1].Content = trial
+		previous := body.Messages[1].Content
+		body.Messages[1].Content += sourceBlock(source)
 		data, err := json.Marshal(body)
 		if err != nil {
 			return nil, nil, ErrContext
 		}
 		if len(data) > limit {
-			body.Messages[1].Content = strings.TrimSuffix(trial, "\n\n["+source.ID+"]\n"+source.Text)
+			body.Messages[1].Content = previous
 			continue
 		}
 		selected = append(selected, source)
@@ -293,12 +322,12 @@ func budget(settings Settings, question string, candidates []Source) ([]byte, []
 }
 
 func (s *Service) configuration() (profile, uint64, error) {
-	config, _, err := s.profiles.load()
+	config, err := s.profiles.load()
 	if err != nil {
 		return profile{}, 0, err
 	}
-	if config.Mode != LocalOnly {
-		return profile{}, 0, ErrPolicy
+	if err := config.permit(); err != nil {
+		return profile{}, 0, err
 	}
 	if config.Model == "" {
 		return profile{}, 0, ErrUnconfigured
@@ -312,6 +341,31 @@ func (s *Service) CancelPlan(id string) {
 	if s.plan != nil && s.plan.plan.ID == id {
 		s.discardPlan()
 	}
+	if s.active != nil && s.active.planID == id {
+		s.active.cancel()
+	}
+}
+
+func (s *Service) installPlan(plan *prepared) Plan {
+	s.discardPlan()
+	sum := sha256.Sum256(plan.payload)
+	plan.plan.ID, plan.plan.Digest = uuid.NewString(), hex.EncodeToString(sum[:])
+	s.plan = plan
+	delay := time.UnixMilli(plan.plan.ExpiresAt).Sub(s.clock())
+	s.planTimer = time.AfterFunc(delay, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.plan == plan {
+			s.discardPlan()
+		}
+	})
+	view := plan.plan
+	view.Sources = slices.Clone(view.Sources)
+	if view.Preview != nil {
+		preview := *view.Preview
+		view.Preview = &preview
+	}
+	return view
 }
 
 func (s *Service) discardPlan() {
@@ -323,11 +377,65 @@ func (s *Service) discardPlan() {
 }
 
 func (s *Service) Send(id, digest string) (string, error) {
+	return s.send(id, digest, false)
+}
+
+func (s *Service) Confirm(id, digest string) (string, error) {
+	return s.send(id, digest, true)
+}
+
+func (s *Service) Refine(id, digest string, keep []string) (Plan, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.plan
+	if !s.matches(current, id, digest) || current.plan.Preview == nil || s.sending {
+		return Plan{}, ErrStale
+	}
+	config, _, err := s.configuration()
+	if err != nil || !config.same(current.profile) {
+		s.discardPlan()
+		return Plan{}, ErrStale
+	}
+	selected := make([]Source, 0, len(current.plan.Sources))
+	for _, source := range current.plan.Sources {
+		if slices.Contains(keep, source.ID) {
+			selected = append(selected, source)
+		}
+	}
+	if len(keep) != len(selected) {
+		return Plan{}, ErrQuestion
+	}
+	next := *current
+	next.plan.Sources = selected
+	next.payload, next.plan.Preview, err = makeReview(config.Settings, current.plan.Preview.Question,
+		current.questionMasked, selected)
+	if err != nil {
+		return Plan{}, err
+	}
+	return s.installPlan(&next), nil
+}
+
+func (s *Service) send(id, digest string, confirmed bool) (string, error) {
+	s.mu.Lock()
+	if !confirmed {
+		config, err := s.profiles.load()
+		if err == nil {
+			err = config.permit()
+		}
+		if err != nil {
+			s.mu.Unlock()
+			return "", err
+		}
+	}
 	plan := s.plan
 	if !s.matches(plan, id, digest) {
 		s.mu.Unlock()
 		return "", ErrStale
+	}
+	external := plan.profile.ProfileID == RouterProfile
+	if external != confirmed || len(plan.plan.Sources) == 0 {
+		s.mu.Unlock()
+		return "", ErrConfirmation
 	}
 	if s.active != nil || s.sending {
 		s.mu.Unlock()
@@ -346,6 +454,9 @@ func (s *Service) Send(id, digest string) (string, error) {
 	defer cancel()
 	if err := s.checkSources(ctx, plan); err != nil {
 		s.CancelPlan(id)
+		if external {
+			return "", ErrStale
+		}
 		return "", err
 	}
 	s.mu.Lock()
@@ -354,7 +465,7 @@ func (s *Service) Send(id, digest string) (string, error) {
 		return "", ErrStale
 	}
 	config, _, err := s.configuration()
-	if err != nil || config != plan.profile {
+	if err != nil || !config.same(plan.profile) {
 		s.discardPlan()
 		return "", ErrStale
 	}
@@ -366,7 +477,7 @@ func (s *Service) Send(id, digest string) (string, error) {
 	ctx, stop := context.WithCancel(s.ctx)
 	requestID := uuid.NewString()
 	answer := &response{answer: Answer{RequestID: requestID, Status: "running",
-		CitedIDs: []string{}, UnknownIDs: []string{}}, sources: plan.plan.Sources, cancel: stop}
+		CitedIDs: []string{}, UnknownIDs: []string{}}, sources: plan.plan.Sources, cancel: stop, planID: id}
 	s.active = answer
 	if len(s.history) == historyLimit {
 		s.history = slices.Delete(s.history, 0, 1)
@@ -383,7 +494,11 @@ func (s *Service) matches(plan *prepared, id, digest string) bool {
 }
 
 func (s *Service) checkSources(ctx context.Context, plan *prepared) error {
-	folder := plan.folder
+	scope := plan.scope
+	if err := s.retrieval.restrict(ctx, &scope, plan.profile); err != nil {
+		return err
+	}
+	folder := scope.Folder
 	if folder == "" {
 		folder = "."
 	}
@@ -392,6 +507,9 @@ func (s *Service) checkSources(ctx context.Context, plan *prepared) error {
 	}
 	seen := make(map[string]bool)
 	for _, source := range plan.plan.Sources {
+		if !scope.permits(source.Path) {
+			return ErrChanged
+		}
 		if seen[source.Path] {
 			continue
 		}
@@ -554,15 +672,19 @@ func ProviderIssue(err error) (code, retryAfter string) {
 	var failure *ProviderError
 	switch {
 	case errors.As(err, &failure):
-		switch failure.Status {
-		case 401:
+		switch {
+		case failure.Status >= 300 && failure.Status < 400:
+			return "PROVIDER_REDIRECT", ""
+		case failure.Status == 401:
 			return "PROVIDER_AUTH", ""
-		case 402:
+		case failure.Status == 402:
 			return "PROVIDER_BALANCE", ""
-		case 403:
+		case failure.Status == 403:
 			return "PROVIDER_ACCESS", ""
-		case 429:
+		case failure.Status == 429:
 			return "PROVIDER_RATE_LIMIT", failure.RetryAfter
+		case failure.Status >= 500 && failure.Status < 600:
+			return "PROVIDER_SERVER", ""
 		}
 	case errors.Is(err, ErrTimeout):
 		return "PROVIDER_TIMEOUT", ""

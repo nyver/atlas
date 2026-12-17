@@ -15,8 +15,8 @@ import (
 )
 
 var (
-	ErrProvider = errors.New("local model unavailable")
-	ErrTimeout  = errors.New("local model timed out")
+	ErrProvider = errors.New("model unavailable")
+	ErrTimeout  = errors.New("model timed out")
 	ErrStream   = errors.New("invalid or interrupted response stream")
 )
 
@@ -30,7 +30,7 @@ type ProviderError struct {
 	RetryAfter string
 }
 
-func (*ProviderError) Error() string { return "local model returned an HTTP error" }
+func (*ProviderError) Error() string { return "model provider returned an HTTP error" }
 
 type ModelList struct {
 	Models []string `json:"models"`
@@ -47,15 +47,17 @@ type provider interface {
 	stream(context.Context, preparedRequest, func(string) error) (string, error)
 }
 
-type localProvider struct {
+type chatProvider struct {
 	client             *http.Client
 	first, idle, total time.Duration
 }
 
-func newLocalProvider() *localProvider {
+func newChatProvider() *chatProvider {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	transport := &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true}
-	return &localProvider{
+	transport := &http.Transport{
+		DialContext: dialer.DialContext, TLSHandshakeTimeout: 5 * time.Second, DisableKeepAlives: true,
+	}
+	return &chatProvider{
 		client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
@@ -63,18 +65,33 @@ func newLocalProvider() *localProvider {
 	}
 }
 
-func (p *localProvider) request(ctx context.Context, settings Settings, secret, method, suffix string, body []byte) (*http.Response, error) {
-	if settings.Mode != LocalOnly {
-		return nil, ErrPolicy
+func (p *chatProvider) request(ctx context.Context, settings Settings, secret, method, suffix string, body []byte) (*http.Response, error) {
+	if err := settings.permit(); err != nil {
+		return nil, err
 	}
 	if ctx.Err() != nil {
 		return nil, providerFailure(ctx, ErrProvider)
 	}
-	base, err := localEndpoint(settings.BaseURL)
-	if err != nil {
-		return nil, err
+	base := routerEndpoint
+	if settings.ProfileID == RouterProfile {
+		if settings.BaseURL != "" {
+			return nil, ErrConfig
+		}
+		if secret == "" {
+			return nil, &ProviderError{Status: http.StatusUnauthorized}
+		}
+	} else {
+		var err error
+		base, err = localEndpoint(settings.BaseURL)
+		if err != nil {
+			return nil, err
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, base+suffix, bytes.NewReader(body))
+	var content io.Reader
+	if len(body) != 0 {
+		content = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+suffix, content)
 	if err != nil {
 		return nil, ErrProvider
 	}
@@ -82,6 +99,7 @@ func (p *localProvider) request(ctx context.Context, settings Settings, secret, 
 		req.Header.Set("Authorization", "Bearer "+secret)
 	}
 	if method == http.MethodPost {
+		req.GetBody = nil
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "text/event-stream")
 	}
@@ -106,7 +124,7 @@ func retryAfter(value string) string {
 	return ""
 }
 
-func (p *localProvider) probe(ctx context.Context, settings Settings, secret string) (ModelList, error) {
+func (p *chatProvider) probe(ctx context.Context, settings Settings, secret string) (ModelList, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	response, err := p.request(ctx, settings, secret, http.MethodGet, "/models", nil)
@@ -150,7 +168,7 @@ type streamEvent struct {
 	} `json:"choices"`
 }
 
-func (p *localProvider) stream(ctx context.Context, request preparedRequest, emit func(string) error) (string, error) {
+func (p *chatProvider) stream(ctx context.Context, request preparedRequest, emit func(string) error) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.total)
 	defer cancel()
 	ctx, timeout := context.WithCancelCause(ctx)

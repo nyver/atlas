@@ -50,6 +50,10 @@ export function ConfirmCommit(arg1) {
   return window['go']['app']['App']['ConfirmCommit'](arg1);
 }
 
+export function ConfirmQuestion(arg1) {
+  return window['go']['app']['App']['ConfirmQuestion'](arg1);
+}
+
 export function ConfirmSync(arg1) {
   return window['go']['app']['App']['ConfirmSync'](arg1);
 }
@@ -168,6 +172,10 @@ export function RebuildIndex(arg1) {
 
 export function RecentProfiles() {
   return window['go']['app']['App']['RecentProfiles']();
+}
+
+export function RefinePlan(arg1) {
+  return window['go']['app']['App']['RefinePlan'](arg1);
 }
 
 export function RefreshFile(arg1) {

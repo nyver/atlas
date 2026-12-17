@@ -49,6 +49,13 @@ type Question struct {
 	File      string
 	Overview  bool
 	Selection *Selection
+	paths     *index.EvidencePaths
+}
+
+func (q Question) permits(name string) bool {
+	return q.paths == nil || (q.paths.Permits(name) &&
+		(q.Folder == "" || index.PathWithin(name, q.Folder)) &&
+		(q.File == "" || strings.EqualFold(name, q.File)))
 }
 
 type Source struct {
@@ -64,10 +71,11 @@ type Source struct {
 	EditSeq   uint64 `json:"editSeq"`
 	Draft     bool   `json:"draft"`
 	start     int
+	original  string
 }
 
 type evidenceIndex interface {
-	Evidence(context.Context, string, string, string, []string, int) (index.EvidenceResult, error)
+	Evidence(context.Context, string, string, string, []string, int, *index.EvidencePaths) (index.EvidenceResult, error)
 	RefreshEvidence(context.Context, []string) error
 }
 
@@ -79,6 +87,44 @@ type files interface {
 type retrieval struct {
 	index evidenceIndex
 	files files
+}
+
+func (r retrieval) restrict(ctx context.Context, q *Question, config profile) error {
+	if config.ProfileID != RouterProfile {
+		return nil
+	}
+	paths := &index.EvidencePaths{Deny: config.DenyPaths}
+	area := q.Folder
+	if q.File != "" {
+		area = q.File
+	}
+	if area == "" {
+		area = "."
+	}
+	for _, excluded := range paths.Deny {
+		if index.PathWithin(area, excluded) {
+			return errors.Join(ErrPolicy, errPolicyPaths)
+		}
+	}
+	for _, folder := range config.AllowDirs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !index.PathWithin(area, folder) && (q.File != "" || !index.PathWithin(folder, area)) {
+			continue
+		}
+		if slices.ContainsFunc(paths.Deny, func(excluded string) bool { return index.PathWithin(folder, excluded) }) {
+			continue
+		}
+		if r.files.VerifyDirectory(folder) == nil {
+			paths.Allow = append(paths.Allow, folder)
+		}
+	}
+	if len(paths.Allow) == 0 {
+		return errors.Join(ErrPolicy, errPolicyPaths)
+	}
+	q.paths = paths
+	return nil
 }
 
 type term struct {
@@ -169,6 +215,9 @@ func (r retrieval) pick(ctx context.Context, q Question) ([]Source, int, bool, e
 	if q.File != "" && !evidenceKind(q.File) {
 		return nil, 0, false, ErrQuestion
 	}
+	if q.File != "" && !q.permits(q.File) {
+		return nil, 0, false, errors.Join(ErrPolicy, errPolicyPaths)
+	}
 	if q.Selection != nil || q.Overview {
 		file, err := r.files.Read(ctx, q.File)
 		if err != nil {
@@ -192,7 +241,7 @@ func (r retrieval) pick(ctx context.Context, q Question) ([]Source, int, bool, e
 		if err != nil {
 			return nil, 0, false, err
 		}
-		ranked, changed, err := r.readCandidates(ctx, candidates.Chunks, terms)
+		ranked, changed, err := r.readCandidates(ctx, q, candidates.Chunks, terms)
 		if err != nil {
 			return nil, 0, false, err
 		}
@@ -219,13 +268,13 @@ func (r retrieval) pick(ctx context.Context, q Question) ([]Source, int, bool, e
 
 func (r retrieval) candidates(ctx context.Context, q Question, terms []term) (index.EvidenceResult, error) {
 	match := matchFor(terms, false)
-	result, err := r.index.Evidence(ctx, match, q.Folder, q.File, nil, 30)
+	result, err := r.index.Evidence(ctx, match, q.Folder, q.File, nil, 30, q.paths)
 	if err != nil {
 		return result, err
 	}
 	if len(result.Chunks) < 6 {
 		match = matchFor(terms, true)
-		result, err = r.index.Evidence(ctx, match, q.Folder, q.File, nil, 30)
+		result, err = r.index.Evidence(ctx, match, q.Folder, q.File, nil, 30, q.paths)
 		if err != nil {
 			return result, err
 		}
@@ -238,11 +287,14 @@ func (r retrieval) candidates(ctx context.Context, q Question, terms []term) (in
 	// filling any remaining slots with direct matches.
 	direct := min(24, len(result.Chunks))
 	for _, candidate := range result.Chunks[:direct] {
-		if !slices.Contains(origins, candidate.Path) {
+		if q.permits(candidate.Path) && !slices.Contains(origins, candidate.Path) {
 			origins = append(origins, candidate.Path)
 		}
 	}
-	linked, err := r.index.Evidence(ctx, match, q.Folder, "", origins, maxSources)
+	if len(origins) == 0 {
+		return result, nil
+	}
+	linked, err := r.index.Evidence(ctx, match, q.Folder, "", origins, maxSources, q.paths)
 	if err != nil {
 		return result, err
 	}
@@ -265,7 +317,7 @@ func (r retrieval) candidates(ctx context.Context, q Question, terms []term) (in
 	return result, nil
 }
 
-func (r retrieval) readCandidates(ctx context.Context, candidates []index.EvidenceChunk, terms []term) ([]scoredSource, []string, error) {
+func (r retrieval) readCandidates(ctx context.Context, q Question, candidates []index.EvidenceChunk, terms []term) ([]scoredSource, []string, error) {
 	candidates = slices.Clone(candidates)
 	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].Path < candidates[j].Path })
 	var file document.Snapshot
@@ -275,6 +327,9 @@ func (r retrieval) readCandidates(ctx context.Context, candidates []index.Eviden
 	for _, hit := range candidates {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
+		}
+		if !q.permits(hit.Path) {
+			continue
 		}
 		if hit.Path != lastPath {
 			var err error
@@ -435,7 +490,11 @@ func endColumn(text string, initial int) int {
 }
 
 func citationState(ctx context.Context, files files, source Source) (Citation, error) {
-	result := Citation{Source: source, State: "current", Line: source.FirstLine, Column: source.Column, EndLine: source.FirstLine + strings.Count(source.Text, "\n"), EndColumn: source.EndColumn}
+	original := source.Text
+	if source.original != "" {
+		original = source.original
+	}
+	result := Citation{Source: source, State: "current", Line: source.FirstLine, Column: source.Column, EndLine: source.FirstLine + strings.Count(original, "\n"), EndColumn: source.EndColumn}
 	file, err := files.Read(ctx, source.Path)
 	if err != nil {
 		switch {
@@ -456,12 +515,12 @@ func citationState(ctx context.Context, files files, source Source) (Citation, e
 	}
 	if file.Revision != source.Revision {
 		result.State, result.Line = "changed", 0
-		at := strings.Index(file.Text, source.Text)
-		if at >= 0 && at == strings.LastIndex(file.Text, source.Text) {
+		at := strings.Index(file.Text, original)
+		if at >= 0 && at == strings.LastIndex(file.Text, original) {
 			result.Line = strings.Count(file.Text[:at], "\n") + 1
 			result.Column = columnAt(file.Text, at)
-			result.EndLine = result.Line + strings.Count(source.Text, "\n")
-			result.EndColumn = endColumn(source.Text, result.Column)
+			result.EndLine = result.Line + strings.Count(original, "\n")
+			result.EndColumn = endColumn(original, result.Column)
 		}
 	}
 	return result, nil

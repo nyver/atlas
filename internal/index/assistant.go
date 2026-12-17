@@ -20,8 +20,52 @@ type EvidenceResult struct {
 	Generation uint64
 }
 
+// EvidencePaths limits external retrieval. A non-nil policy with no allows matches nothing.
+type EvidencePaths struct {
+	Allow, Deny []string
+}
+
+func PathWithin(name, directory string) bool {
+	if directory == "." {
+		return true
+	}
+	name, directory = fileKey(name), fileKey(directory)
+	return name == directory || strings.HasPrefix(name, directory+"/")
+}
+
+func (p EvidencePaths) Permits(name string) bool {
+	for _, directory := range p.Deny {
+		if PathWithin(name, directory) {
+			return false
+		}
+	}
+	for _, directory := range p.Allow {
+		if PathWithin(name, directory) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathCondition(paths []string) (string, []any) {
+	var terms []string
+	var args []any
+	for _, value := range paths {
+		if value == "." {
+			return "1", nil
+		}
+		key := fileKey(value)
+		terms = append(terms, "(f.path_key=? OR (f.path_key>=? AND f.path_key<?))")
+		args = append(args, key, key+"/", key+"0")
+	}
+	if len(terms) == 0 {
+		return "0", nil
+	}
+	return "(" + strings.Join(terms, " OR ") + ")", args
+}
+
 // Evidence returns sections from a single live generation and never exposes a public MATCH input.
-func (s *Service) Evidence(ctx context.Context, match, folder, file string, linked []string, limit int) (EvidenceResult, error) {
+func (s *Service) Evidence(ctx context.Context, match, folder, file string, linked []string, limit int, paths *EvidencePaths) (EvidenceResult, error) {
 	if limit < 1 || limit > 30 || len(linked) > 30 || match == "" {
 		return EvidenceResult{}, search.ErrQuery
 	}
@@ -34,6 +78,21 @@ func (s *Service) Evidence(ctx context.Context, match, folder, file string, link
 	partial := s.status.Partial || s.status.Running
 	s.mu.Unlock()
 	where, values := restrictions(search.Query{}, folder, file)
+	if paths != nil {
+		if folder != "" {
+			var scope string
+			var args []any
+			where, values = restrictions(search.Query{}, "", file)
+			scope, args = pathCondition([]string{folder})
+			where += " AND " + scope
+			values = append(values, args...)
+		}
+		allow, allowed := pathCondition(paths.Allow)
+		deny, denied := pathCondition(paths.Deny)
+		where += " AND " + allow + " AND NOT " + deny
+		values = append(values, allowed...)
+		values = append(values, denied...)
+	}
 	where += " AND f.kind IN ('md','mermaid','plantuml')"
 	if len(linked) > 0 {
 		params := markers(len(linked))

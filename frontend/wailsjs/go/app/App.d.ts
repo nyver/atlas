@@ -26,6 +26,8 @@ export function CloseVault(arg1:app.SessionRef):Promise<app.Result_atlas_interna
 
 export function ConfirmCommit(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_CommitResult_>;
 
+export function ConfirmQuestion(arg1:app.QuestionPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
+
 export function ConfirmSync(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_SyncResult_>;
 
 export function CreateDir(arg1:app.CreateRequest):Promise<app.Result_atlas_internal_vault_Node_>;
@@ -85,6 +87,8 @@ export function ReadFile(arg1:app.FileRequest):Promise<app.Result_atlas_internal
 export function RebuildIndex(arg1:app.SessionRef):Promise<app.Result_atlas_internal_index_Status_>;
 
 export function RecentProfiles():Promise<app.Result___atlas_internal_session_Recent_>;
+
+export function RefinePlan(arg1:app.RefineQuestionRequest):Promise<app.Result_atlas_internal_assistant_Plan_>;
 
 export function RefreshFile(arg1:app.FileRequest):Promise<app.Result_atlas_internal_vault_Document_>;
 
