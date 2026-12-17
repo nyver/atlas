@@ -48,7 +48,7 @@ export const useWorkspace = defineStore('workspace', () => {
   const recovery = ref<vault.RecoverySnapshot>()
   const states = shallowReactive(new Map<string, EditorState>())
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
-  let reading = false
+  let reading: Promise<void> | undefined
   let opening = 0
 
   function sessionRef() {
@@ -273,15 +273,29 @@ export const useWorkspace = defineStore('workspace', () => {
   }
 
   async function checkDisk() {
-    if (reading || switching.value || !active.value) return
-    reading = true
+    if (reading) return reading
+    if (switching.value || !active.value) return
+    reading = refreshOpenTabs()
     try {
-      for (const tab of tabs.value.slice()) {
-        if (live(tab)) await refreshTab(tab)
-      }
+      await reading
     } finally {
-      reading = false
+      reading = undefined
     }
+  }
+
+  async function refreshOpenTabs() {
+    for (const tab of tabs.value.slice()) {
+      if (live(tab)) await refreshTab(tab)
+    }
+  }
+
+  async function reconcileAfterGit() {
+    const ref = active.value
+    if (!ref) return
+    await reading
+    if (active.value?.sessionId !== ref.sessionId) return
+    const openFolders = Object.keys(folders).filter(id => id !== ref.rootId && folders[id]?.expanded)
+    await Promise.all([checkDisk(), loadFolder(ref.rootId), ...openFolders.map(id => loadFolder(id))])
   }
 
   async function save(tab: Tab, normalizeEol = ''): Promise<boolean> {
@@ -415,6 +429,6 @@ export const useWorkspace = defineStore('workspace', () => {
   return {
     active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, error, notice, switching, recovery,
     sessionRef, clear, loadRecent, setWorkspace, loadFolder, openFile, state, text, updateEditor,
-    save, checkDisk, discard, closeTab, useDisk, loadRecovery, restoreDraft, copy, saveLayout, rememberScroll,
+    save, checkDisk, reconcileAfterGit, discard, closeTab, useDisk, loadRecovery, restoreDraft, copy, saveLayout, rememberScroll,
   }
 })

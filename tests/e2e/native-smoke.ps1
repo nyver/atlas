@@ -1,5 +1,5 @@
 param(
-    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly,
+    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly,
     [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion
 )
 
@@ -84,7 +84,7 @@ function Wait-For([scriptblock]$Probe, [string]$Message) {
         if ($result) { return $result }
         Start-Sleep -Milliseconds 100
     }
-    if ($VisualOnly -and $window) {
+    if (($VisualOnly -or $GitOnly) -and $window) {
         $snapshot = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
             ForEach-Object { if ($_.Current.Name) { "$($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" } }
         Write-Host ($snapshot -join "`n")
@@ -134,8 +134,23 @@ function Wait-Dialog {
     } 'The native dialog did not appear'
 }
 
+function Set-UIValue([string]$Name, [string]$Value) {
+    $element = Wait-For { Find-UI $Name ([System.Windows.Automation.ControlType]::Edit) } "Missing input $Name"
+    $pattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $pattern.SetValue($Value)
+}
+
+function Fixture-Git([string]$Directory, [string[]]$Arguments) {
+    if ($Directory -notin @($vaultPath, $barePath, $secondPath)) { throw 'Git fixture must be inside the temporary test directory' }
+    $result = & git.exe -C $Directory @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "Git fixture command failed with exit code $LASTEXITCODE" }
+    $result
+}
+
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ('atlas-smoke-' + [guid]::NewGuid().ToString('N'))
 $vaultPath = Join-Path $root 'vault'
+$barePath = Join-Path $root 'remote.git'
+$secondPath = Join-Path $root 'second'
 $profilePath = Join-Path $root 'local'
 $atlas = $null
 $network = $null
@@ -217,6 +232,75 @@ invalid declaration xx
     Wait-For { Find-UI 'Решение о периоде' ([System.Windows.Automation.ControlType]::Button) } 'The selected Markdown fixture did not appear in WebView2' | Out-Null
     if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'Viewing changed the fixture' }
     'PASS native WebView2 -> Wails -> Go -> NTFS read and T01 hashes'
+
+    if ($GitOnly) {
+        $text = [System.Windows.Automation.ControlType]::Text
+        $button = [System.Windows.Automation.ControlType]::Button
+        $utf8 = [Text.UTF8Encoding]::new($false)
+        Click-UI 'Git'
+        Click-UI 'Создать репозиторий'
+        if (Test-Path -LiteralPath (Join-Path $vaultPath '.git')) { throw 'Git initialized before confirmation' }
+        Click-UI 'Подтвердить создание'
+        Wait-For { Find-UI 'Нет первого коммита' $text } 'The Git branch did not appear' | Out-Null
+        Fixture-Git $vaultPath @('config', '--local', 'user.name', 'Atlas Native Smoke')
+        Fixture-Git $vaultPath @('config', '--local', 'user.email', 'atlas@example.invalid')
+        Fixture-Git $vaultPath @('config', '--local', 'commit.gpgsign', 'false')
+        Fixture-Git $vaultPath @('config', '--local', 'core.autocrlf', 'false')
+        Fixture-Git $vaultPath @('config', '--local', 'core.hooksPath', (Join-Path $vaultPath '.git/atlas-test-hooks'))
+        [IO.File]::WriteAllText((Join-Path $vaultPath '-choice [1].md'), "selected file`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $vaultPath 'extra [2].md'), "unselected file`n", $utf8)
+        Click-UI 'Обновить статус'
+        Click-UI 'Сравнить Вложения/Контур.svg'
+        Wait-For { Find-UI 'Вложения/Контур.svg' ([System.Windows.Automation.ControlType]::Image) } 'The Git image comparison did not render the SVG' | Out-Null
+        $choice = Wait-For { Find-UI '? · -choice [1].md' ([System.Windows.Automation.ControlType]::CheckBox) } 'The Git change checkbox did not appear'
+        $choice.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Set-UIValue 'Сообщение коммита' 'Native selected commit'
+        Click-UI 'Подготовить коммит'
+        Click-UI 'Подтвердить коммит'
+        Wait-For {
+            $candidate = Find-UI 'История репозитория' $button
+            if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
+        } 'Git did not return to the repository view' | Out-Null
+        $committedFiles = @(Fixture-Git $vaultPath @('ls-tree', '--name-only', 'HEAD'))
+        if ($committedFiles.Count -ne 1 -or $committedFiles[0] -ne '-choice [1].md') { throw 'The commit tree did not match the reviewed selection' }
+        'PASS native T09 explicit initialization and selective commit from WebView2'
+
+        New-Item -ItemType Directory -Path $barePath, $secondPath | Out-Null
+        Fixture-Git $barePath @('init', '--bare', '--initial-branch=main') | Out-Null
+        Fixture-Git $vaultPath @('add', '--all')
+        Fixture-Git $vaultPath @('commit', '-m', 'Remaining synthetic fixture') | Out-Null
+        Fixture-Git $vaultPath @('remote', 'add', 'origin', $barePath)
+        Fixture-Git $vaultPath @('push', '-q', '-u', 'origin', 'main')
+        Fixture-Git $secondPath @('clone', '-q', '--config', 'core.autocrlf=false', '--', $barePath, '.')
+        Fixture-Git $secondPath @('config', '--local', 'user.name', 'Atlas Native Smoke')
+        Fixture-Git $secondPath @('config', '--local', 'user.email', 'atlas@example.invalid')
+        Fixture-Git $secondPath @('config', '--local', 'commit.gpgsign', 'false')
+        Fixture-Git $secondPath @('config', '--local', 'core.autocrlf', 'false')
+        Fixture-Git $secondPath @('config', '--local', 'core.hooksPath', (Join-Path $secondPath '.git/atlas-test-hooks'))
+        [IO.File]::AppendAllText((Join-Path $secondPath '00 Главная.md'), "`n`natlasnativepulltoken`n", $utf8)
+        Fixture-Git $secondPath @('commit', '-am', 'Native pull fixture') | Out-Null
+        Fixture-Git $secondPath @('push', '-q', 'origin', 'main')
+        Click-UI 'Настроить синхронизацию'
+        Click-UI 'Разрешить синхронизацию'
+        Click-UI 'Pull'
+        Click-UI 'Подтвердить синхронизацию'
+        Wait-For { Find-UI 'Синхронизация завершена.' $text } 'The fast-forward pull was not confirmed' | Out-Null
+        $expectedHead = Fixture-Git $secondPath @('rev-parse', 'HEAD')
+        if ((Fixture-Git $vaultPath @('rev-parse', 'HEAD')) -ne $expectedHead) { throw 'Pull did not reach the other copy HEAD' }
+        Click-UI 'Закрыть Git'
+        Wait-For { Find-UI 'atlasnativepulltoken' $text } 'The opened note was not refreshed after pull' | Out-Null
+        Click-UI 'Поиск'
+        Set-UIValue 'Запрос поиска' 'atlasnativepulltoken'
+        Wait-For {
+            $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)))
+            $buttons | Where-Object { $_.Current.Name -match '00 Главная' -and $_.Current.Name -match 'строка' } | Select-Object -First 1
+        } 'The index did not return the pulled text' | Out-Null
+        'PASS native T10 fast-forward pull, open note refresh and SQLite search'
+        [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        if (-not $atlas.WaitForExit(8000)) { throw 'Atlas did not close normally' }
+        return
+    }
 
     if ($VisualOnly) {
         $image = [System.Windows.Automation.ControlType]::Image

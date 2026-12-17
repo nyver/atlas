@@ -6,13 +6,23 @@ export function Backlinks(arg1:app.FileRequest):Promise<app.Result_atlas_interna
 
 export function Cancel(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
+export function CancelCommit(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_Snapshot_>;
+
+export function CancelGit(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
 export function CancelPreview(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function CancelSync(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function ChooseRendererTool(arg1:app.ToolRequest):Promise<app.Result_atlas_internal_app_RendererSettings_>;
 
 export function ChooseVault(arg1:app.ChooseRequest):Promise<app.Result_atlas_internal_app_OpenResponse_>;
 
 export function CloseVault(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function ConfirmCommit(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_CommitResult_>;
+
+export function ConfirmSync(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_SyncResult_>;
 
 export function CreateDir(arg1:app.CreateRequest):Promise<app.Result_atlas_internal_vault_Node_>;
 
@@ -22,7 +32,21 @@ export function DiscardBuffer(arg1:app.DiscardRequest):Promise<app.Result_atlas_
 
 export function GetOperation(arg1:app.OperationRequest):Promise<app.Result_atlas_internal_vault_OperationStatus_>;
 
+export function GitDiff(arg1:app.GitDiffRequest):Promise<app.Result_atlas_internal_gitversion_Comparison_>;
+
+export function GitHistory(arg1:app.GitHistoryRequest):Promise<app.Result_atlas_internal_gitversion_History_>;
+
+export function GitRestore(arg1:app.GitShowRequest):Promise<app.Result_atlas_internal_vault_Node_>;
+
+export function GitSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_gitversion_Settings_>;
+
+export function GitShow(arg1:app.GitShowRequest):Promise<app.Result_atlas_internal_gitversion_Version_>;
+
+export function GitStatus(arg1:app.JobRequest):Promise<app.Result_atlas_internal_gitversion_Snapshot_>;
+
 export function ImportImage(arg1:app.ImportRequest):Promise<app.Result_atlas_internal_app_ImportResponse_>;
+
+export function InitRepository(arg1:app.GitInitRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
 
 export function JobStatus(arg1:app.JobRequest):Promise<app.Result_atlas_internal_index_Status_>;
 
@@ -33,6 +57,10 @@ export function ListDrafts(arg1:app.SessionRef):Promise<app.Result_atlas_interna
 export function OpenIndexed(arg1:app.OpenIndexedRequest):Promise<app.Result_atlas_internal_app_OpenIndexedResponse_>;
 
 export function OpenRecent(arg1:app.RecentRequest):Promise<app.Result_atlas_internal_app_OpenResponse_>;
+
+export function PrepareCommit(arg1:app.GitCommitRequest):Promise<app.Result_atlas_internal_gitversion_CommitReview_>;
+
+export function PrepareSync(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_SyncReview_>;
 
 export function PutDraft(arg1:app.PutDraftRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
@@ -67,5 +95,9 @@ export function SaveFile(arg1:app.SaveRequest):Promise<app.Result_atlas_internal
 export function SaveLayout(arg1:app.LayoutRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function Search(arg1:app.SearchRequest):Promise<app.Result_atlas_internal_app_SearchResponse_>;
+
+export function SetGitRemote(arg1:app.GitRemoteRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
+
+export function TrustRepository(arg1:app.GitTrustRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
 
 export function VerifyRendererTools(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_RendererSettings_>;

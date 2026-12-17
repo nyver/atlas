@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"sync"
 
+	"atlas/internal/gitversion"
 	"atlas/internal/index"
 	"atlas/internal/platform"
 	"atlas/internal/render"
@@ -42,13 +43,16 @@ type App struct {
 }
 
 type active struct {
-	id       string
-	ctx      context.Context
-	cancel   context.CancelFunc
-	vault    *vault.Workspace
-	index    *index.Service
-	renders  *render.Queue
-	previews *render.Cache
+	id        string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	vault     *vault.Workspace
+	index     *index.Service
+	renders   *render.Queue
+	previews  *render.Cache
+	git       *gitversion.Repository
+	gitTask   *gitTask
+	gitUnsafe bool
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
@@ -68,6 +72,9 @@ func Shutdown(a *App) {
 
 func (s *active) stop() {
 	s.cancel()
+	if s.gitTask != nil {
+		<-s.gitTask.done
+	}
 	s.renders.Close()
 	if s.index != nil {
 		s.index.Close()
@@ -101,6 +108,42 @@ func result[T any](value T, err error) Result[T] {
 func failureFor(err error) Failure {
 	var syntax search.SyntaxError
 	switch {
+	case errors.Is(err, gitversion.ErrUnavailable):
+		return Failure{"GIT_UNAVAILABLE", "Git for Windows не найден.", false}
+	case errors.Is(err, gitversion.ErrUntrusted):
+		return Failure{"GIT_UNTRUSTED", "Подтвердите доверие к репозиторию.", false}
+	case errors.Is(err, gitversion.ErrConfig):
+		return Failure{"GIT_CONFIG", "Локальные настройки Git повреждены или имеют неизвестную версию.", false}
+	case errors.Is(err, gitversion.ErrNested):
+		return Failure{"GIT_NESTED", "Выберите корневую папку рабочего дерева Git.", false}
+	case errors.Is(err, gitversion.ErrStale):
+		return Failure{"GIT_PLAN_STALE", "Состояние Git изменилось. Обновите статус и проверьте изменения.", true}
+	case errors.Is(err, gitversion.ErrStaged):
+		return Failure{"GIT_STAGED", "В индексе Git остались подготовленные изменения. Проверьте раздел «Подготовлено».", false}
+	case errors.Is(err, gitversion.ErrDirty):
+		return Failure{"GIT_DIRTY", "Рабочая папка, открытые вкладки или операция Git требуют проверки.", false}
+	case errors.Is(err, gitversion.ErrDiverged):
+		return Failure{"GIT_DIVERGED", "Ветки разошлись или удалённая ветка опережает локальную. Обе версии сохранены.", false}
+	case errors.Is(err, gitversion.ErrUpstream):
+		return Failure{"GIT_UPSTREAM", "Для ветки требуется доступная отслеживаемая ветка и один адрес remote.", false}
+	case errors.Is(err, gitversion.ErrRemote):
+		return Failure{"GIT_REMOTE_DISABLED", "Синхронизация Git выключена для этой базы.", false}
+	case errors.Is(err, gitversion.ErrDetached):
+		return Failure{"GIT_DETACHED", "HEAD указывает на коммит. Выберите ветку во внешнем Git.", false}
+	case errors.Is(err, gitversion.ErrAuth):
+		return Failure{"GIT_AUTH", "Git отклонил учётные данные или доступ к репозиторию.", false}
+	case errors.Is(err, gitversion.ErrNetwork):
+		return Failure{"GIT_NETWORK", "Соединение с remote прервалось. Проверьте состояние через Fetch.", true}
+	case errors.Is(err, gitversion.ErrUncertain):
+		return Failure{"GIT_UNCERTAIN", "Git не подтвердил итог операции. Сверьте HEAD и подготовленные пути. Для push используйте Fetch.", false}
+	case errors.Is(err, gitversion.ErrTimeout):
+		return Failure{"GIT_TIMEOUT", "Git не завершился за отведённое время. Проверьте статус.", true}
+	case errors.Is(err, gitversion.ErrBusy):
+		return Failure{"GIT_BUSY", "Завершите или отмените текущую операцию Git.", true}
+	case errors.Is(err, gitversion.ErrRejected):
+		return Failure{"GIT_REJECTED", "Git отклонил команду. Проверьте состояние, настройки пользователя и hooks.", false}
+	case errors.Is(err, gitversion.ErrRepository):
+		return Failure{"GIT_REPOSITORY", "Рабочее дерево Git недоступно.", false}
 	case errors.Is(err, render.ErrTimeout):
 		return Failure{"RENDER_TIMEOUT", "Не удалось построить схему за отведённое время.", true}
 	case errors.Is(err, render.ErrCancelled):
@@ -252,7 +295,8 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 	if a.current != nil {
 		a.current.stop()
 	}
-	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w, renders: render.NewQueue(ctx), previews: render.NewCache(w.DataDir)}
+	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w,
+		git: gitversion.New(w, rasterizeGitSVG), renders: render.NewQueue(ctx), previews: render.NewCache(w.DataDir)}
 	layout := w.ReadLayout()
 	initial := layout.ActiveID
 	if initial == "" {
@@ -387,6 +431,9 @@ func (a *App) CreateNote(req CreateRequest) Result[vault.Node] {
 }
 
 func create(s *active, input vault.CreateInput, folder bool) (vault.Node, error) {
+	if err := s.allowVaultWrite(); err != nil {
+		return vault.Node{}, err
+	}
 	node, err := s.vault.Create(s.ctx, input, folder)
 	if err == nil && s.index != nil {
 		s.index.Notify(node.Path)
@@ -396,6 +443,9 @@ func create(s *active, input vault.CreateInput, folder bool) (vault.Node, error)
 
 func (a *App) SaveFile(req SaveRequest) Result[vault.Receipt] {
 	return within(a, req.SessionRef, func(s *active) (vault.Receipt, error) {
+		if err := s.allowVaultWrite(); err != nil {
+			return vault.Receipt{}, err
+		}
 		receipt, err := s.vault.Save(s.ctx, req.SaveInput)
 		if err == nil && s.index != nil {
 			if node, lookup := s.vault.Registered(receipt.FileID); lookup == nil && s.index.Notify(node.Path) {
@@ -415,7 +465,12 @@ func (a *App) PutDraft(req PutDraftRequest) Result[Done] {
 }
 
 func (a *App) ListDrafts(ref SessionRef) Result[vault.RecoverySnapshot] {
-	return within(a, ref, func(s *active) (vault.RecoverySnapshot, error) { return s.vault.CollectRecovery() })
+	return within(a, ref, func(s *active) (vault.RecoverySnapshot, error) {
+		if s.gitTask != nil && s.gitTask.writes {
+			return vault.RecoverySnapshot{}, gitversion.ErrBusy
+		}
+		return s.vault.CollectRecovery()
+	})
 }
 
 func (a *App) ResolveDraft(req ResolveDraftRequest) Result[Done] {

@@ -219,6 +219,10 @@ func (s *Service) requestReconcile() {
 	s.signal()
 }
 
+func (s *Service) Reconcile() {
+	s.requestReconcile()
+}
+
 func (s *Service) drain() ([]string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

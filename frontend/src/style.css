@@ -163,6 +163,22 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .dialog::backdrop { background: rgb(36 43 61 / 32%); }
 .dialog h2 { font-size: 19px; margin-bottom: 7px; }
 .dialog-actions { margin-top: 19px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.git-toggle { max-width: 190px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.git-dialog { width: min(840px, 94vw); max-height: 88dvh; }
+.git-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.git-header h2 { margin: 0; }
+.git-section { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--border); }
+.git-path, .git-list, .git-comparison { overflow-wrap: anywhere; }
+.git-list { padding-inline-start: 22px; max-height: 240px; overflow: auto; }
+.git-list li { margin-block: 4px; }
+.git-list li button { margin-inline-start: 12px; }
+.git-code { max-height: 300px; padding: 10px 12px; margin-block: 8px; background: var(--nav); }
+.git-images { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.git-images figure { margin: 0; }
+.git-comparison img { max-width: 100%; max-height: 300px; object-fit: contain; }
+.git-form { display: grid; gap: 8px; justify-items: start; }
+.git-form label { width: 100%; }
+.git-form textarea { width: 100%; display: block; font: inherit; margin-top: 4px; resize: vertical; }
 .name-field, .dirty-list { display: grid; gap: 5px; margin-top: 10px; }
 .name-field input { border: 1px solid #8e96aa; border-radius: 5px; padding: 7px; }
 

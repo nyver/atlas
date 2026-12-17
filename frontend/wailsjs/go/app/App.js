@@ -10,8 +10,20 @@ export function Cancel(arg1) {
   return window['go']['app']['App']['Cancel'](arg1);
 }
 
+export function CancelCommit(arg1) {
+  return window['go']['app']['App']['CancelCommit'](arg1);
+}
+
+export function CancelGit(arg1) {
+  return window['go']['app']['App']['CancelGit'](arg1);
+}
+
 export function CancelPreview(arg1) {
   return window['go']['app']['App']['CancelPreview'](arg1);
+}
+
+export function CancelSync(arg1) {
+  return window['go']['app']['App']['CancelSync'](arg1);
 }
 
 export function ChooseRendererTool(arg1) {
@@ -24,6 +36,14 @@ export function ChooseVault(arg1) {
 
 export function CloseVault(arg1) {
   return window['go']['app']['App']['CloseVault'](arg1);
+}
+
+export function ConfirmCommit(arg1) {
+  return window['go']['app']['App']['ConfirmCommit'](arg1);
+}
+
+export function ConfirmSync(arg1) {
+  return window['go']['app']['App']['ConfirmSync'](arg1);
 }
 
 export function CreateDir(arg1) {
@@ -42,8 +62,36 @@ export function GetOperation(arg1) {
   return window['go']['app']['App']['GetOperation'](arg1);
 }
 
+export function GitDiff(arg1) {
+  return window['go']['app']['App']['GitDiff'](arg1);
+}
+
+export function GitHistory(arg1) {
+  return window['go']['app']['App']['GitHistory'](arg1);
+}
+
+export function GitRestore(arg1) {
+  return window['go']['app']['App']['GitRestore'](arg1);
+}
+
+export function GitSettings(arg1) {
+  return window['go']['app']['App']['GitSettings'](arg1);
+}
+
+export function GitShow(arg1) {
+  return window['go']['app']['App']['GitShow'](arg1);
+}
+
+export function GitStatus(arg1) {
+  return window['go']['app']['App']['GitStatus'](arg1);
+}
+
 export function ImportImage(arg1) {
   return window['go']['app']['App']['ImportImage'](arg1);
+}
+
+export function InitRepository(arg1) {
+  return window['go']['app']['App']['InitRepository'](arg1);
 }
 
 export function JobStatus(arg1) {
@@ -64,6 +112,14 @@ export function OpenIndexed(arg1) {
 
 export function OpenRecent(arg1) {
   return window['go']['app']['App']['OpenRecent'](arg1);
+}
+
+export function PrepareCommit(arg1) {
+  return window['go']['app']['App']['PrepareCommit'](arg1);
+}
+
+export function PrepareSync(arg1) {
+  return window['go']['app']['App']['PrepareSync'](arg1);
 }
 
 export function PutDraft(arg1) {
@@ -132,6 +188,14 @@ export function SaveLayout(arg1) {
 
 export function Search(arg1) {
   return window['go']['app']['App']['Search'](arg1);
+}
+
+export function SetGitRemote(arg1) {
+  return window['go']['app']['App']['SetGitRemote'](arg1);
+}
+
+export function TrustRepository(arg1) {
+  return window['go']['app']['App']['TrustRepository'](arg1);
 }
 
 export function VerifyRendererTools(arg1) {

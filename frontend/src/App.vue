@@ -8,6 +8,8 @@ import SourceEditor from './features/editor/SourceEditor.vue'
 import MarkdownPreview from './features/preview/MarkdownPreview.vue'
 import VisualPreview from './features/preview/VisualPreview.vue'
 import RendererSettings from './features/preview/RendererSettings.vue'
+import GitPanel from './features/git/GitPanel.vue'
+import { useGit } from './features/git/store'
 import { diagramEngine, visualEngine } from './features/preview/formats'
 import SearchDialog from './features/search/SearchDialog.vue'
 import NoteLinks from './features/search/NoteLinks.vue'
@@ -15,6 +17,11 @@ import { useIndexStatus } from './features/search/indexStatus'
 
 const store = useWorkspace()
 const { active, recent, tabs, activeKey, current, selectedFolder, sidebarWidth, error, notice, recovery, switching } = storeToRefs(store)
+const git = useGit()
+const { settings: gitSettings, status: gitStatus } = storeToRefs(git)
+const gitOpen = ref(false)
+const gitDirty = computed(() => tabs.value.filter(tab => tab.dirty || tab.saving || tab.uncertain))
+const documentMode = computed(() => gitSettings.value?.readOnly ? 'read' : current.value?.mode)
 const editor = useTemplateRef('editor')
 const preview = useTemplateRef('preview')
 const dialog = useTemplateRef('dialog')
@@ -32,7 +39,11 @@ const canInsertChoice = computed(() => wikiChoice.value?.tabKey === current.valu
   current.value && !current.value.base.readOnly && new Set(choices.value.map(item => item.node.path)).size > 1)
 const { status: indexStatus, snapshot: refreshIndex } = useIndexStatus(computed(() => active.value?.sessionId ?? ''))
 const previewEpoch = computed(() => renderEpoch.value + (indexStatus.value?.generation ?? 0))
-watch(() => active.value?.sessionId, () => { rendererSettingsOpen.value = false })
+watch(() => active.value?.sessionId, id => {
+  rendererSettingsOpen.value = false
+  gitOpen.value = false
+  git.bind(id ?? '')
+})
 const indexLabel = computed(() => {
   if (!active.value) return 'Папка не выбрана'
   if (!active.value.fts5) return 'SQLite FTS5 недоступен'
@@ -292,6 +303,7 @@ async function indexAction(rebuild: boolean) {
 }
 
 async function create(folder: boolean) {
+  if (gitSettings.value?.readOnly) return
   if (!active.value || switching.value) return
   const ref = store.sessionRef()
   const parentId = selectedFolder.value || active.value.rootId
@@ -313,6 +325,7 @@ async function create(folder: boolean) {
 }
 
 async function save() {
+  if (gitSettings.value?.readOnly) return
   const tab = current.value
   if (!tab) return
   if (tab.base.eol === 'MIXED' && tab.dirty) {
@@ -329,6 +342,7 @@ async function save() {
 }
 
 async function importImage(file?: File) {
+  if (gitSettings.value?.readOnly) return
   const tab = current.value
   if (!tab || tab.base.readOnly || tab.missing || !/\.m(?:d|arkdown)$/i.test(tab.path)) return
   if (file && file.size > 25 * 1024 * 1024) {
@@ -407,9 +421,14 @@ function resizeFromPointer(event: PointerEvent) {
 }
 
 function keys(event: KeyboardEvent) {
-  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value) return
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value) return
   const tab = current.value
   switch (event.code) {
+    case 'KeyG':
+      if (!event.shiftKey || !active.value) break
+      event.preventDefault()
+      gitOpen.value = true
+      break
     case 'KeyK':
     case 'KeyP':
     case 'KeyF':
@@ -453,6 +472,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', store.checkDisk)
   store.clear()
 })
+
 </script>
 
 <template>
@@ -463,6 +483,9 @@ onBeforeUnmount(() => {
       <button v-if="active?.fts5" class="button global-search" aria-label="Поиск" title="Ctrl+K" @click="searchMode = 'search'">Поиск <kbd>Ctrl+K</kbd></button>
       <div class="top-actions">
         <button v-if="active" class="ghost" :aria-pressed="explorerOpen" @click="explorerOpen = !explorerOpen">Файлы</button>
+        <button v-if="active" class="ghost git-toggle" aria-label="Git" title="Ctrl+Shift+G" @click="gitOpen = true">
+          Git<span v-if="gitStatus"> · {{ gitStatus.branch || 'Detached HEAD' }}</span>
+        </button>
         <button v-if="active" class="ghost" @click="rendererSettingsOpen = true">Рендереры</button>
         <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="recoveryOpen = !recoveryOpen; if (recoveryOpen) store.loadRecovery()">
           Восстановление<span v-if="recoveryCount"> · {{ recoveryCount }}</span>
@@ -477,6 +500,9 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="notice" class="message global-message" role="status">
       <span>{{ notice }}</span><button class="ghost" aria-label="Скрыть уведомление" @click="notice = ''">×</button>
+    </div>
+    <div v-if="gitSettings?.readOnly" class="message error global-message" role="alert">
+      <span>Запись приостановлена после Pull. Проверьте рабочую папку и обновите статус Git.</span>
     </div>
 
     <main v-if="!active" class="welcome">
@@ -562,15 +588,15 @@ onBeforeUnmount(() => {
             <span class="document-path">{{ current.path }}</span>
             <div class="row-actions">
               <button v-if="active.fts5" class="ghost" :aria-expanded="noteLinksOpen" @click="noteLinksOpen = !noteLinksOpen">Сведения</button>
-              <div v-if="!current.base.readOnly" class="segment" aria-label="Режим документа">
+              <div v-if="!current.base.readOnly && !gitSettings?.readOnly" class="segment" aria-label="Режим документа">
                 <button :aria-pressed="current.mode === 'read'" @click="setMode('read')">Чтение</button>
                 <button :aria-pressed="current.mode === 'edit'" title="Ctrl+E" @click="setMode('edit')">Правка</button>
                 <button class="split-mode" :aria-pressed="current.mode === 'split'" @click="setMode('split')">Рядом</button>
               </div>
               <button v-else-if="current.mode !== 'read'" class="ghost" @click="setMode('read')">Чтение</button>
-              <button v-if="!current.base.readOnly && /\.m(?:d|arkdown)$/i.test(current.path)" class="ghost attachment-button" @click="importImage()">Вставить изображение</button>
+              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && /\.m(?:d|arkdown)$/i.test(current.path)" class="ghost attachment-button" @click="importImage()">Вставить изображение</button>
               <button
-                v-if="!current.base.readOnly" class="button primary" title="Ctrl+S"
+                v-if="!current.base.readOnly && !gitSettings?.readOnly" class="button primary" title="Ctrl+S"
                 :disabled="!current.dirty || current.saving || !!current.disk || current.missing || current.uncertain"
                 @click="save"
               >{{ current.saving ? 'Сохранение…' : 'Сохранить' }}</button>
@@ -609,15 +635,15 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="document-body">
-          <div class="panes" :class="'mode-' + current.mode">
+          <div class="panes" :class="'mode-' + documentMode">
             <SourceEditor
-              v-if="current.mode !== 'read'" :key="current.key" ref="editor"
+              v-if="documentMode !== 'read'" :key="current.key" ref="editor"
               :state="editorState" :scroll="current.editorScroll" :tab-key="current.key"
               @update="(state, changed) => current && store.updateEditor(current, state, changed)"
               @position="(key, scroll) => store.rememberScroll(key, 'editorScroll', scroll)"
               @paste-image="importImage"
             />
-            <div v-if="current.mode !== 'edit' && currentDiagram" class="preview-scroll">
+            <div v-if="documentMode !== 'edit' && currentDiagram" class="preview-scroll">
               <article class="document">
                 <VisualPreview
                   :key="current.key" :engine="currentDiagram" :source="content" :label="current.path"
@@ -628,7 +654,7 @@ onBeforeUnmount(() => {
               </article>
             </div>
             <MarkdownPreview
-              v-else-if="current.mode !== 'edit'" :key="current.key" ref="preview"
+              v-else-if="documentMode !== 'edit'" :key="current.key" ref="preview"
               :text="content" :source="!/\.m(?:d|arkdown)$/i.test(current.path)"
               :session-id="active.sessionId" :file-id="current.fileId" :scroll="current.previewScroll" :tab-key="current.key"
               :revision="current.base.revision" :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
@@ -666,6 +692,11 @@ onBeforeUnmount(() => {
     <RendererSettings
       v-if="active && rendererSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
       @close="rendererSettingsOpen = false" @changed="renderEpoch++"
+    />
+    <GitPanel
+      v-if="active && gitOpen" :key="active.sessionId" :session-id="active.sessionId"
+      :file-id="inspectedImage?.id || current?.fileId || ''" :dirty="gitDirty"
+      @close="gitOpen = false" @refresh="store.reconcileAfterGit" @restored="node => { store.reconcileAfterGit(); openNode(node) }"
     />
     <dialog ref="dialog" class="dialog" aria-labelledby="modal-title" @cancel.prevent="answer('cancel')">
       <form v-if="modal" @submit.prevent="answer('primary')">

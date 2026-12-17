@@ -53,6 +53,14 @@ func (w *Workspace) ReadAsset(id, expected string) (Asset, error) {
 	if err != nil {
 		return Asset{}, err
 	}
+	return rasterAsset(data, rev)
+}
+
+func RasterAsset(data []byte) (Asset, error) {
+	return rasterAsset(data, revision(data))
+}
+
+func rasterAsset(data []byte, rev string) (Asset, error) {
 	config, kind, err := imageInfo(data)
 	if err != nil {
 		return Asset{}, err

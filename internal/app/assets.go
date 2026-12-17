@@ -60,6 +60,9 @@ func (a *App) ImportImage(req ImportRequest) Result[ImportResponse] {
 		selected = name
 	}
 	return within(a, req.SessionRef, func(s *active) (ImportResponse, error) {
+		if err := s.allowVaultWrite(); err != nil {
+			return ImportResponse{}, err
+		}
 		var data []byte
 		var err error
 		if selected != "" {
