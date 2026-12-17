@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import type { EditorState } from '@codemirror/state'
 import { bindings, BridgeError, call, explanation, type app, type session, type vault } from '../../bridge'
 import { makeEditorState } from '../editor/editorState'
+import { isMarkdown } from '../preview/formats'
 import { app as models } from '../../../wailsjs/go/models'
 
 export interface Tab {
@@ -12,7 +13,7 @@ export interface Tab {
   base: vault.Document
   editSeq: number
   dirty: boolean
-  mode: 'read' | 'edit' | 'split'
+  mode: 'read' | 'edit' | 'split' | 'live'
   saving: boolean
   missing: boolean
   uncertain: boolean
@@ -112,7 +113,8 @@ export const useWorkspace = defineStore('workspace', () => {
       for (const saved of response.session.layout.tabs) {
         const tab = await openFile(saved.fileId)
         if (!tab) continue
-        if (!tab.base.readOnly && (saved.mode === 'edit' || saved.mode === 'split')) tab.mode = saved.mode
+        if (!tab.base.readOnly && (saved.mode === 'edit' || saved.mode === 'split' ||
+          (saved.mode === 'live' && isMarkdown(tab.path)))) tab.mode = saved.mode
         tab.editorScroll = saved.editorScroll
         tab.previewScroll = saved.previewScroll
       }
@@ -409,7 +411,7 @@ export const useWorkspace = defineStore('workspace', () => {
       tab.error = 'Сначала сохраните или закройте текущие правки этой заметки.'
       return
     }
-    tab.mode = 'edit'
+    if (tab.mode !== 'live') tab.mode = 'edit'
     tab.editSeq = Math.max(tab.editSeq, entry.draft.editSeq) + 1
     tab.dirty = true
     if (entry.status === 'conflict') {

@@ -6,8 +6,20 @@ type PreviewEnvironment = { diagrams: FencePreview[] }
 
 const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false })
 
-function internal(value: string) {
+export function isInternalLink(value: string) {
   return value !== '' && !value.startsWith('/') && !/^[a-z][a-z0-9+.-]*:/i.test(value)
+}
+
+export function markdownLinkTarget(value: string) {
+  return markdown.normalizeLink(markdown.utils.unescapeAll(value))
+}
+
+export function readWikiLink(raw: string) {
+  if (raw.includes('\n')) return
+  const pipe = raw.indexOf('|')
+  const target = (pipe >= 0 ? raw.slice(0, pipe) : raw).trim()
+  if (!isInternalLink(target) || target.includes('[') || target.includes(']')) return
+  return { target, label: pipe >= 0 ? raw.slice(pipe + 1).trim() : '' }
 }
 
 markdown.inline.ruler.before('link', 'atlas_comment', (state, silent) => {
@@ -25,12 +37,9 @@ markdown.inline.ruler.before('link', 'atlas_wiki', (state, silent) => {
   const start = state.pos + (startsImage ? 3 : 2)
   const end = state.src.indexOf(']]', start)
   if (end < start || end - start > 2048 || end + 2 > state.posMax) return false
-  const raw = state.src.slice(start, end)
-  if (raw.includes('\n')) return false
-  const pipe = raw.indexOf('|')
-  const target = (pipe >= 0 ? raw.slice(0, pipe) : raw).trim()
-  const label = pipe >= 0 ? raw.slice(pipe + 1).trim() : ''
-  if (!internal(target) || target.includes('[') || target.includes(']')) return false
+  const link = readWikiLink(state.src.slice(start, end))
+  if (!link) return false
+  const { target, label } = link
   if (!silent) {
     const token = state.push('atlas_wiki', '', 0)
     token.content = label || target
@@ -66,14 +75,14 @@ export function slug(value: string) {
 
 markdown.renderer.rules.link_open = (tokens, index) => {
   const href = String(tokens[index].attrGet('href') ?? '')
-  if (!internal(href)) return '<span class="external-reference">'
+  if (!isInternalLink(href)) return '<span class="external-reference">'
   return '<button type="button" class="document-link" data-target="' + markdown.utils.escapeHtml(href) + '">'
 }
 
 markdown.renderer.rules.link_close = (tokens, index) => {
   for (let i = index - 1; i >= 0; i--) {
     if (tokens[i].type !== 'link_open') continue
-    return internal(String(tokens[i].attrGet('href') ?? '')) ? '</button>' : '</span>'
+    return isInternalLink(String(tokens[i].attrGet('href') ?? '')) ? '</button>' : '</span>'
   }
   return '</span>'
 }
@@ -82,7 +91,7 @@ markdown.renderer.rules.image = (tokens, index) => {
   const token = tokens[index]
   const target = String(token.attrGet('src') ?? '')
   const label = markdown.utils.escapeHtml(token.content || 'Изображение')
-  const engine = internal(target) && visualEngine(target)
+  const engine = isInternalLink(target) && visualEngine(target)
   if (engine !== 'image' && engine !== 'svg') {
     return '<span class="asset-label">Изображение: ' + label + '</span>'
   }

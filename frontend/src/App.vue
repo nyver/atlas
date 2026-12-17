@@ -10,7 +10,7 @@ import VisualPreview from './features/preview/VisualPreview.vue'
 import RendererSettings from './features/preview/RendererSettings.vue'
 import GitPanel from './features/git/GitPanel.vue'
 import { useGit } from './features/git/store'
-import { diagramEngine, visualEngine } from './features/preview/formats'
+import { diagramEngine, isMarkdown, visualEngine } from './features/preview/formats'
 import SearchDialog from './features/search/SearchDialog.vue'
 import NoteLinks from './features/search/NoteLinks.vue'
 import { useIndexStatus } from './features/search/indexStatus'
@@ -29,7 +29,12 @@ const git = useGit()
 const { settings: gitSettings, status: gitStatus } = storeToRefs(git)
 const gitOpen = ref(false)
 const gitDirty = computed(() => tabs.value.filter(tab => tab.dirty || tab.saving || tab.uncertain))
-const documentMode = computed(() => gitSettings.value?.readOnly ? 'read' : current.value?.mode)
+const documentMode = computed(() => {
+  const tab = current.value
+  if (gitSettings.value?.readOnly || (tab?.mode === 'live' && (tab.base.readOnly || !isMarkdown(tab.path)))) return 'read'
+  return tab?.mode
+})
+const showPreview = computed(() => documentMode.value === 'read' || documentMode.value === 'split')
 const editor = useTemplateRef('editor')
 const preview = useTemplateRef('preview')
 const dialog = useTemplateRef('dialog')
@@ -46,6 +51,12 @@ const searchMode = ref<'search' | 'names' | 'filters'>()
 const noteLinksOpen = ref(false)
 const choices = ref<app.LinkedTarget[]>([])
 const wikiChoice = ref<{ tabKey: string; fragment: string }>()
+let linkRequest = 0
+watch([() => active.value?.sessionId, activeKey], () => {
+  linkRequest++
+  choices.value = []
+  wikiChoice.value = undefined
+}, { flush: 'sync' })
 const canInsertChoice = computed(() => wikiChoice.value?.tabKey === current.value?.key &&
   current.value && !current.value.base.readOnly && new Set(choices.value.map(item => item.node.path)).size > 1)
 const { status: indexStatus, snapshot: refreshIndex } = useIndexStatus(computed(() => active.value?.sessionId ?? ''))
@@ -268,25 +279,27 @@ async function openNode(node: vault.Node, line = 0) {
 async function follow(target: string, wiki = false) {
   const from = current.value
   if (!from) return
+  const request = ++linkRequest
   choices.value = []
   wikiChoice.value = undefined
   const [file, fragment] = target.split('#', 2)
   const ref = store.sessionRef()
+  const stillCurrent = () => request === linkRequest && active.value?.sessionId === ref.sessionId && current.value?.key === from.key
   try {
     if (!active.value?.fts5 && !wiki) {
       if (file) {
         const node = await call(() => bindings.ResolveLink({ ...ref, fromId: from.fileId, target }))
-        if (active.value?.sessionId !== ref.sessionId || current.value?.key !== from.key) return
+        if (!stillCurrent()) return
         await openNode(node)
       }
       if (fragment) {
         await nextTick()
-        preview.value?.heading(decodeURIComponent(fragment))
+        showHeading(decodeURIComponent(fragment))
       }
       return
     }
     const resolution = await call(() => bindings.ResolveDocumentLink({ ...ref, fromId: from.fileId, target, wiki }))
-    if (active.value?.sessionId !== ref.sessionId || current.value?.key !== from.key) return
+    if (!stillCurrent()) return
     if (resolution.state === 'ambiguous') {
       choices.value = resolution.candidates
       if (wiki) wikiChoice.value = { tabKey: from.key, fragment: fragment ? '#' + fragment : '' }
@@ -295,17 +308,22 @@ async function follow(target: string, wiki = false) {
     const choice = resolution.candidates[0]
     if (choice) {
       if (resolution.state === 'missing_anchor') notice.value = 'Раздел отсутствует. Открыта заметка.'
-      await openReference(choice.node.id, choice.revision, choice.line)
+      await openReference(choice.node.id, choice.revision, choice.line, undefined, false, stillCurrent)
       if (choice.line === 0 && fragment && !choice.revision) {
         await nextTick()
-        preview.value?.heading(decodeURIComponent(fragment))
+        if (current.value?.fileId === choice.node.id) showHeading(decodeURIComponent(fragment))
       }
     } else {
       notice.value = resolution.state === 'blocked' ? 'Путь недоступен в текущей базе.' : 'Цель ссылки отсутствует.'
     }
   } catch (reason) {
-    error.value = explanation(reason)
+    if (stillCurrent()) error.value = explanation(reason)
   }
+}
+
+function showHeading(fragment: string) {
+  if (documentMode.value === 'live') editor.value?.heading(fragment)
+  else preview.value?.heading(fragment)
 }
 
 async function insertExactChoice(choice: app.LinkedTarget) {
@@ -317,7 +335,7 @@ async function insertExactChoice(choice: app.LinkedTarget) {
   let shared = 0
   while (shared < parent.length && parent[shared] === target[shared]) shared++
   const relative = '../'.repeat(parent.length - shared) + target.slice(shared).map(encodeURIComponent).join('/')
-  author.mode = 'edit'
+  if (author.mode !== 'live') author.mode = 'edit'
   await nextTick()
   if (current.value?.key !== author.key) return
   editor.value?.insert('[[' + relative + context.fragment + ']]')
@@ -329,25 +347,25 @@ async function goToLine(line: number, saved = true) {
   const tab = current.value
   if (!tab || line < 1) return
   if (tab.dirty && saved) notice.value = 'Номер строки относится к сохранённой версии.'
-  tab.mode = 'edit'
+  if (tab.mode !== 'live') tab.mode = 'edit'
   await nextTick()
   if (current.value?.key === tab.key) editor.value?.reveal(line)
 }
 
-async function openReference(fileId: string, revision: string, line: number, query?: string, namesOnly = false) {
+async function openReference(fileId: string, revision: string, line: number, query?: string, namesOnly = false, stillCurrent = () => true) {
   const ref = store.sessionRef()
   try {
     const checked = await call(() => bindings.OpenIndexed({
       ...ref, fileId, revision, line, query: query ?? '', namesOnly, searchResult: query !== undefined,
     }))
-    if (ref.sessionId !== active.value?.sessionId) return
+    if (ref.sessionId !== active.value?.sessionId || !stillCurrent()) return
     searchMode.value = undefined
     choices.value = []
     recoveryOpen.value = false
     await openNode(checked.node, checked.line)
     if (checked.changed) notice.value = 'Файл изменился. Открыто совпадение в текущей версии.'
   } catch (reason) {
-    error.value = explanation(reason)
+    if (ref.sessionId === active.value?.sessionId && stillCurrent()) error.value = explanation(reason)
   }
 }
 
@@ -406,7 +424,7 @@ async function save() {
 async function importImage(file?: File) {
   if (gitSettings.value?.readOnly) return
   const tab = current.value
-  if (!tab || tab.base.readOnly || tab.missing || !/\.m(?:d|arkdown)$/i.test(tab.path)) return
+  if (!tab || tab.base.readOnly || tab.missing || !isMarkdown(tab.path)) return
   if (file && file.size > 25 * 1024 * 1024) {
     error.value = 'Изображение больше 25 МиБ.'
     return
@@ -466,10 +484,13 @@ function restore(entry: vault.DraftEntry) {
 
 function setMode(mode: Tab['mode']) {
   const tab = current.value
-  if (!tab || (mode !== 'read' && tab.base.readOnly)) return
+  if (!tab || (mode !== 'read' && (tab.base.readOnly || gitSettings.value?.readOnly))) return
+  if (mode === 'live' && !isMarkdown(tab.path)) return
   inspectedImage.value = undefined
   tab.mode = mode
-  if (mode !== 'read') void nextTick(() => editor.value?.focus())
+  if (mode !== 'read') void nextTick(() => {
+    if (current.value?.key === tab.key && documentMode.value === mode) editor.value?.focus()
+  })
 }
 
 function resizeSidebar(width: number) {
@@ -543,7 +564,7 @@ async function navigateCitation(citation: app.CitationResponse) {
   if (!tab || ref.sessionId !== active.value?.sessionId || current.value?.key !== tab.key) return
   inspectedImage.value = undefined
   if (window.matchMedia('(max-width: 1160px)').matches) assistantOpen.value = false
-  if (!tab.base.readOnly) tab.mode = 'edit'
+  if (!tab.base.readOnly && tab.mode !== 'live') tab.mode = 'edit'
   await nextTick()
   if (!editor.value?.revealRange(line, column, source.text)) await goToLine(line)
 }
@@ -740,10 +761,11 @@ onBeforeUnmount(() => {
               <div v-if="!current.base.readOnly && !gitSettings?.readOnly" class="segment" aria-label="Режим документа">
                 <button :aria-pressed="current.mode === 'read'" @click="setMode('read')">Чтение</button>
                 <button :aria-pressed="current.mode === 'edit'" title="Ctrl+E" @click="setMode('edit')">Правка</button>
+                <button v-if="isMarkdown(current.path)" :aria-pressed="current.mode === 'live'" @click="setMode('live')">Живой предпросмотр</button>
                 <button class="split-mode" :aria-pressed="current.mode === 'split'" @click="setMode('split')">Рядом</button>
               </div>
               <button v-else-if="current.mode !== 'read'" class="ghost" @click="setMode('read')">Чтение</button>
-              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && /\.m(?:d|arkdown)$/i.test(current.path)" class="ghost attachment-button" @click="importImage()">Вставить изображение</button>
+              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost attachment-button" @click="importImage()">Вставить изображение</button>
               <button
                 v-if="!current.base.readOnly && !gitSettings?.readOnly" class="button primary" title="Ctrl+S"
                 :disabled="!current.dirty || current.saving || !!current.disk || current.missing || current.uncertain"
@@ -787,12 +809,12 @@ onBeforeUnmount(() => {
           <div class="panes" :class="'mode-' + documentMode">
             <SourceEditor
               v-if="documentMode !== 'read'" :key="current.key" ref="editor"
-              :state="editorState" :scroll="current.editorScroll" :tab-key="current.key"
+              :state="editorState" :scroll="current.editorScroll" :tab-key="current.key" :live="documentMode === 'live'"
               @update="(state, changed) => current && store.updateEditor(current, state, changed)"
               @position="(key, scroll) => store.rememberScroll(key, 'editorScroll', scroll)"
-              @paste-image="importImage"
+              @paste-image="importImage" @link="follow"
             />
-            <div v-if="documentMode !== 'edit' && currentDiagram" class="preview-scroll">
+            <div v-if="showPreview && currentDiagram" class="preview-scroll">
               <article class="document">
                 <VisualPreview
                   :key="current.key" :engine="currentDiagram" :source="content" :label="current.path"
@@ -803,8 +825,8 @@ onBeforeUnmount(() => {
               </article>
             </div>
             <MarkdownPreview
-              v-else-if="documentMode !== 'edit'" :key="current.key" ref="preview"
-              :text="content" :source="!/\.m(?:d|arkdown)$/i.test(current.path)"
+              v-else-if="showPreview" :key="current.key" ref="preview"
+              :text="content" :source="!isMarkdown(current.path)"
               :session-id="active.sessionId" :file-id="current.fileId" :scroll="current.previewScroll" :tab-key="current.key"
               :revision="current.base.revision" :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
               @position="(key, scroll) => store.rememberScroll(key, 'previewScroll', scroll)"

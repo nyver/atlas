@@ -141,6 +141,40 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .source-editor .cm-content { padding: 16px 0; }
 .source-editor .cm-line { padding-inline: 12px 22px; }
 .source-editor .cm-gutters { background: var(--nav); border-color: var(--border); color: var(--muted); }
+.source-editor .live-preview .cm-scroller { font: 16px/1.65 "Segoe UI", sans-serif; }
+.live-preview .cm-content { width: min(100%, 910px); margin-inline: auto; }
+.source-editor .live-preview .cm-content { padding: 26px 0 44px; }
+.source-editor .live-preview .cm-line { padding-inline: clamp(16px, 4vw, 52px); }
+.live-preview .cm-gutters { display: none; }
+.live-preview .cm-line.live-heading { font-weight: 650; }
+.live-preview .cm-line.live-h1 { font-size: 30px; line-height: 1.35; }
+.live-preview .cm-line.live-h2 { font-size: 23px; line-height: 1.45; }
+.live-preview .cm-line.live-h3 { font-size: 19px; line-height: 1.5; }
+.live-preview .cm-line.live-h4 { font-size: 17px; }
+.live-preview .live-emphasis { font-style: italic; }
+.live-preview .live-strong { font-weight: 650; }
+.live-preview .live-strike { text-decoration: line-through; }
+.live-preview .live-inline-code, .live-preview .live-code-block {
+  font-family: Consolas, monospace;
+  background: var(--nav);
+}
+.live-preview .live-inline-code { border-radius: 4px; }
+.live-preview .live-quote { border-inline-start: 3px solid var(--border); }
+.live-preview .live-callout { background: var(--selected); border-inline-start-color: var(--accent); }
+.live-preview .live-callout-title { color: var(--accent); font-weight: 650; }
+.live-preview .live-document-link { color: var(--accent); text-decoration: underline; }
+.live-preview .live-external-reference { color: var(--muted); }
+.live-table, .live-properties, .live-properties-error { margin-inline: clamp(16px, 4vw, 52px); }
+.live-table { overflow-x: auto; }
+.live-table table { border-collapse: collapse; width: 100%; }
+.live-table th, .live-table td { border: 1px solid var(--border); padding: 4px 10px; text-align: start; white-space: pre-wrap; }
+.live-table th { background: var(--nav); }
+.live-properties { padding: 0 0 10px; border-bottom: 1px solid var(--border); font-size: 14px; }
+.live-properties button { margin-inline-start: 14px; }
+.live-properties dl { display: grid; grid-template-columns: minmax(0, 115px) minmax(0, 1fr); gap: 5px 12px; }
+.live-properties dt { color: var(--muted); }
+.live-properties dd { margin: 0; overflow-wrap: anywhere; }
+.live-properties-error { color: var(--muted); font-size: 14px; }
 .preview-scroll { overflow: auto; min-height: 0; }
 .document { max-width: 910px; margin: auto; padding: 26px clamp(20px, 4vw, 60px) 44px; font-size: 16px; line-height: 26px; overflow-wrap: anywhere; }
 .document h1 { font-size: 30px; letter-spacing: -.02em; line-height: 1.2; margin: 12px 0 18px; }

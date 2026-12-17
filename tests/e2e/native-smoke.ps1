@@ -1,5 +1,5 @@
 param(
-    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly,
+    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly,
     [int]$Width = 0, [int]$Height = 0,
     [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion,
     [string]$PreviousInstaller, [string]$UpgradeInstaller, [string]$CleanInstaller, [switch]$RequireCleanEnvironment
@@ -229,6 +229,25 @@ function Start-AtlasTest([string]$Executable, [string]$Directory) {
     @{ Process = $running; Handle = $handle; UI = [System.Windows.Automation.AutomationElement]::FromHandle($handle) }
 }
 
+function Read-EditorText($Editor) {
+    $pattern = $null
+    if ($Editor.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+        return $pattern.DocumentRange.GetText(-1)
+    }
+    if ($Editor.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+        return $pattern.Current.Value
+    }
+    throw 'The editor text is unavailable through UI Automation'
+}
+
+function Send-EditorKeys($Editor, [string[]]$Keys) {
+    if (-not [AtlasSmokeWindow]::Focus($mainHandle)) { throw 'The test window could not receive keyboard input' }
+    $Editor.SetFocus()
+    foreach ($key in $Keys) {
+        [System.Windows.Forms.SendKeys]::SendWait($key)
+    }
+}
+
 function Install-AtlasTest([string]$Package, [string]$Directory) {
     $file = Get-Item -LiteralPath $Package
     $sumFile = Join-Path $file.DirectoryName 'SHA256SUMS.txt'
@@ -303,6 +322,20 @@ $testCredentials = @()
 try {
     New-Item -ItemType Directory -Path $root, $profilePath | Out-Null
     Copy-Item -LiteralPath (Resolve-Path -LiteralPath 'tests/fixtures/training').Path -Destination $vaultPath -Recurse
+    if ($LivePreviewOnly) {
+        $liveNote = Join-Path $vaultPath '01 Live Preview.md'
+        $fixture = @(
+            '---', 'kind: pattern', 'aliases: [DLQ, Очередь]', '---', '# Очередь необработанных сообщений', '',
+            '[[00 Главная|Каталог]]', '', '> [!note] Задача', '> Изолировать необработанные сообщения.', '', 'Конец.'
+        ) -join "`r`n"
+        [IO.File]::WriteAllText($liveNote, $fixture + "`r`n", [Text.UTF8Encoding]::new($true))
+        [IO.File]::WriteAllText((Join-Path $vaultPath '02 Broken YAML.md'), "---`nkind: [unclosed`n---`n# Текст`n")
+        $paragraph = ('Plain text for the scrolling test. ' * 14) + "`n`n"
+        foreach ($size in @(8KB, 5MB)) {
+            $content = $paragraph * [Math]::Floor(($size - 256) / $paragraph.Length)
+            [IO.File]::WriteAllText((Join-Path $vaultPath ("Size $size.md")), "# Sample`n`n" + $content + "Tail.`n")
+        }
+    }
     if ($VisualOnly) {
         if (-not $Java -or -not $PlantUML -or -not $PlantUMLVersion) { throw 'T08 requires Java, PlantUML and PlantUMLVersion' }
         $network = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -394,6 +427,69 @@ invalid declaration xx
     Wait-For { Find-UI 'Решение о периоде' ([System.Windows.Automation.ControlType]::Button) } 'The selected Markdown fixture did not appear in WebView2' | Out-Null
     if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'Viewing changed the fixture' }
     'PASS native WebView2 -> Wails -> Go -> NTFS read and T01 hashes'
+
+    if ($LivePreviewOnly) {
+        $edit = [System.Windows.Automation.ControlType]::Edit
+        $text = [System.Windows.Automation.ControlType]::Text
+        $liveLabel = 'Живой предпросмотр заметки'
+        Click-UI '01 Live Preview.md'
+        Wait-For { Find-UI '01 Live Preview.md' $text } 'The live preview fixture did not open' | Out-Null
+        Click-UI 'Живой предпросмотр'
+        $editor = Wait-For { Find-UI $liveLabel $edit } 'The live editor did not appear'
+        Send-EditorKeys $editor @('^{END}')
+        Wait-For {
+            $propertiesButton = Find-UI 'Править YAML' ([System.Windows.Automation.ControlType]::Button)
+            if ($propertiesButton) { $propertiesButton } else { Send-EditorKeys $editor @('^{END}') }
+        } 'YAML properties did not appear' | Out-Null
+        foreach ($label in 'Очередь необработанных сообщений', 'Каталог', 'Задача', 'DLQ, Очередь') {
+            Wait-For { (Read-EditorText $editor).Contains($label) -or (Find-UI $label $text) } "Live preview text missing: $label" | Out-Null
+        }
+        Click-UI 'Править YAML'
+        Wait-For { (Read-EditorText $editor).Contains('kind: pattern') } 'The YAML command did not reveal the source' | Out-Null
+        Send-EditorKeys $editor @('^{END}', 'Atlas native live preview')
+        Click-UI 'Сохранить'
+        Wait-For { [IO.File]::ReadAllText($liveNote).Contains("Конец.`r`nAtlas native live preview") } 'The live editor did not save its text' | Out-Null
+        $bytes = [IO.File]::ReadAllBytes($liveNote)
+        if ([BitConverter]::ToString($bytes, 0, 3) -ne 'EF-BB-BF' -or [Text.Encoding]::UTF8.GetString($bytes) -match '(?<!\r)\n') {
+            throw 'The live editor changed the BOM or CRLF convention'
+        }
+        Wait-For { Find-UI 'Сохранено' $text } 'The live editor did not acknowledge the save' | Out-Null
+        'PASS native live formatting, keyboard navigation and Wails save preserving BOM and CRLF'
+
+        Click-UI 'Закрыть базу'
+        Wait-For { Find-UI 'Папка не выбрана' $text } 'Closing the live preview workspace did not finish' | Out-Null
+        Click-UI 'vault'
+        Wait-For { Find-UI $liveLabel $edit } 'The layout did not restore live preview' | Out-Null
+        Click-UI '02 Broken YAML.md'
+        Wait-For { Find-UI '02 Broken YAML.md' $text } 'The malformed YAML fixture did not open' | Out-Null
+        Click-UI 'Живой предпросмотр'
+        Wait-For { Find-UI 'Ошибка или неподдерживаемая конструкция в заголовке YAML.' $text } 'The YAML error was missing' | Out-Null
+        'PASS native layout restore and malformed YAML'
+
+        foreach ($size in @(8KB, 5MB)) {
+            Click-UI "Size $size.md"
+            Wait-For { Find-UI "Size $size.md" $text } 'The size fixture did not open' | Out-Null
+            foreach ($mode in @(@('Правка', 'Исходник заметки'), @('Живой предпросмотр', $liveLabel))) {
+                Click-UI $mode[0]
+                $editor = Wait-For { Find-UI $mode[1] $edit } 'The test editor did not appear'
+                Send-EditorKeys $editor @('^{HOME}')
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                [System.Windows.Forms.SendKeys]::SendWait('^{END}')
+                [System.Windows.Forms.SendKeys]::SendWait('atlas-latency')
+                Wait-For { (Read-EditorText $editor).Contains('atlas-latency') } 'Scrolling and editing the size fixture failed' | Out-Null
+                $watch.Stop()
+                [System.Windows.Forms.SendKeys]::SendWait('^z')
+                Wait-For { -not (Read-EditorText $editor).Contains('atlas-latency') } 'Undo failed in the size fixture' | Out-Null
+                "PASS native $($mode[0]), fixture near $size bytes, scroll and edit $($watch.ElapsedMilliseconds) ms"
+            }
+        }
+        Click-UI 'Закрыть базу'
+        Click-UI 'Отбросить выбранные'
+        Wait-For { Find-UI 'Папка не выбрана' $text } 'Closing the live preview fixture failed' | Out-Null
+        [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        if (-not $atlas.WaitForExit(8000)) { throw 'Atlas did not close normally' }
+        return
+    }
 
     if ($lifecycle) {
         $firstId = $opened[0].vaultId

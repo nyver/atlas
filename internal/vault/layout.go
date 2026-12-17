@@ -26,6 +26,7 @@ type savedTab struct {
 	Mode          string `json:"mode"`
 	PreviewScroll int    `json:"previewScroll"`
 	EditorScroll  int    `json:"editorScroll"`
+	LivePreview   bool   `json:"livePreview,omitempty"`
 }
 
 type layoutFile struct {
@@ -58,7 +59,11 @@ func (w *Workspace) ReadLayout() Layout {
 		if !validView(tab.Mode, tab.PreviewScroll, tab.EditorScroll) {
 			continue
 		}
-		result.Tabs = append(result.Tabs, ViewTab{node.ID, tab.Mode, tab.PreviewScroll, tab.EditorScroll})
+		mode := tab.Mode
+		if tab.LivePreview && mode == "edit" {
+			mode = "live"
+		}
+		result.Tabs = append(result.Tabs, ViewTab{node.ID, layoutMode(node, mode), tab.PreviewScroll, tab.EditorScroll})
 		if tab.Path == persisted.ActivePath {
 			result.ActiveID = node.ID
 		}
@@ -82,7 +87,11 @@ func (w *Workspace) WriteLayout(layout Layout) error {
 		if err != nil || !textNode(node) || !validView(tab.Mode, tab.PreviewScroll, tab.EditorScroll) {
 			continue
 		}
-		persisted.Tabs = append(persisted.Tabs, savedTab{node.Path, tab.Mode, tab.PreviewScroll, tab.EditorScroll})
+		saved := savedTab{Path: node.Path, Mode: layoutMode(node, tab.Mode), PreviewScroll: tab.PreviewScroll, EditorScroll: tab.EditorScroll}
+		if saved.Mode == "live" {
+			saved.Mode, saved.LivePreview = "edit", true
+		}
+		persisted.Tabs = append(persisted.Tabs, saved)
 		if node.ID == layout.ActiveID {
 			persisted.ActivePath = node.Path
 		}
@@ -95,5 +104,17 @@ func textNode(node Node) bool {
 }
 
 func validView(mode string, scroll, editor int) bool {
-	return (mode == "read" || mode == "edit" || mode == "split") && scroll >= 0 && editor >= 0
+	return (mode == "read" || mode == "edit" || mode == "split" || mode == "live") && scroll >= 0 && editor >= 0
+}
+
+func layoutMode(node Node, mode string) string {
+	if mode == "live" {
+		if node.ReadOnly {
+			return "read"
+		}
+		if node.Kind != "note" {
+			return "edit"
+		}
+	}
+	return mode
 }

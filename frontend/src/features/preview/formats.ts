@@ -1,6 +1,10 @@
 export type VisualEngine = 'image' | 'svg' | 'mermaid' | 'plantuml'
 export type DiagramEngine = 'mermaid' | 'plantuml'
 
+export function isMarkdown(path: string) {
+  return /\.m(?:d|arkdown)$/i.test(path)
+}
+
 export function visualEngine(path: string): VisualEngine | undefined {
   if (/\.svg$/i.test(path)) return 'svg'
   if (/\.(?:png|jpe?g|gif|webp)$/i.test(path)) return 'image'
