@@ -17,6 +17,10 @@ interface AssistantMock {
   finishRefine?: () => void
   holdConfirmation: boolean
   finishConfirmation?: () => void
+  clipboard: string[]
+  clipboardFailure: boolean
+  requests: number
+  requestId: string
   publish: (topic: string, sessionId: string, seq: number, text: string) => void
 }
 
@@ -41,10 +45,20 @@ async function setup(page: Page, external = false) {
     app.mock = {
       failure: false, seq: 0, status: 'running', text: '', questions: [], navigation: [], probes: 0,
       revision: 'r1', confirmations: [], cancellations: [], keys: [], refinements: [], holdRefine: false, holdConfirmation: false,
+      clipboard: [], clipboardFailure: false, requests: 0, requestId: 'request',
       publish: (topic, sessionId, seq, text) => {
-        events.get(topic)?.forEach(listener => listener({ sessionId, jobId: 'request', topic, seq, data: { text } }))
+        events.get(topic)?.forEach(listener => listener({ sessionId, jobId: app.mock.requestId, topic, seq, data: { text } }))
       },
     }
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          if (app.mock.clipboardFailure) throw new Error('clipboard unavailable')
+          app.mock.clipboard.push(text)
+        },
+      },
+    })
     const ok = (value: unknown) => ({ ok: true, value })
     const node = { id: 'note', path: '00 Главная.md', name: 'Главная', kind: 'note', readOnly: false }
     const document = { fileId: node.id, path: node.path, text: '# Учебная база\n\nТочный источник.\n',
@@ -109,7 +123,10 @@ async function setup(page: Page, external = false) {
         sources = request?.scope === 'selection' ? [{ ...source, draft: true }] : active.id === 'router' ? initialSources : [source]
         return plan()
       },
-      Send: () => ok({ requestId: 'request' }),
+      Send: () => {
+        app.mock.requestId = 'request' + ++app.mock.requests
+        return ok({ requestId: app.mock.requestId })
+      },
       CancelQuestion: request => {
         app.mock.cancellations.push(String(request?.planId))
         return ok({})
@@ -124,12 +141,14 @@ async function setup(page: Page, external = false) {
       },
       ConfirmQuestion: request => {
         app.mock.confirmations.push({ ...request })
+        app.mock.requestId = 'request' + ++app.mock.requests
+        const requestId = app.mock.requestId
         if (app.mock.holdConfirmation) {
-          return new Promise(resolve => { app.mock.finishConfirmation = () => resolve(ok({ requestId: 'request' })) })
+          return new Promise(resolve => { app.mock.finishConfirmation = () => resolve(ok({ requestId })) })
         }
-        return ok({ requestId: 'request' })
+        return ok({ requestId })
       },
-      AnswerSnapshot: () => ok({ requestId: 'request', seq: app.mock.seq, text: app.mock.text, status: app.mock.status,
+      AnswerSnapshot: request => ok({ requestId: request?.requestId, seq: app.mock.seq, text: app.mock.text, status: app.mock.status,
         citedIds: app.mock.status === 'complete' ? ['S1'] : [], unknownIds: app.mock.status === 'complete' ? ['S99'] : [],
         code: '', retryAfter: '', finishReason: '' }),
       OpenCitation: () => ok({ source, state: 'current', currentRevision: 'r1', line: 3, column: 1, endLine: 3, endColumn: 17, fileId: node.id }),
@@ -314,35 +333,114 @@ test('A7 cancels a stale selection and ignores a late refined preview', async ({
   expect(await page.evaluate(() => (window as unknown as MockWindow).mock.confirmations)).toHaveLength(0)
 })
 
-test('A8 builds a page outline and inserts it as one undoable edit', async ({ page }) => {
+test('A8 shows the exchange feed with distinct authors and copies messages', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 940 })
   await setup(page)
   await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
   const panel = page.getByRole('complementary', { name: 'Ассистент' })
-  await panel.getByRole('button', { name: 'Создать содержание' }).click()
   const question = panel.getByRole('textbox', { name: 'Вопрос' })
-  await expect(question).toHaveValue(/иерархическое оглавление/)
-  await expect(panel.getByLabel('Область')).toHaveValue('document')
+  await question.fill('Вопрос по учебной базе')
   await question.press('Enter')
-  await expect.poll(() => page.evaluate(() => (window as unknown as MockWindow).mock.questions[0]))
-    .toMatchObject({ scope: 'document', scopeId: 'note', overview: true })
+  await expect(panel.getByRole('button', { name: 'Остановить' })).toBeVisible()
   await page.evaluate(() => {
     const { mock } = window as unknown as MockWindow
     mock.seq = 1
     mock.status = 'complete'
-    mock.text = '- Учебная база [S1]\n  - Точный источник[S1]'
+    mock.text = 'Ответ модели со ссылкой [S1].'
     mock.publish('answer.done', 'session1', 1, '')
   })
-  const insert = panel.getByRole('button', { name: 'Вставить в документ' })
-  await expect(insert).toBeVisible()
-  await insert.click()
-  const content = page.locator('.cm-content')
-  await expect(content).toContainText('- Учебная база')
-  await expect(content).toContainText('Точный источник')
-  await expect(content).not.toContainText('[S1]')
-  await page.keyboard.press('Control+z')
-  await expect(content).not.toContainText('- Учебная база')
-  await expect(content).toContainText('Учебная база')
-  await page.keyboard.press('Control+y')
-  await expect(content).toContainText('- Учебная база')
+  const messages = panel.locator('.assistant-message')
+  await expect(messages).toHaveCount(2)
+  await expect(messages.nth(0)).toHaveClass(/assistant-message-user/)
+  await expect(messages.nth(0)).toContainText('Вопрос по учебной базе')
+  await expect(messages.nth(0).getByText('Вы', { exact: true })).toBeVisible()
+  await expect(messages.nth(1)).toHaveClass(/assistant-message-model/)
+  await expect(messages.nth(1).getByText('Ассистент', { exact: true })).toBeVisible()
+  await expect(messages.nth(1)).toContainText('Ответ модели со ссылкой')
+  await messages.nth(0).getByRole('button', { name: 'Копировать вопрос' }).click()
+  await messages.nth(1).getByRole('button', { name: 'Копировать ответ' }).click()
+  expect(await page.evaluate(() => (window as unknown as MockWindow).mock.clipboard)).toEqual([
+    'Вопрос по учебной базе', 'Ответ модели со ссылкой [S1].',
+  ])
+  await expect(question).toHaveValue('Вопрос по учебной базе')
+  await expect(messages).toHaveCount(2)
+  await page.evaluate(() => { (window as unknown as MockWindow).mock.clipboardFailure = true })
+  await messages.nth(1).getByRole('button', { name: 'Копировать ответ' }).click()
+  await expect(panel.getByRole('alert')).toHaveText('Не удалось скопировать сообщение.')
+  await expect(messages).toHaveCount(2)
+  await expect(question).toHaveValue('Вопрос по учебной базе')
+  expect(await page.evaluate(() => (window as unknown as MockWindow).mock.clipboard)).toHaveLength(2)
+})
+
+test('A9 manages session chats and keeps generation in the original chat', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 940 })
+  await setup(page)
+  await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: 'Ассистент' })
+  const question = panel.getByRole('textbox', { name: 'Вопрос' })
+  await question.fill('Вопрос первого чата')
+  await question.press('Enter')
+  await expect(panel.getByRole('button', { name: 'Остановить' })).toBeVisible()
+  await panel.getByRole('button', { name: 'Новый чат' }).click()
+  await expect(panel.locator('.assistant-message')).toHaveCount(0)
+  await expect(panel.getByLabel('Чат').locator('option:checked')).toHaveText('Новый чат')
+  await page.evaluate(() => {
+    const { mock } = window as unknown as MockWindow
+    mock.seq = 1
+    mock.text = 'Ответ в первом чате.'
+    mock.publish('answer.delta', 'session1', 1, 'Ответ в первом чате.')
+  })
+  await expect(panel.locator('.assistant-message')).toHaveCount(0)
+  await panel.getByLabel('Чат').selectOption({ label: 'Вопрос первого чата' })
+  await expect(panel.locator('.assistant-message-user')).toContainText('Вопрос первого чата')
+  await expect(panel.locator('.assistant-stream')).toHaveText('Ответ в первом чате.')
+  await page.evaluate(() => {
+    const { mock } = window as unknown as MockWindow
+    mock.seq = 2
+    mock.status = 'complete'
+    mock.text = 'Ответ в первом чате. [S1]'
+    mock.publish('answer.done', 'session1', 2, '')
+  })
+  await expect(panel.getByRole('button', { name: 'Остановить' })).toHaveCount(0)
+  await expect(panel.locator('.assistant-message-model')).toContainText('Ответ в первом чате.')
+  await expect(panel.getByLabel('Чат').locator('option')).toHaveCount(2)
+  await panel.getByLabel('Чат').selectOption({ label: 'Новый чат' })
+  await expect(panel.locator('.assistant-message')).toHaveCount(0)
+})
+
+test('A10 toggles fullscreen without losing the draft, scope or history', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 940 })
+  await setup(page)
+  await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: 'Ассистент' })
+  const question = panel.getByRole('textbox', { name: 'Вопрос' })
+  await question.fill('Вопрос до раскрытия')
+  await question.press('Enter')
+  await page.evaluate(() => {
+    const { mock } = window as unknown as MockWindow
+    mock.seq = 1
+    mock.status = 'complete'
+    mock.text = 'Ответ до раскрытия.'
+    mock.publish('answer.done', 'session1', 1, '')
+  })
+  await expect(panel.locator('.assistant-message')).toHaveCount(2)
+  await question.fill('Черновик перед раскрытием')
+  await panel.getByLabel('Область').selectOption('document')
+  await panel.getByRole('button', { name: 'Развернуть' }).click()
+  await expect(page.locator('.workspace')).toHaveClass(/assistant-fullscreen/)
+  await expect(page.locator('.assistant-resizer')).toBeHidden()
+  await expect(page.locator('.work-area')).toBeHidden()
+  const expanded = await panel.boundingBox()
+  expect(expanded?.width).toBeGreaterThan(1200)
+  await expect(question).toHaveValue('Черновик перед раскрытием')
+  await expect(panel.getByLabel('Область')).toHaveValue('document')
+  await expect(panel.locator('.assistant-message')).toHaveCount(2)
+  await panel.getByRole('button', { name: 'В колонку' }).click()
+  await expect(page.locator('.workspace')).not.toHaveClass(/assistant-fullscreen/)
+  await expect(page.locator('.assistant-resizer')).toBeVisible()
+  const side = await panel.boundingBox()
+  expect(side?.width).toBeLessThan(500)
+  await expect(question).toHaveValue('Черновик перед раскрытием')
+  await expect(panel.getByLabel('Область')).toHaveValue('document')
+  await expect(panel.locator('.assistant-message')).toHaveCount(2)
 })

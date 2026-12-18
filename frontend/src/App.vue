@@ -27,6 +27,7 @@ const { active, recent, tabs, activeKey, current, folders, selectedFolder, sideb
 const assistant = useAssistant()
 const { settings: assistantSettings } = storeToRefs(assistant)
 const assistantOpen = ref(false)
+const assistantFullscreen = ref(false)
 const assistantPanel = useTemplateRef('assistantPanel')
 const assistantToggle = useTemplateRef('assistantToggle')
 const git = useGit()
@@ -85,6 +86,7 @@ watch(() => active.value?.sessionId, id => {
   gitOpen.value = false
   git.bind(id ?? '')
   assistantOpen.value = false
+  assistantFullscreen.value = false
   assistant.bind(id ?? '')
 })
 const indexLabel = computed(() => {
@@ -463,15 +465,6 @@ async function insertExactChoice(choice: app.LinkedTarget) {
   editor.value?.insert('[[' + relative + context.fragment + ']]')
   choices.value = []
   wikiChoice.value = undefined
-}
-
-async function insertToc(text: string, path: string) {
-  const tab = current.value
-  if (!tab || tab.path !== path || tab.base.readOnly || !commitCurrentTable()) return
-  if (tab.mode !== 'live') tab.mode = 'edit'
-  await nextTick()
-  if (current.value?.key !== tab.key) return
-  editor.value?.insert(text)
 }
 
 async function goToLine(line: number, saved = true) {
@@ -865,7 +858,7 @@ onBeforeUnmount(() => {
     </main>
 
     <div
-      v-else class="workspace" :class="{ 'explorer-hidden': !explorerOpen, 'with-assistant': assistantOpen }"
+      v-else class="workspace" :class="{ 'explorer-hidden': !explorerOpen, 'with-assistant': assistantOpen, 'assistant-fullscreen': assistantOpen && assistantFullscreen }"
       :style="{ '--sidebar-width': sidebarWidth + 'px', '--assistant-width': assistantWidth + 'px' }"
     >
       <aside v-if="explorerOpen" class="explorer">
@@ -1058,8 +1051,8 @@ onBeforeUnmount(() => {
         @keydown.right.prevent="resizeAssistant(assistantWidth - 10)"
       />
       <AssistantPanel
-        v-if="assistantOpen" ref="assistantPanel" :key="active.sessionId"
-        @close="toggleAssistant(false)" @navigate="navigateCitation" @insert="insertToc"
+        v-if="assistantOpen" ref="assistantPanel" :key="active.sessionId" :fullscreen="assistantFullscreen"
+        @close="toggleAssistant(false)" @navigate="navigateCitation" @fullscreen="assistantFullscreen = !assistantFullscreen"
       />
     </div>
 

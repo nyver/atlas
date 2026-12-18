@@ -9,66 +9,146 @@ vi.mock('../src/bridge', () => ({
   call: async (request: () => Promise<{ value?: unknown }>) => (await request()).value,
   bindings: {
     ModelSettings: vi.fn().mockRejectedValue(new Error('no bridge')),
-    PrepareQuestion: vi.fn().mockResolvedValue({
-      value: {
-        planId: 'plan-1', digest: 'd'.repeat(64), model: 'atlas-local', total: 1, partial: false,
-        expiresAt: Date.now() + 60000,
-        sources: [{ id: 'S1', path: 'Заметки/А.md', text: 'отрывок', revision: 'r1', firstLine: 1, lastLine: 2 }],
-      },
-    }),
-    Send: vi.fn().mockResolvedValue({ value: { requestId: 'req-1' } }),
-    ConfirmQuestion: vi.fn().mockResolvedValue({ value: { requestId: 'req-2' } }),
-    AnswerSnapshot: vi.fn().mockResolvedValue({
-      value: {
-        requestId: 'req-1', seq: 1, status: 'complete', text: '- Раздел', code: '', finishReason: 'stop',
-        retryAfter: '', citedIds: [], unknownIds: [],
-      },
-    }),
+    PrepareQuestion: vi.fn(),
+    Send: vi.fn(),
+    ConfirmQuestion: vi.fn().mockResolvedValue({ value: { requestId: 'req-confirm' } }),
+    AnswerSnapshot: vi.fn(),
     CancelQuestion: vi.fn().mockResolvedValue({ value: {} }),
     Stop: vi.fn().mockResolvedValue({ value: {} }),
   },
 }))
 
-describe('Метки содержания страницы в store ассистента', () => {
-  beforeEach(() => setActivePinia(createPinia()))
+const mocked = bindings as unknown as {
+  PrepareQuestion: ReturnType<typeof vi.fn>
+  Send: ReturnType<typeof vi.fn>
+  AnswerSnapshot: ReturnType<typeof vi.fn>
+}
 
-  it('маркирует ответ команды содержания и очищает метки при смене сессии', async () => {
-    const store = useAssistant()
-    store.bind('s1')
-    store.question = 'Построй иерархическое оглавление документа.'
-    await store.ask({ scope: 'document', scopeId: 'file-1', overview: true }, () => true,
-      { path: 'Заметки/А.md', fileId: 'file-1' })
-    expect(store.tocDocs['req-1']).toEqual({ path: 'Заметки/А.md', fileId: 'file-1' })
-    store.bind('s2')
-    expect(store.tocDocs).toEqual({})
+const plan = (planId = 'plan-1') => ({
+  planId, digest: 'd'.repeat(64), model: 'atlas-local', total: 1, partial: false,
+  expiresAt: Date.now() + 60000,
+  sources: [{ id: 'S1', path: 'Заметки/А.md', text: 'отрывок', revision: 'r1', firstLine: 1, lastLine: 2 }],
+})
+
+const answer = (requestId: string, status: string, text: string, seq = 1) => ({
+  requestId, seq, status, text, code: '', finishReason: status === 'complete' ? 'stop' : '',
+  retryAfter: '', citedIds: [], unknownIds: [],
+})
+
+let requestNumber = 0
+
+describe('Чаты ассистента', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    requestNumber = 0
+    mocked.PrepareQuestion.mockImplementation(async () => ({ value: plan() }))
+    mocked.Send.mockImplementation(async () => ({ value: { requestId: 'req-' + ++requestNumber } }))
+    mocked.AnswerSnapshot.mockImplementation(async (ref: { requestId: string }) =>
+      ({ value: answer(ref.requestId, 'complete', 'Ответ модели.') }))
   })
 
-  it('не маркирует обычный вопрос', async () => {
+  it('bind создаёт один пустой чат', () => {
+    const store = useAssistant()
+    store.bind('s1')
+    expect(store.chats).toHaveLength(1)
+    expect(store.chats[0].title).toBe('Новый чат')
+    expect(store.chats[0].exchanges).toEqual([])
+    expect(store.activeChatId).toBe(store.chats[0].id)
+  })
+
+  it('вопрос попадает в активный чат и завершается в нём', async () => {
     const store = useAssistant()
     store.bind('s1')
     store.question = 'Объясни содержание документа.'
-    await store.ask({ scope: 'document', scopeId: 'file-1', overview: true }, () => true)
-    expect(store.tocDocs).toEqual({})
+    await store.ask({ scope: 'vault', scopeId: '', overview: false }, () => true)
+    const chat = store.activeChat
+    expect(chat?.exchanges).toHaveLength(1)
+    expect(chat?.exchanges[0].question).toBe('Объясни содержание документа.')
+    expect(chat?.exchanges[0].answer.status).toBe('complete')
+    expect(chat?.title).toBe('Объясни содержание документа.')
+    expect(store.running).toBeUndefined()
   })
 
-  it('сохраняет метку через внешний просмотр и подтверждение', async () => {
-    const mocked = bindings as unknown as { PrepareQuestion: ReturnType<typeof vi.fn> }
+  it('генерация продолжается в исходном чате после переключения', async () => {
+    mocked.AnswerSnapshot.mockResolvedValueOnce({ value: answer('req-1', 'running', '', 0) })
+    const store = useAssistant()
+    store.bind('s1')
+    const originId = store.activeChatId
+    store.question = 'Первый вопрос'
+    await store.ask({ scope: 'vault', scopeId: '', overview: false }, () => true)
+    expect(store.running).toEqual({ chatId: originId, requestId: 'req-1' })
+    store.newChat()
+    expect(store.activeChatId).not.toBe(originId)
+    store.receive({ sessionId: 's1', requestId: 'req-1', seq: 1, topic: 'answer.delta', text: 'Часть ответа' })
+    store.receive({ sessionId: 's2', requestId: 'req-1', seq: 2, topic: 'answer.delta', text: 'Чужая сессия' })
+    const origin = store.chats.find(chat => chat.id === originId)
+    expect(origin?.exchanges[0].answer.text).toBe('Часть ответа')
+    await store.snapshot('req-1')
+    expect(origin?.exchanges[0].answer.status).toBe('complete')
+    expect(origin?.exchanges[0].answer.text).toBe('Ответ модели.')
+    expect(store.activeChat?.exchanges).toEqual([])
+    expect(store.running).toBeUndefined()
+  })
+
+  it('новый чат и переключение сохраняют историю каждого чата', async () => {
+    const store = useAssistant()
+    store.bind('s1')
+    store.question = 'Вопрос первого чата'
+    await store.ask({ scope: 'vault', scopeId: '', overview: false }, () => true)
+    const firstId = store.activeChatId
+    store.newChat()
+    expect(store.chats).toHaveLength(2)
+    expect(store.activeChat?.exchanges).toEqual([])
+    store.question = 'Вопрос второго чата'
+    await store.ask({ scope: 'vault', scopeId: '', overview: false }, () => true)
+    store.selectChat(firstId)
+    expect(store.activeChat?.exchanges[0].question).toBe('Вопрос первого чата')
+    expect(store.chats[1].exchanges[0].question).toBe('Вопрос второго чата')
+    store.selectChat('missing')
+    expect(store.activeChatId).toBe(firstId)
+  })
+
+  it('история чата ограничена двенадцатью обменами', async () => {
+    const store = useAssistant()
+    store.bind('s1')
+    for (let index = 1; index <= 13; index++) {
+      store.question = 'Вопрос ' + index
+      await store.ask({ scope: 'vault', scopeId: '', overview: false }, () => true)
+    }
+    const exchanges = store.activeChat?.exchanges ?? []
+    expect(exchanges).toHaveLength(12)
+    expect(exchanges[0].question).toBe('Вопрос 2')
+    expect(exchanges.at(-1)?.question).toBe('Вопрос 13')
+  })
+
+  it('просмотр внешней отправки фиксирует ответ в чате вопроса', async () => {
     mocked.PrepareQuestion.mockResolvedValueOnce({
-      value: {
-        planId: 'plan-2', digest: 'e'.repeat(64), model: 'training/router', total: 1, partial: false,
-        expiresAt: Date.now() + 60000,
-        sources: [{ id: 'S1', path: 'Заметки/А.md', text: 'отрывок', revision: 'r1', firstLine: 1, lastLine: 2 }],
-        preview: { provider: 'OpenRouter', system: 'Инструкция.', question: 'Вопрос.', json: '{}', bytes: 2, masked: false },
-      },
+      value: { ...plan('plan-2'), preview: { provider: 'OpenRouter', system: 'Инструкция.', question: 'Вопрос.', json: '{}', bytes: 2, masked: false } },
     })
     const store = useAssistant()
     store.bind('s1')
-    store.question = 'Построй иерархическое оглавление документа.'
-    await store.ask({ scope: 'document', scopeId: 'file-1', overview: true }, () => true,
-      { path: 'Заметки/А.md', fileId: 'file-1' })
+    const originId = store.activeChatId
+    store.question = 'Внешний вопрос'
+    await store.ask({ scope: 'vault', scopeId: '', overview: false }, () => true)
     expect(store.review?.planId).toBe('plan-2')
-    expect(store.tocDocs).toEqual({})
+    store.newChat()
     await store.confirmReview()
-    expect(store.tocDocs['req-2']).toEqual({ path: 'Заметки/А.md', fileId: 'file-1' })
+    const origin = store.chats.find(chat => chat.id === originId)
+    expect(origin?.exchanges[0].question).toBe('Внешний вопрос')
+    expect(origin?.exchanges[0].answer.requestId).toBe('req-confirm')
+    expect(origin?.exchanges[0].answer.status).toBe('complete')
+    expect(store.activeChat?.exchanges).toEqual([])
+  })
+
+  it('смена сессии очищает список чатов', async () => {
+    const store = useAssistant()
+    store.bind('s1')
+    store.question = 'Вопрос прежней сессии'
+    await store.ask({ scope: 'vault', scopeId: '', overview: false }, () => true)
+    store.newChat()
+    store.bind('s2')
+    expect(store.chats).toHaveLength(1)
+    expect(store.chats[0].exchanges).toEqual([])
+    expect(store.running).toBeUndefined()
   })
 })

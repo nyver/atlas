@@ -1,24 +1,24 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import { storeToRefs } from 'pinia'
 import { bindings, call, explanation, type assistant, type app } from '../../bridge'
 import { useWorkspace } from '../workspace/store'
-import { renderAnswer } from './answerMarkdown'
-import AnswerDiagram from './AnswerDiagram.vue'
+import AssistantExchange from './AssistantExchange.vue'
 import { useAssistant, type QuestionInput, type Scope } from './store'
-import { tocInsert } from './tocInsert'
 
+defineProps<{ fullscreen: boolean }>()
 const emit = defineEmits<{
   close: []
   navigate: [citation: app.CitationResponse]
-  insert: [text: string, path: string]
+  fullscreen: []
 }>()
 const workspace = useWorkspace()
 const store = useAssistant()
-const { sessionId, question, scope, overview, settings, models, settingsError, history, tocDocs, viewing, busy, preparing, stopping, running,
-  exchange, error, review, refining } = storeToRefs(store)
+const { sessionId, question, scope, overview, settings, models, settingsError, chats, activeChatId, activeChat, busy, preparing, stopping, running,
+  error, review, refining } = storeToRefs(store)
 const input = useTemplateRef('question')
 const reviewDialog = useTemplateRef<HTMLDialogElement>('reviewDialog')
+const scrollArea = useTemplateRef('scroll')
 const settingsOpen = ref(false)
 const settingsBusy = ref(false)
 const checked = ref(false)
@@ -29,6 +29,7 @@ const secret = ref('')
 const citation = ref<app.CitationResponse>()
 const citationLoading = ref(false)
 const citationError = ref('')
+const citationRequestId = ref('')
 let citationVersion = 0
 
 const selection = computed(() => {
@@ -44,29 +45,9 @@ const canConnect = (value: assistant.Settings) =>
 const ready = computed(() => !!settings.value?.model && canConnect(settings.value))
 const savedProfile = computed(() => !!config.value && config.value.profileId === settings.value?.profileId &&
   config.value.baseUrl === settings.value.baseUrl)
-const rendered = computed(() => {
-  const answer = exchange.value?.answer
-  return answer && answer.status !== 'running' ? renderAnswer(answer.text, answer.citedIds) : { html: '', diagrams: [] }
-})
-type DiagramBlock = { element: HTMLElement; key: number; source: string }
-const answerBody = useTemplateRef('answerBody')
-const answerDiagrams = shallowRef<DiagramBlock[]>([])
-let diagramGeneration = 0
-watch(() => rendered.value.html, async () => {
-  const stamp = ++diagramGeneration
-  await nextTick()
-  if (!answerBody.value || stamp !== diagramGeneration) return
-  const points = Array.from(answerBody.value.querySelectorAll<HTMLElement>('[data-diagram]'))
-  answerDiagrams.value = points.flatMap((element, index) => {
-    const descriptor = rendered.value.diagrams[Number(element.dataset.diagram)]
-    return descriptor ? [{ element, key: index, source: descriptor.source }] : []
-  })
-}, { flush: 'post' })
-const TOC_PROMPT = 'Построй иерархическое оглавление документа в Markdown: маркированный список разделов с отступами по уровням заголовков. Верни только список без пояснений и без ссылок на источники.'
-const tocCommand = ref(false)
-const tocTarget = computed(() => {
-  const tab = workspace.current
-  return tocInsert(exchange.value?.answer, tocDocs.value, tab && { path: tab.path, readOnly: tab.base.readOnly })
+const chatSelection = computed({
+  get: () => activeChatId.value,
+  set: id => store.selectChat(id),
 })
 
 watch(settings, value => {
@@ -80,12 +61,22 @@ watch(settings, value => {
   allowDirs.value = value.externalAllowDirs.join('\n')
   denyPaths.value = value.externalDenyPaths.join('\n')
 }, { immediate: true })
-watch(viewing, () => {
+watch(activeChatId, () => {
   citationVersion++
   citation.value = undefined
   citationError.value = ''
   citationLoading.value = false
+  citationRequestId.value = ''
 })
+watch(() => {
+  const exchanges = activeChat.value?.exchanges ?? []
+  const last = exchanges.at(-1)
+  return [activeChatId.value, exchanges.length, last?.answer.seq, last?.answer.status, last?.answer.text.length].join(':')
+}, async () => {
+  await nextTick()
+  const area = scrollArea.value
+  if (area) area.scrollTop = area.scrollHeight
+}, { flush: 'post' })
 watchEffect(() => { store.validateReview() })
 watch(() => !!review.value, async (open, wasOpen) => {
   await nextTick()
@@ -99,11 +90,6 @@ function command(questionText: string, summarize = false, requestScope: Scope = 
   overview.value = summarize
   question.value = questionText
   void nextTick(() => input.value?.focus())
-}
-
-function createToc() {
-  tocCommand.value = true
-  command(TOC_PROMPT, true)
 }
 
 function focus() {
@@ -125,8 +111,6 @@ async function submit() {
   const selected = selection.value
   const selectedFolder = workspace.selectedFolder
   const isOverview = overview.value
-  const toc = tocCommand.value && textBefore === TOC_PROMPT && selectedScope === 'document' && isOverview
-  tocCommand.value = false
   const isCurrent = () => {
     if (sessionId.value !== ref || settings.value !== modelSettings || question.value !== textBefore ||
       scope.value !== selectedScope || overview.value !== isOverview) return false
@@ -168,7 +152,7 @@ async function submit() {
       revision: tabRevision, editSeq, draft: tab.dirty,
     }
   }
-  await store.ask(request, isCurrent, toc && tab ? { path: tab.path, fileId: tab.fileId } : undefined)
+  await store.ask(request, isCurrent)
 }
 
 function enter(event: KeyboardEvent) {
@@ -214,8 +198,7 @@ async function saveKey(remove = false) {
   }
 }
 
-async function showCitation(sourceId: string, navigate = false) {
-  const requestId = viewing.value
+async function showCitation(requestId: string, sourceId: string, navigate = false) {
   if (!requestId) return
   const sequence = ++citationVersion
   const ref = { sessionId: sessionId.value, requestId, sourceId }
@@ -224,6 +207,7 @@ async function showCitation(sourceId: string, navigate = false) {
   try {
     const result = await call(() => bindings.OpenCitation(ref))
     if (sequence !== citationVersion || ref.sessionId !== sessionId.value) return
+    citationRequestId.value = requestId
     citation.value = result
     if (navigate) emit('navigate', result)
   } catch (reason) {
@@ -233,32 +217,13 @@ async function showCitation(sourceId: string, navigate = false) {
   }
 }
 
-function readCitation(event: MouseEvent) {
-  if (event.target instanceof HTMLButtonElement && event.target.dataset.source) {
-    void showCitation(event.target.dataset.source)
-  }
-}
-
-async function copyAnswer() {
-  const text = exchange.value?.answer.text
+async function copyMessage(text: string) {
   if (!text) return
   try {
     await navigator.clipboard.writeText(text)
   } catch {
-    error.value = 'Не удалось скопировать ответ.'
+    error.value = 'Не удалось скопировать сообщение.'
   }
-}
-
-const providerMessages: Record<string, string> = {
-  PROVIDER_AUTH: 'Сервер отклонил авторизацию. Проверьте ключ.',
-  PROVIDER_BALANCE: 'Сервер ограничил доступ для этого профиля.',
-  PROVIDER_ACCESS: 'Сервер запретил доступ к модели.',
-  PROVIDER_RATE_LIMIT: 'Сервер ограничил частоту запросов.',
-  PROVIDER_REDIRECT: 'Сервер вернул перенаправление. Атлас его отклонил.',
-  PROVIDER_SERVER: 'Ошибка на стороне провайдера модели.',
-  PROVIDER_TIMEOUT: 'Модель не ответила за отведённое время.',
-  PROVIDER_STREAM: 'Поток ответа прервался.',
-  PROVIDER_UNAVAILABLE: 'Модель недоступна. Проверьте подключение и настройки.',
 }
 </script>
 
@@ -269,7 +234,18 @@ const providerMessages: Record<string, string> = {
       <button class="ghost" type="button" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">Настройки модели</button>
       <button class="ghost" type="button" aria-label="Закрыть ассистента" @click="emit('close')">×</button>
     </header>
-    <div class="assistant-scroll">
+    <div class="assistant-chats">
+      <label>Чат
+        <select v-model="chatSelection">
+          <option v-for="chat in chats" :key="chat.id" :value="chat.id">{{ chat.title }}</option>
+        </select>
+      </label>
+      <button class="ghost" type="button" @click="store.newChat()">Новый чат</button>
+      <button class="ghost" type="button" :aria-pressed="fullscreen" @click="emit('fullscreen')">
+        {{ fullscreen ? 'В колонку' : 'Развернуть' }}
+      </button>
+    </div>
+    <div ref="scroll" class="assistant-scroll">
       <section v-if="settingsOpen" class="assistant-settings" aria-label="Настройки модели">
         <p v-if="settingsError" class="message error" role="alert">{{ settingsError }}</p>
         <template v-if="config">
@@ -316,47 +292,16 @@ const providerMessages: Record<string, string> = {
         <button v-else class="button" type="button" @click="store.loadSettings()">Повторить чтение настроек</button>
       </section>
 
-      <label v-if="history.length > 1" class="assistant-history">Предыдущие вопросы
-        <select v-model="viewing">
-          <option v-for="item in [...history].reverse()" :key="item.answer.requestId" :value="item.answer.requestId">{{ item.question }}</option>
-        </select>
-      </label>
-      <article v-if="exchange" class="assistant-answer" aria-label="Ответ модели">
-        <h3>{{ exchange.question }}</h3>
-        <p class="assistant-muted">Фрагменты {{ exchange.plan.sources.length }} из {{ exchange.plan.total }}<span v-if="exchange.plan.partial"> · Индекс частичный</span></p>
-        <details>
-          <summary>Переданные источники</summary>
-          <div v-for="source in exchange.plan.sources" :key="source.id" class="assistant-context">
-            <p>{{ source.id }} · {{ source.path }} · строки {{ source.firstLine }}–{{ source.lastLine }}<span v-if="source.draft"> · Черновик</span></p>
-            <pre>{{ source.text }}</pre>
-          </div>
-        </details>
-        <p v-if="exchange.answer.status === 'cancelled'" role="status">
-          Генерация остановлена.<span v-if="exchange.plan.preview"> Уже переданные сведения остаются у провайдера.</span>
-        </p>
-        <p v-if="exchange.answer.status === 'partial'" role="status">Ответ неполный.</p>
-        <p v-if="exchange.answer.code" role="alert">
-          {{ providerMessages[exchange.answer.code] }}
-          <span v-if="exchange.answer.retryAfter"> Retry-After {{ exchange.answer.retryAfter }}.</span>
-          <span v-if="exchange.plan.preview && ['PROVIDER_TIMEOUT', 'PROVIDER_STREAM', 'PROVIDER_UNAVAILABLE', 'PROVIDER_SERVER'].includes(exchange.answer.code)">
-            Результат передачи может быть неизвестен. Повторный запрос может привести к повторному списанию.
-          </span>
-        </p>
-        <p v-if="exchange.answer.finishReason === 'length' || exchange.answer.finishReason === 'limit'">Достигнут лимит ответа.</p>
-        <pre v-if="exchange.answer.status === 'running'" class="assistant-stream">{{ exchange.answer.text }}</pre>
-        <!-- eslint-disable-next-line vue/no-v-html -->
-        <div v-else ref="answerBody" class="assistant-answer-body" @click="readCitation" v-html="rendered.html" />
-        <Teleport v-for="block in answerDiagrams" :key="block.key" :to="block.element">
-          <AnswerDiagram :session-id="sessionId" :source="block.source" :label="'Схема ' + (block.key + 1)" />
-        </Teleport>
-        <p v-if="exchange.answer.status !== 'running' && exchange.answer.text && !exchange.answer.citedIds.length" class="assistant-muted">Ответ без подтверждённых ссылок.</p>
-        <p v-if="exchange.answer.unknownIds.length" class="assistant-muted">Неизвестные ссылки {{ exchange.answer.unknownIds.join(', ') }}.</p>
-        <div v-if="exchange.answer.status !== 'running'" class="row-actions">
-          <button v-if="tocTarget" type="button" class="button" @click="emit('insert', tocTarget.text, tocTarget.path)">Вставить в документ</button>
-          <button v-if="exchange.answer.text" type="button" class="ghost" @click="copyAnswer">Копировать ответ</button>
-          <button type="button" class="ghost" @click="question = exchange.question; focus()">Повторить вопрос</button>
-        </div>
-      </article>
+      <div class="assistant-feed" aria-label="Лента диалога">
+        <AssistantExchange
+          v-for="item in activeChat?.exchanges ?? []" :key="item.answer.requestId"
+          :exchange="item" :session-id="sessionId"
+          @cite="sourceId => showCitation(item.answer.requestId, sourceId)"
+          @repeat="question = item.question; focus()"
+          @copy="copyMessage"
+        />
+        <p v-if="!activeChat?.exchanges.length" class="assistant-muted">Задайте вопрос, чтобы начать диалог.</p>
+      </div>
       <section v-if="citation" class="assistant-citation" aria-label="Цитата">
         <header><h3>{{ citation.source.id }} · {{ citation.source.path }}</h3><button class="ghost" aria-label="Закрыть цитату" @click="citation = undefined">×</button></header>
         <p v-if="citation.source.heading">{{ citation.source.heading }}</p>
@@ -365,7 +310,7 @@ const providerMessages: Record<string, string> = {
         <p v-if="citation.state === 'missing' || citation.state === 'unavailable'" role="status">Исходный файл недоступен. Показан снимок.</p>
         <p v-if="citation.source.draft" role="status">Черновик</p>
         <pre>{{ citation.source.text }}</pre>
-        <button v-if="citation.fileId" class="button" type="button" :disabled="citationLoading" @click="showCitation(citation.source.id, true)">
+        <button v-if="citation.fileId" class="button" type="button" :disabled="citationLoading" @click="showCitation(citationRequestId, citation.source.id, true)">
           {{ citation.state === 'changed' ? 'Найти отрывок в текущей версии' : 'Перейти к источнику' }}
         </button>
       </section>
@@ -390,7 +335,6 @@ const providerMessages: Record<string, string> = {
         <button type="button" class="link-button" @click="command('Объясни содержание документа.', true)">Объяснить</button>
         <button type="button" class="link-button" @click="command('Кратко изложи содержание документа.', true)">Кратко изложить</button>
         <button type="button" class="link-button" @click="command('Найди противоречия и укажи источники.', true)">Найти противоречия</button>
-        <button type="button" class="link-button" @click="createToc">Создать содержание</button>
       </div>
       <p v-if="dirty" class="assistant-muted">Сохраните документ или явно выберите выделение.</p>
       <p v-if="error" class="message error" role="alert">{{ error }}</p>

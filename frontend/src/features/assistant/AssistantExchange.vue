@@ -1,0 +1,102 @@
+<script setup lang="ts">
+import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { renderAnswer } from './answerMarkdown'
+import AnswerDiagram from './AnswerDiagram.vue'
+import type { Exchange } from './store'
+
+const props = defineProps<{ exchange: Exchange; sessionId: string }>()
+const emit = defineEmits<{
+  cite: [sourceId: string]
+  repeat: []
+  copy: [text: string]
+}>()
+
+const rendered = computed(() => {
+  const answer = props.exchange.answer
+  return answer.status !== 'running' ? renderAnswer(answer.text, answer.citedIds) : { html: '', diagrams: [] }
+})
+type DiagramBlock = { element: HTMLElement; key: number; source: string }
+const answerBody = useTemplateRef('answerBody')
+const answerDiagrams = shallowRef<DiagramBlock[]>([])
+let diagramGeneration = 0
+watch(() => rendered.value.html, async () => {
+  const stamp = ++diagramGeneration
+  await nextTick()
+  if (!answerBody.value || stamp !== diagramGeneration) return
+  const points = Array.from(answerBody.value.querySelectorAll<HTMLElement>('[data-diagram]'))
+  answerDiagrams.value = points.flatMap((element, index) => {
+    const descriptor = rendered.value.diagrams[Number(element.dataset.diagram)]
+    return descriptor ? [{ element, key: index, source: descriptor.source }] : []
+  })
+}, { immediate: true, flush: 'post' })
+
+function readCitation(event: MouseEvent) {
+  if (event.target instanceof HTMLButtonElement && event.target.dataset.source) {
+    emit('cite', event.target.dataset.source)
+  }
+}
+
+const providerMessages: Record<string, string> = {
+  PROVIDER_AUTH: 'Сервер отклонил авторизацию. Проверьте ключ.',
+  PROVIDER_BALANCE: 'Сервер ограничил доступ для этого профиля.',
+  PROVIDER_ACCESS: 'Сервер запретил доступ к модели.',
+  PROVIDER_RATE_LIMIT: 'Сервер ограничил частоту запросов.',
+  PROVIDER_REDIRECT: 'Сервер вернул перенаправление. Атлас его отклонил.',
+  PROVIDER_SERVER: 'Ошибка на стороне провайдера модели.',
+  PROVIDER_TIMEOUT: 'Модель не ответила за отведённое время.',
+  PROVIDER_STREAM: 'Поток ответа прервался.',
+  PROVIDER_UNAVAILABLE: 'Модель недоступна. Проверьте подключение и настройки.',
+}
+</script>
+
+<template>
+  <div class="assistant-exchange">
+    <article class="assistant-message assistant-message-user" aria-label="Сообщение пользователя">
+      <header class="assistant-message-head">
+        <span class="assistant-author">Вы</span>
+        <button class="ghost" type="button" aria-label="Копировать вопрос" @click="emit('copy', exchange.question)">Копировать</button>
+      </header>
+      <p class="assistant-question">{{ exchange.question }}</p>
+    </article>
+    <article class="assistant-message assistant-message-model assistant-answer" aria-label="Ответ модели">
+      <header class="assistant-message-head">
+        <span class="assistant-author">Ассистент</span>
+        <button
+          v-if="exchange.answer.status !== 'running' && exchange.answer.text" class="ghost" type="button"
+          aria-label="Копировать ответ" @click="emit('copy', exchange.answer.text)"
+        >Копировать</button>
+      </header>
+      <p class="assistant-muted">Фрагменты {{ exchange.plan.sources.length }} из {{ exchange.plan.total }}<span v-if="exchange.plan.partial"> · Индекс частичный</span></p>
+      <details>
+        <summary>Переданные источники</summary>
+        <div v-for="source in exchange.plan.sources" :key="source.id" class="assistant-context">
+          <p>{{ source.id }} · {{ source.path }} · строки {{ source.firstLine }}–{{ source.lastLine }}<span v-if="source.draft"> · Черновик</span></p>
+          <pre>{{ source.text }}</pre>
+        </div>
+      </details>
+      <p v-if="exchange.answer.status === 'cancelled'" role="status">
+        Генерация остановлена.<span v-if="exchange.plan.preview"> Уже переданные сведения остаются у провайдера.</span>
+      </p>
+      <p v-if="exchange.answer.status === 'partial'" role="status">Ответ неполный.</p>
+      <p v-if="exchange.answer.code" role="alert">
+        {{ providerMessages[exchange.answer.code] }}
+        <span v-if="exchange.answer.retryAfter"> Retry-After {{ exchange.answer.retryAfter }}.</span>
+        <span v-if="exchange.plan.preview && ['PROVIDER_TIMEOUT', 'PROVIDER_STREAM', 'PROVIDER_UNAVAILABLE', 'PROVIDER_SERVER'].includes(exchange.answer.code)">
+          Результат передачи может быть неизвестен. Повторный запрос может привести к повторному списанию.
+        </span>
+      </p>
+      <p v-if="exchange.answer.finishReason === 'length' || exchange.answer.finishReason === 'limit'">Достигнут лимит ответа.</p>
+      <pre v-if="exchange.answer.status === 'running'" class="assistant-stream">{{ exchange.answer.text }}</pre>
+      <!-- eslint-disable-next-line vue/no-v-html -->
+      <div v-else ref="answerBody" class="assistant-answer-body" @click="readCitation" v-html="rendered.html" />
+      <Teleport v-for="block in answerDiagrams" :key="block.key" :to="block.element">
+        <AnswerDiagram :session-id="sessionId" :source="block.source" :label="'Схема ' + (block.key + 1)" />
+      </Teleport>
+      <p v-if="exchange.answer.status !== 'running' && exchange.answer.text && !exchange.answer.citedIds.length" class="assistant-muted">Ответ без подтверждённых ссылок.</p>
+      <p v-if="exchange.answer.unknownIds.length" class="assistant-muted">Неизвестные ссылки {{ exchange.answer.unknownIds.join(', ') }}.</p>
+      <div v-if="exchange.answer.status !== 'running'" class="row-actions">
+        <button type="button" class="ghost" @click="emit('repeat')">Повторить вопрос</button>
+      </div>
+    </article>
+  </div>
+</template>

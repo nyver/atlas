@@ -2,15 +2,20 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { bindings, call, explanation, type AnswerEvent, type app, type assistant } from '../../bridge'
 import { app as modelsDTO } from '../../../wailsjs/go/models'
-import type { TocDoc } from './tocInsert'
 
 export type Scope = 'vault' | 'document' | 'folder' | 'selection'
 export type QuestionInput = Pick<app.QuestionRequest, 'scope' | 'scopeId' | 'overview' | 'selection'>
 
-interface Exchange {
+export interface Exchange {
   question: string
   plan: assistant.Plan
   answer: assistant.Answer
+}
+
+export interface Chat {
+  id: string
+  title: string
+  exchanges: Exchange[]
 }
 
 export const useAssistant = defineStore('assistant', () => {
@@ -20,19 +25,18 @@ export const useAssistant = defineStore('assistant', () => {
   const overview = ref(false)
   const settings = ref<assistant.SettingsView>()
   const models = ref<string[]>([])
-  const history = ref<Exchange[]>([])
-  const viewing = ref('')
-  const running = ref('')
+  const chats = ref<Chat[]>([])
+  const activeChatId = ref('')
+  const running = ref<{ chatId: string; requestId: string }>()
   const preparing = ref(false)
   const stopping = ref(false)
   const error = ref('')
   const settingsError = ref('')
   const review = ref<assistant.Plan>()
   const refining = ref(false)
-  const tocDocs = ref<Record<string, TocDoc>>({})
-  let reviewToc: TocDoc | undefined
-  const exchange = computed(() => history.value.find(item => item.answer.requestId === viewing.value))
-  const busy = computed(() => preparing.value || running.value !== '' || !!review.value)
+  let reviewChatId = ''
+  const activeChat = computed(() => chats.value.find(chat => chat.id === activeChatId.value))
+  const busy = computed(() => preparing.value || !!running.value || !!review.value)
   let epoch = 0
   let reviewEpoch = 0
   let reviewCurrent: (() => boolean) | undefined
@@ -52,12 +56,26 @@ export const useAssistant = defineStore('assistant', () => {
     overview.value = false
     settings.value = undefined
     models.value = []
-    history.value = []
-    tocDocs.value = {}
-    viewing.value = running.value = ''
+    chats.value = [createChat()]
+    activeChatId.value = chats.value[0].id
+    running.value = undefined
     error.value = settingsError.value = ''
     preparing.value = stopping.value = false
     if (id) void loadSettings()
+  }
+
+  function createChat(): Chat {
+    return { id: crypto.randomUUID(), title: 'Новый чат', exchanges: [] }
+  }
+
+  function newChat() {
+    const chat = createChat()
+    chats.value = [...chats.value, chat]
+    activeChatId.value = chat.id
+  }
+
+  function selectChat(id: string) {
+    if (chats.value.some(chat => chat.id === id)) activeChatId.value = id
   }
 
   async function loadSettings() {
@@ -118,10 +136,11 @@ export const useAssistant = defineStore('assistant', () => {
     }
   }
 
-  async function ask(input: QuestionInput, current: () => boolean, toc?: TocDoc) {
+  async function ask(input: QuestionInput, current: () => boolean) {
     if (busy.value || !sessionId.value) return
     const ref = { sessionId: sessionId.value }
     const id = ++epoch
+    const chatId = activeChatId.value
     const text = question.value.trim()
     preparing.value = true
     error.value = ''
@@ -137,7 +156,7 @@ export const useAssistant = defineStore('assistant', () => {
       }
       if (plan.preview) {
         reviewCurrent = current
-        reviewToc = toc
+        reviewChatId = chatId
         review.value = plan
         reviewTimer = setTimeout(() => {
           void dismissReview('Срок просмотра истёк. Подготовьте запрос заново.')
@@ -146,7 +165,7 @@ export const useAssistant = defineStore('assistant', () => {
       }
       const started = await call(() => bindings.Send(request))
       if (epoch !== id) return
-      await startedAnswer(plan, text, started.requestId, toc)
+      await startedAnswer(plan, text, started.requestId, chatId)
     } catch (reason) {
       if (epoch === id) error.value = explanation(reason)
     } finally {
@@ -163,7 +182,7 @@ export const useAssistant = defineStore('assistant', () => {
     clearTimeout(reviewTimer)
     reviewTimer = undefined
     reviewCurrent = undefined
-    reviewToc = undefined
+    reviewChatId = ''
     review.value = undefined
     refining.value = false
   }
@@ -217,7 +236,7 @@ export const useAssistant = defineStore('assistant', () => {
     const id = reviewEpoch
     const sessionEpoch = epoch
     const text = question.value.trim()
-    const toc = reviewToc
+    const chatId = reviewChatId
     clearTimeout(reviewTimer)
     reviewTimer = undefined
     preparing.value = true
@@ -225,7 +244,7 @@ export const useAssistant = defineStore('assistant', () => {
       const started = await call(() => bindings.ConfirmQuestion(request))
       if (id !== reviewEpoch || sessionEpoch !== epoch) return
       clearReview()
-      await startedAnswer(plan, text, started.requestId, toc)
+      await startedAnswer(plan, text, started.requestId, chatId)
     } catch (reason) {
       if (id === reviewEpoch) await dismissReview(explanation(reason))
     } finally {
@@ -233,14 +252,24 @@ export const useAssistant = defineStore('assistant', () => {
     }
   }
 
-  async function startedAnswer(plan: assistant.Plan, text: string, requestId: string, toc?: TocDoc) {
-    if (toc) tocDocs.value[requestId] = toc
+  async function startedAnswer(plan: assistant.Plan, text: string, requestId: string, chatId: string) {
+    const chat = chats.value.find(item => item.id === chatId)
+    if (!chat) return
     const answer: assistant.Answer = { requestId, seq: 0, text: '', status: 'running', code: '',
       finishReason: '', retryAfter: '', citedIds: [], unknownIds: [] }
-    history.value = [...history.value.slice(-11), { plan, question: text, answer }]
-    viewing.value = running.value = requestId
+    if (!chat.exchanges.length) chat.title = text.slice(0, 60) || 'Новый чат'
+    chat.exchanges = [...chat.exchanges.slice(-11), { plan, question: text, answer }]
+    running.value = { chatId, requestId }
     ticker = setInterval(() => { void snapshot(requestId) }, 1000)
     await snapshot(requestId)
+  }
+
+  function findExchange(requestId: string) {
+    for (const chat of chats.value) {
+      const match = chat.exchanges.find(item => item.answer.requestId === requestId)
+      if (match) return match
+    }
+    return undefined
   }
 
   async function snapshot(id: string) {
@@ -250,12 +279,12 @@ export const useAssistant = defineStore('assistant', () => {
     try {
       const answer = await call(() => bindings.AnswerSnapshot(ref))
       if (ref.sessionId !== sessionId.value || answer.requestId !== id) return
-      const exchange = history.value.find(item => item.answer.requestId === id)
+      const exchange = findExchange(id)
       if (exchange && answer.seq >= exchange.answer.seq) exchange.answer = answer
-      if (running.value === id && answer.status !== 'running') {
+      if (running.value?.requestId === id && answer.status !== 'running') {
         clearInterval(ticker)
         ticker = undefined
-        running.value = ''
+        running.value = undefined
         stopping.value = false
       }
     } catch (reason) {
@@ -266,8 +295,10 @@ export const useAssistant = defineStore('assistant', () => {
   }
 
   function receive(event: AnswerEvent) {
-    if (event.sessionId !== sessionId.value || event.requestId !== running.value) return
-    const match = history.value.find(item => item.answer.requestId === event.requestId)
+    const run = running.value
+    if (event.sessionId !== sessionId.value || !run || event.requestId !== run.requestId) return
+    const chat = chats.value.find(item => item.id === run.chatId)
+    const match = chat?.exchanges.find(item => item.answer.requestId === event.requestId)
     if (!match || event.seq <= match.answer.seq) return
     if (event.topic === 'answer.done' || event.seq !== match.answer.seq + 1) {
       void snapshot(event.requestId)
@@ -279,8 +310,9 @@ export const useAssistant = defineStore('assistant', () => {
   }
 
   async function stop() {
-    if (!running.value || stopping.value) return
-    const ref = { sessionId: sessionId.value, requestId: running.value }
+    const run = running.value
+    if (!run || stopping.value) return
+    const ref = { sessionId: sessionId.value, requestId: run.requestId }
     stopping.value = true
     try {
       await call(() => bindings.Stop(ref))
@@ -294,8 +326,8 @@ export const useAssistant = defineStore('assistant', () => {
   }
 
   return {
-    sessionId, question, scope, overview, settings, models, history, tocDocs, viewing, running, preparing, stopping, busy, error, settingsError, exchange,
-    review, refining, bind, loadSettings, saveSettings, setSecret, probe, ask, receive, snapshot, stop,
+    sessionId, question, scope, overview, settings, models, chats, activeChatId, activeChat, running, preparing, stopping, busy, error, settingsError,
+    review, refining, bind, loadSettings, saveSettings, setSecret, probe, ask, receive, snapshot, stop, newChat, selectChat,
     validateReview, dismissReview, excludeSource, confirmReview,
   }
 })
