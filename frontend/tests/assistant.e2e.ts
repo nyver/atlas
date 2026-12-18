@@ -313,3 +313,36 @@ test('A7 cancels a stale selection and ignores a late refined preview', async ({
   await expect(review).toHaveCount(0)
   expect(await page.evaluate(() => (window as unknown as MockWindow).mock.confirmations)).toHaveLength(0)
 })
+
+test('A8 builds a page outline and inserts it as one undoable edit', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 940 })
+  await setup(page)
+  await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: 'Ассистент' })
+  await panel.getByRole('button', { name: 'Создать содержание' }).click()
+  const question = panel.getByRole('textbox', { name: 'Вопрос' })
+  await expect(question).toHaveValue(/иерархическое оглавление/)
+  await expect(panel.getByLabel('Область')).toHaveValue('document')
+  await question.press('Enter')
+  await expect.poll(() => page.evaluate(() => (window as unknown as MockWindow).mock.questions[0]))
+    .toMatchObject({ scope: 'document', scopeId: 'note', overview: true })
+  await page.evaluate(() => {
+    const { mock } = window as unknown as MockWindow
+    mock.seq = 1
+    mock.status = 'complete'
+    mock.text = '- Учебная база [S1]\n  - Точный источник[S1]'
+    mock.publish('answer.done', 'session1', 1, '')
+  })
+  const insert = panel.getByRole('button', { name: 'Вставить в документ' })
+  await expect(insert).toBeVisible()
+  await insert.click()
+  const content = page.locator('.cm-content')
+  await expect(content).toContainText('- Учебная база')
+  await expect(content).toContainText('Точный источник')
+  await expect(content).not.toContainText('[S1]')
+  await page.keyboard.press('Control+z')
+  await expect(content).not.toContainText('- Учебная база')
+  await expect(content).toContainText('Учебная база')
+  await page.keyboard.press('Control+y')
+  await expect(content).toContainText('- Учебная база')
+})

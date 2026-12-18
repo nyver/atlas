@@ -5,14 +5,16 @@ import { bindings, call, explanation, type assistant, type app } from '../../bri
 import { useWorkspace } from '../workspace/store'
 import { renderAnswer } from './answerMarkdown'
 import { useAssistant, type QuestionInput, type Scope } from './store'
+import { tocInsert } from './tocInsert'
 
 const emit = defineEmits<{
   close: []
   navigate: [citation: app.CitationResponse]
+  insert: [text: string, path: string]
 }>()
 const workspace = useWorkspace()
 const store = useAssistant()
-const { sessionId, question, scope, overview, settings, models, settingsError, history, viewing, busy, preparing, stopping, running,
+const { sessionId, question, scope, overview, settings, models, settingsError, history, tocDocs, viewing, busy, preparing, stopping, running,
   exchange, error, review, refining } = storeToRefs(store)
 const input = useTemplateRef('question')
 const reviewDialog = useTemplateRef<HTMLDialogElement>('reviewDialog')
@@ -44,6 +46,12 @@ const savedProfile = computed(() => !!config.value && config.value.profileId ===
 const rendered = computed(() => {
   const answer = exchange.value?.answer
   return answer && answer.status !== 'running' ? renderAnswer(answer.text, answer.citedIds) : ''
+})
+const TOC_PROMPT = 'Построй иерархическое оглавление документа в Markdown: маркированный список разделов с отступами по уровням заголовков. Верни только список без пояснений и без ссылок на источники.'
+const tocCommand = ref(false)
+const tocTarget = computed(() => {
+  const tab = workspace.current
+  return tocInsert(exchange.value?.answer, tocDocs.value, tab && { path: tab.path, readOnly: tab.base.readOnly })
 })
 
 watch(settings, value => {
@@ -78,6 +86,11 @@ function command(questionText: string, summarize = false, requestScope: Scope = 
   void nextTick(() => input.value?.focus())
 }
 
+function createToc() {
+  tocCommand.value = true
+  command(TOC_PROMPT, true)
+}
+
 function focus() {
   input.value?.focus()
 }
@@ -97,6 +110,8 @@ async function submit() {
   const selected = selection.value
   const selectedFolder = workspace.selectedFolder
   const isOverview = overview.value
+  const toc = tocCommand.value && textBefore === TOC_PROMPT && selectedScope === 'document' && isOverview
+  tocCommand.value = false
   const isCurrent = () => {
     if (sessionId.value !== ref || settings.value !== modelSettings || question.value !== textBefore ||
       scope.value !== selectedScope || overview.value !== isOverview) return false
@@ -138,7 +153,7 @@ async function submit() {
       revision: tabRevision, editSeq, draft: tab.dirty,
     }
   }
-  await store.ask(request, isCurrent)
+  await store.ask(request, isCurrent, toc && tab ? { path: tab.path, fileId: tab.fileId } : undefined)
 }
 
 function enter(event: KeyboardEvent) {
@@ -319,6 +334,7 @@ const providerMessages: Record<string, string> = {
         <p v-if="exchange.answer.status !== 'running' && exchange.answer.text && !exchange.answer.citedIds.length" class="assistant-muted">Ответ без подтверждённых ссылок.</p>
         <p v-if="exchange.answer.unknownIds.length" class="assistant-muted">Неизвестные ссылки {{ exchange.answer.unknownIds.join(', ') }}.</p>
         <div v-if="exchange.answer.status !== 'running'" class="row-actions">
+          <button v-if="tocTarget" type="button" class="button" @click="emit('insert', tocTarget.text, tocTarget.path)">Вставить в документ</button>
           <button v-if="exchange.answer.text" type="button" class="ghost" @click="copyAnswer">Копировать ответ</button>
           <button type="button" class="ghost" @click="question = exchange.question; focus()">Повторить вопрос</button>
         </div>
@@ -356,6 +372,7 @@ const providerMessages: Record<string, string> = {
         <button type="button" class="link-button" @click="command('Объясни содержание документа.', true)">Объяснить</button>
         <button type="button" class="link-button" @click="command('Кратко изложи содержание документа.', true)">Кратко изложить</button>
         <button type="button" class="link-button" @click="command('Найди противоречия и укажи источники.', true)">Найти противоречия</button>
+        <button type="button" class="link-button" @click="createToc">Создать содержание</button>
       </div>
       <p v-if="dirty" class="assistant-muted">Сохраните документ или явно выберите выделение.</p>
       <p v-if="error" class="message error" role="alert">{{ error }}</p>

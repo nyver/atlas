@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { bindings, call, explanation, type AnswerEvent, type app, type assistant } from '../../bridge'
 import { app as modelsDTO } from '../../../wailsjs/go/models'
+import type { TocDoc } from './tocInsert'
 
 export type Scope = 'vault' | 'document' | 'folder' | 'selection'
 export type QuestionInput = Pick<app.QuestionRequest, 'scope' | 'scopeId' | 'overview' | 'selection'>
@@ -28,6 +29,8 @@ export const useAssistant = defineStore('assistant', () => {
   const settingsError = ref('')
   const review = ref<assistant.Plan>()
   const refining = ref(false)
+  const tocDocs = ref<Record<string, TocDoc>>({})
+  let reviewToc: TocDoc | undefined
   const exchange = computed(() => history.value.find(item => item.answer.requestId === viewing.value))
   const busy = computed(() => preparing.value || running.value !== '' || !!review.value)
   let epoch = 0
@@ -50,6 +53,7 @@ export const useAssistant = defineStore('assistant', () => {
     settings.value = undefined
     models.value = []
     history.value = []
+    tocDocs.value = {}
     viewing.value = running.value = ''
     error.value = settingsError.value = ''
     preparing.value = stopping.value = false
@@ -114,7 +118,7 @@ export const useAssistant = defineStore('assistant', () => {
     }
   }
 
-  async function ask(input: QuestionInput, current: () => boolean) {
+  async function ask(input: QuestionInput, current: () => boolean, toc?: TocDoc) {
     if (busy.value || !sessionId.value) return
     const ref = { sessionId: sessionId.value }
     const id = ++epoch
@@ -133,6 +137,7 @@ export const useAssistant = defineStore('assistant', () => {
       }
       if (plan.preview) {
         reviewCurrent = current
+        reviewToc = toc
         review.value = plan
         reviewTimer = setTimeout(() => {
           void dismissReview('Срок просмотра истёк. Подготовьте запрос заново.')
@@ -141,7 +146,7 @@ export const useAssistant = defineStore('assistant', () => {
       }
       const started = await call(() => bindings.Send(request))
       if (epoch !== id) return
-      await startedAnswer(plan, text, started.requestId)
+      await startedAnswer(plan, text, started.requestId, toc)
     } catch (reason) {
       if (epoch === id) error.value = explanation(reason)
     } finally {
@@ -158,6 +163,7 @@ export const useAssistant = defineStore('assistant', () => {
     clearTimeout(reviewTimer)
     reviewTimer = undefined
     reviewCurrent = undefined
+    reviewToc = undefined
     review.value = undefined
     refining.value = false
   }
@@ -211,6 +217,7 @@ export const useAssistant = defineStore('assistant', () => {
     const id = reviewEpoch
     const sessionEpoch = epoch
     const text = question.value.trim()
+    const toc = reviewToc
     clearTimeout(reviewTimer)
     reviewTimer = undefined
     preparing.value = true
@@ -218,7 +225,7 @@ export const useAssistant = defineStore('assistant', () => {
       const started = await call(() => bindings.ConfirmQuestion(request))
       if (id !== reviewEpoch || sessionEpoch !== epoch) return
       clearReview()
-      await startedAnswer(plan, text, started.requestId)
+      await startedAnswer(plan, text, started.requestId, toc)
     } catch (reason) {
       if (id === reviewEpoch) await dismissReview(explanation(reason))
     } finally {
@@ -226,7 +233,8 @@ export const useAssistant = defineStore('assistant', () => {
     }
   }
 
-  async function startedAnswer(plan: assistant.Plan, text: string, requestId: string) {
+  async function startedAnswer(plan: assistant.Plan, text: string, requestId: string, toc?: TocDoc) {
+    if (toc) tocDocs.value[requestId] = toc
     const answer: assistant.Answer = { requestId, seq: 0, text: '', status: 'running', code: '',
       finishReason: '', retryAfter: '', citedIds: [], unknownIds: [] }
     history.value = [...history.value.slice(-11), { plan, question: text, answer }]
@@ -286,7 +294,7 @@ export const useAssistant = defineStore('assistant', () => {
   }
 
   return {
-    sessionId, question, scope, overview, settings, models, history, viewing, running, preparing, stopping, busy, error, settingsError, exchange,
+    sessionId, question, scope, overview, settings, models, history, tocDocs, viewing, running, preparing, stopping, busy, error, settingsError, exchange,
     review, refining, bind, loadSettings, saveSettings, setSecret, probe, ask, receive, snapshot, stop,
     validateReview, dismissReview, excludeSource, confirmReview,
   }

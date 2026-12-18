@@ -465,6 +465,15 @@ async function insertExactChoice(choice: app.LinkedTarget) {
   wikiChoice.value = undefined
 }
 
+async function insertToc(text: string, path: string) {
+  const tab = current.value
+  if (!tab || tab.path !== path || tab.base.readOnly || !commitCurrentTable()) return
+  if (tab.mode !== 'live') tab.mode = 'edit'
+  await nextTick()
+  if (current.value?.key !== tab.key) return
+  editor.value?.insert(text)
+}
+
 async function goToLine(line: number, saved = true) {
   const tab = current.value
   if (!tab || line < 1 || !commitCurrentTable()) return
@@ -1050,7 +1059,7 @@ onBeforeUnmount(() => {
       />
       <AssistantPanel
         v-if="assistantOpen" ref="assistantPanel" :key="active.sessionId"
-        @close="toggleAssistant(false)" @navigate="navigateCitation"
+        @close="toggleAssistant(false)" @navigate="navigateCitation" @insert="insertToc"
       />
     </div>
 
