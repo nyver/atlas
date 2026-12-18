@@ -54,3 +54,42 @@ func TestToolsPathsAndConfig(t *testing.T) {
 		t.Fatalf("Unknown config changed: %v", err)
 	}
 }
+
+func TestRendererModePreservesExternalSelection(t *testing.T) {
+	home := t.TempDir()
+	if got, err := ReadTools(home); err != nil || got.SelectedMode() != Bundled {
+		t.Fatalf("New profile: %+v %v", got, err)
+	}
+	legacy := Tools{Java: `C:\Java\bin\java.exe`, JAR: `C:\PlantUML\plantuml.jar`, JARVersion: "1.2025.10"}
+	if err := WriteTools(home, legacy); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadTools(home)
+	if err != nil || got.SelectedMode() != External {
+		t.Fatalf("Legacy profile: %+v %v", got, err)
+	}
+	got.Mode = Bundled
+	if err := WriteTools(home, got); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ReadTools(home)
+	if err != nil || got.SelectedMode() != Bundled || got.Java != legacy.Java || got.JAR != legacy.JAR {
+		t.Fatalf("External selection lost: %+v %v", got, err)
+	}
+	got.Mode = External
+	if err := WriteTools(home, got); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ReadTools(home)
+	if err != nil || got.SelectedMode() != External || got.JARVersion != legacy.JARVersion {
+		t.Fatalf("Return to external: %+v %v", got, err)
+	}
+	for _, raw := range []string{`null`, `false`, `{"mode":"unknown"}`} {
+		if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"schemaVersion":1,"renderers":`+raw+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadTools(home); !errors.Is(err, ErrConfig) {
+			t.Fatalf("Invalid renderer config accepted: %s (%v)", raw, err)
+		}
+	}
+}

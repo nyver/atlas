@@ -174,8 +174,8 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .live-preview .live-external-reference { color: var(--muted); }
 .live-table, .live-properties, .live-properties-error { margin-inline: clamp(16px, 4vw, 52px); }
 .live-table { overflow-x: auto; }
-.live-mermaid { margin-inline: clamp(16px, 4vw, 52px); overflow-x: auto; white-space: normal; }
-.live-mermaid .visual-preview img { cursor: pointer; }
+.live-diagram { margin-inline: clamp(16px, 4vw, 52px); overflow-x: auto; white-space: normal; }
+.live-diagram .visual-preview img { cursor: pointer; }
 .live-table table { border-collapse: collapse; width: 100%; }
 .live-table th, .live-table td { border: 1px solid var(--border); padding: 4px 10px; text-align: start; white-space: pre-wrap; }
 .live-table th { background: var(--nav); }
@@ -324,21 +324,41 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .dialog h2 { font-size: 19px; margin-bottom: 7px; }
 .dialog-actions { margin-top: 19px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .git-toggle { max-width: 190px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.git-dialog { width: min(840px, 94vw); max-height: 88dvh; }
-.git-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.git-dialog { width: min(840px, 94vw); max-height: 88dvh; overflow: auto; overflow-wrap: anywhere; }
+.git-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
 .git-header h2 { margin: 0; }
-.git-section { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--border); }
+.git-section { display: grid; gap: 8px; padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--border); min-width: 0; }
+.git-section h3 { font-size: 15px; }
+.git-path { color: var(--muted); margin-block: 4px 10px; }
+.git-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; padding: 10px 12px; border: 1px solid var(--border); background: var(--nav); border-radius: 7px; margin-bottom: 12px; }
+.git-summary span { color: var(--muted); }
+.git-checkbox { display: flex; align-items: center; gap: 8px; }
+.git-checkbox input { margin: 0; }
+.git-help { color: var(--muted); font-size: 12px; }
+.git-template-preview { background: var(--nav); padding: 8px 10px; border-radius: 5px; }
+.git-count { color: var(--muted); font-weight: 400; margin-left: 4px; }
+.git-changes > h3:not(:first-child) { margin-top: 10px; }
 .git-path, .git-list, .git-comparison { overflow-wrap: anywhere; }
-.git-list { padding-inline-start: 22px; max-height: 240px; overflow: auto; }
+.git-list { padding-inline-start: 22px; max-height: 240px; overflow: auto; margin: 0; }
 .git-list li { margin-block: 4px; }
 .git-list li button { margin-inline-start: 12px; }
+.git-change-list { padding: 0; list-style: none; }
+.git-change-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.git-change-list li > :first-child { flex: 1 1 240px; min-width: 0; }
+.git-change-list li button { margin-inline-start: 0; }
 .git-code { max-height: 300px; padding: 10px 12px; margin-block: 8px; background: var(--nav); }
 .git-images { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .git-images figure { margin: 0; }
 .git-comparison img { max-width: 100%; max-height: 300px; object-fit: contain; }
 .git-form { display: grid; gap: 8px; justify-items: start; }
 .git-form label { width: 100%; }
-.git-form textarea { width: 100%; display: block; font: inherit; margin-top: 4px; resize: vertical; }
+.git-form textarea { width: 100%; display: block; font: inherit; padding: 8px 10px; border: 1px solid #8e96aa; border-radius: 5px; resize: vertical; }
+.git-auto-form { justify-items: stretch; }
+.renderer-choice { display: grid; gap: 7px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; }
+.renderer-choice label { display: flex; align-items: center; gap: 6px; }
+@media (max-width: 760px) {
+  .git-images { grid-template-columns: minmax(0, 1fr); }
+}
 .name-field, .dirty-list { display: grid; gap: 5px; margin-top: 10px; }
 .name-field input { border: 1px solid #8e96aa; border-radius: 5px; padding: 7px; }
 

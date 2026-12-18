@@ -1,0 +1,41 @@
+{
+  "java": {
+    "version": "21.0.13.1",
+    "file": "OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip",
+    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip",
+    "sha256": "e15ee1e54a5a3b38027a09cedfa87bc3348d7dd3ce50866dd3d9671d7fffc6c1",
+    "folder": "jdk-21.0.13.1+2-jre",
+    "license": "GPL-2.0-only WITH Classpath-exception-2.0",
+    "source": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz",
+    "sourceSha256": "427e3eaec042f61c93258b5a42c86f3ddbad45a2ba95132dd4a3e3c07414bc8c"
+  },
+  "plantuml": {
+    "version": "1.2026.10",
+    "file": "plantuml-mit-1.2026.10.jar",
+    "url": "https://github.com/plantuml/plantuml/releases/download/v1.2026.10/plantuml-mit-1.2026.10.jar",
+    "sha256": "30a66b81a16127fd3ec560992f31964fe9ae3f1233c614ef4558a4558a21489e",
+    "license": "MIT",
+    "licenseUrl": "https://raw.githubusercontent.com/plantuml/plantuml/v1.2026.10/license-variants/plantuml-mit/mit-license.txt",
+    "licenseSha256": "0aadc58e7c3e1eee5914418ff63ffbd19b79747075190b5f9f69017ab58966df",
+    "source": "https://github.com/plantuml/plantuml/releases/download/v1.2026.10/plantuml-mit-1.2026.10-sources.jar",
+    "sourceSha256": "572ff70c0363b9bbffe364c52b7475c12e5e3af913cdd947b03a3a133aa67745"
+  },
+  "graphviz": {
+    "version": "16.1.2",
+    "file": "windows_10_cmake_Release_Graphviz-16.1.2-win64.zip",
+    "url": "https://gitlab.com/api/v4/projects/4207231/packages/generic/graphviz-releases/16.1.2/windows_10_cmake_Release_Graphviz-16.1.2-win64.zip",
+    "sha256": "0924501672e796e05d3b6dd402d518e352ed28e9329dc668f40ce52357aa9f4b",
+    "folder": "Graphviz-16.1.2-win64",
+    "license": "EPL-2.0",
+    "licenseUrl": "https://gitlab.com/graphviz/graphviz/-/raw/16.1.2/LICENSE",
+    "licenseSha256": "0becf16567beb77fa252b7664631dd177c8f9a1889e48995b45379c7130e5303",
+    "source": "https://gitlab.com/graphviz/graphviz/-/archive/16.1.2/graphviz-16.1.2.tar.gz",
+    "sourceSha256": "807e2ce60392e98c5cc3af160fa2946ac686d399a5baa3b6595137e9207f65ab",
+    "extraSources": [
+      {
+        "url": "https://www.cs.umd.edu/~mount/ANN/Files/1.1.2/ann_1.1.2.zip",
+        "sha256": "1b54b58ae697202a09d793de51ee9200fe1d5c39def78d9e8f5c0d08e48afaf5"
+      }
+    ]
+  }
+}

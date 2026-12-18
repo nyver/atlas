@@ -23,34 +23,38 @@ describe('Live Markdown formatting', () => {
     expect(editing.doc.toString()).toBe(doc)
   })
 
-  it('extracts Mermaid bodies and source lines consistently with reading mode', () => {
+  it('extracts diagram bodies and source lines consistently with reading mode', () => {
     for (const fence of [
       '```mermaid\nflowchart LR\n  A --> B\n```',
       '~~~MERMAID extra\nflowchart LR\n  A --> B\n~~~',
       '> ```mermaid\n> flowchart LR\n>   A --> B\n> ```',
       '- item\n  ```mermaid\n  flowchart LR\n    A --> B\n  ```',
       '  ```mermaid\n  flowchart LR\n    A --> B\n  ```',
+      '```puml\nA -> B\n```',
+      '~~~PLANTUML extra\nAlice -> Bob\n~~~',
+      '> ```plantuml\n> Alice -> Bob\n> ```',
+      '- item\n  ```puml\n  Alice -> Bob\n  ```',
     ]) {
       const doc = '---\ntitle: Учёт\n---\n\n' + fence + '\n\nКонец'
-      const blocks = documentState(doc).field(liveBlocks).mermaid
-      expect(blocks.map(({ source, firstLine }) => ({ engine: 'mermaid', source, firstLine })))
+      const blocks = documentState(doc).field(liveBlocks).diagrams
+      expect(blocks.map(({ engine, source, firstLine }) => ({ engine, source, firstLine })))
         .toEqual(markdownDocument(doc).diagrams)
       expect(blocks).toHaveLength(1)
     }
     for (const fence of [
       '```mermaid\nflowchart LR', '```mermaid\n\n```',
-      '```puml\nA -> B\n```', '```js\nA -> B\n```',
+      '```puml\nA -> B', '```plantuml\n\n```', '```js\nA -> B\n```',
       '````md\n```mermaid\nA -> B\n```\n````',
     ]) {
-      expect(documentState('Начало\n\n' + fence).field(liveBlocks).mermaid).toEqual([])
+      expect(documentState('Начало\n\n' + fence).field(liveBlocks).diagrams).toEqual([])
     }
   })
 
   it('reveals every touched Mermaid block while preserving the original document', () => {
     const fence = '```mermaid\nflowchart LR\nA --> B\n```'
-    const doc = 'Начало\n\n' + fence + '\n\n' + fence + '\n\nКонец'
+    const doc = 'Начало\n\n' + fence + '\n\n```puml\nAlice -> Bob\n```\n\nКонец'
     const state = documentState(doc)
-    const [first, second] = state.field(liveBlocks).mermaid
+    const [first, second] = state.field(liveBlocks).diagrams
     expect(state.field(liveBlocks).decorations.size).toBe(2)
     for (const anchor of [first.from, first.to, second.from, second.to]) {
       expect(state.update({ selection: { anchor } }).state.field(liveBlocks).decorations.size).toBe(1)
@@ -65,6 +69,15 @@ describe('Live Markdown formatting', () => {
     const collapsed = selected.update({ selection: { anchor: doc.length } }).state
     expect(collapsed.field(liveBlocks).decorations.size).toBe(2)
     expect(collapsed.doc).toBe(state.doc)
+  })
+
+  it('updates the engine when the language of a closed diagram changes', () => {
+    const doc = 'Начало\n\n```mermaid\nAlice -> Bob\n```\n\nКонец'
+    const state = documentState(doc)
+    const from = doc.indexOf('mermaid')
+    const change = state.update({ changes: { from, to: from + 'mermaid'.length, insert: 'puml' } }).state
+    expect(change.field(liveBlocks).diagrams[0]).toMatchObject({ engine: 'plantuml', source: 'Alice -> Bob\n' })
+    expect(change.field(liveBlocks).decorations.size).toBe(1)
   })
 
   it('only hides parsed markers off the current line', () => {

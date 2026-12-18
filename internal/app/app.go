@@ -189,6 +189,8 @@ func failureFor(err error) Failure {
 		return Failure{"RENDER_TOOL_PATH", "Выберите локальный файл инструмента вне рабочей папки.", false}
 	case errors.Is(err, render.ErrConfig):
 		return Failure{"RENDER_CONFIG", "Версия настроек рендереров недоступна.", false}
+	case errors.Is(err, render.ErrBundle):
+		return Failure{"RENDER_BUNDLE", "Встроенный комплект PlantUML отсутствует или повреждён. Переустановите проверенный пакет Атласа или выберите внешние инструменты.", false}
 	case errors.Is(err, render.ErrLimit):
 		return Failure{"LIMIT", "Превышен допустимый размер или лимит предпросмотра.", false}
 	case errors.Is(err, render.ErrSyntax):

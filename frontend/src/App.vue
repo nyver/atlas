@@ -1008,7 +1008,7 @@ onBeforeUnmount(() => {
               :pending-cell="current.pendingCell"
               @update="updateSource" @pending="updatePendingCell" @message="notice = $event"
               @position="(key, scroll) => store.rememberScroll(key, 'editorScroll', scroll)"
-              @paste-image="importImage" @link="follow"
+              @paste-image="importImage" @link="follow" @settings="rendererSettingsOpen = true"
             />
             <div v-if="showPreview && currentDiagram" class="preview-scroll">
               <article class="document">

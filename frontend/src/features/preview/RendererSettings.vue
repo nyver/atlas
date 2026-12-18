@@ -37,6 +37,14 @@ function verify() {
   void update(() => call(() => bindings.VerifyRendererTools({ sessionId: props.sessionId })))
 }
 
+function mode(value: 'bundled' | 'external') {
+  void update(() => call(() => bindings.SetRendererMode({ sessionId: props.sessionId, mode: value })))
+}
+
+function close() {
+  if (!pending.value) emit('close')
+}
+
 onMounted(() => {
   previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
   dialog.value?.showModal()
@@ -50,23 +58,35 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <dialog ref="dialog" class="dialog" aria-labelledby="renderer-settings-title" @cancel.prevent="emit('close')">
+  <dialog ref="dialog" class="dialog" aria-labelledby="renderer-settings-title" @cancel.prevent="close">
     <h2 id="renderer-settings-title">Настройки рендереров</h2>
     <p v-if="tools?.unavailable" role="status">Версия настроек недоступна.</p>
-    <div v-for="entry in entries" :key="entry.kind" class="renderer-option">
-      <strong>{{ entry.title }}</strong>
-      <span class="renderer-path">{{ tools?.[entry.kind] || 'Файл не выбран' }}</span>
-      <div class="row-actions">
-        <button type="button" class="button" :disabled="pending || tools?.unavailable" @click="select(entry.kind)">Выбрать {{ entry.title }}</button>
-        <button v-if="tools?.[entry.kind]" type="button" class="ghost" :disabled="pending" @click="select(entry.kind, true)">Сбросить {{ entry.title }}</button>
-      </div>
+    <fieldset class="renderer-choice" :disabled="pending || tools?.unavailable">
+      <legend>PlantUML</legend>
+      <label><input type="radio" name="renderer-mode" :checked="tools?.mode === 'bundled'" @change="mode('bundled')"> Встроенный комплект</label>
+      <label><input type="radio" name="renderer-mode" :checked="tools?.mode === 'external'" @change="mode('external')"> Внешние инструменты</label>
+    </fieldset>
+    <div v-if="tools?.mode === 'bundled' && tools.available" class="renderer-option">
+      <strong>PlantUML {{ tools.version }}</strong>
+      <span>Java {{ tools.javaVersion }} · Graphviz {{ tools.graphvizVersion }}</span>
     </div>
+    <template v-if="tools?.mode === 'external'">
+      <div v-for="entry in entries" :key="entry.kind" class="renderer-option">
+        <strong>{{ entry.title }}</strong>
+        <span class="renderer-path">{{ tools?.[entry.kind] || 'Файл не выбран' }}</span>
+        <div class="row-actions">
+          <button type="button" class="button" :disabled="pending || tools?.unavailable" @click="select(entry.kind)">Выбрать {{ entry.title }}</button>
+          <button v-if="tools?.[entry.kind]" type="button" class="ghost" :disabled="pending" @click="select(entry.kind, true)">Сбросить {{ entry.title }}</button>
+        </div>
+      </div>
+    </template>
     <p v-if="pending" role="status">Проверка…</p>
     <p v-else-if="problem" role="alert">{{ problem }}</p>
-    <p v-else-if="tools?.version" role="status">PlantUML {{ tools.version }} проверен.</p>
+    <p v-else-if="tools?.problem" role="alert">{{ tools.problem }}</p>
+    <p v-else-if="tools?.mode === 'external' && tools.version" role="status">PlantUML {{ tools.version }} проверен.</p>
     <div class="dialog-actions">
-      <button type="button" class="button" :disabled="pending || !tools?.java || !tools.jar" @click="verify">Проверить инструменты</button>
-      <button type="button" class="ghost" @click="emit('close')">Закрыть</button>
+      <button type="button" class="button" :disabled="pending || !tools || tools.unavailable || (tools.mode === 'external' && (!tools.java || !tools.jar))" @click="verify">Проверить инструменты</button>
+      <button type="button" class="ghost" :disabled="pending" @click="close">Закрыть</button>
     </div>
   </dialog>
 </template>

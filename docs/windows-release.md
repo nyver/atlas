@@ -2,7 +2,7 @@
 
 ## Установка и обновление
 
-Выпуск содержит `Atlas-amd64-installer.exe`, `SHA256SUMS.txt` и `THIRD-PARTY-NOTICES.txt`. Сверьте SHA-256 перед первым запуском установщика.
+Выпуск содержит `Atlas-amd64-installer.exe`, `SHA256SUMS.txt`, `THIRD-PARTY-NOTICES.txt` и каталог `renderer-sources` с соответствующими исходными архивами поставляемых движков. Сверьте SHA-256 перед первым запуском установщика.
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath '.\Atlas-amd64-installer.exe'
@@ -16,7 +16,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\Atlas-amd64-installer.exe'
 
 ## Дополнительные компоненты
 
-Чтение, редактирование, поиск и предпросмотр Mermaid доступны с WebView2. Git for Windows используется для команд Git после явного подключения репозитория. Java и PlantUML требуются для схем PlantUML, Graphviz — для схем с DOT. Эти инструменты и сервер модели устанавливаются отдельно. [Git for Windows](https://gitforwindows.org/) · [Настройка рендереров](renderers.md) · [Настройка ассистента](local-assistant.md)
+Чтение, редактирование, поиск и предпросмотр Mermaid доступны с WebView2. PlantUML работает из установленного вместе с Атласом каталога `renderers` с Java и Graphviz. Внешние инструменты можно выбрать для своей базы в настройках. Git for Windows используется для команд Git после явного подключения репозитория. Git и сервер модели устанавливаются отдельно. [Git for Windows](https://gitforwindows.org/) · [Настройка рендереров](renderers.md) · [Настройка ассистента](local-assistant.md)
 
 ## Восстановление и диагностика
 
@@ -34,7 +34,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\Atlas-amd64-installer.exe'
 .\scripts\build-windows.ps1 -NsisDirectory $nsisDirectory
 ```
 
-Упаковка использует `-webview2 error` и не включает установщик WebView2, базы, черновики, ключи или модели. Перечень лицензий генерируется из Go-модулей и production-зависимостей frontend. Копия перечня входит в пакет.
+Упаковка использует `-webview2 error` и включает подготовленный комплект PlantUML, Java и Graphviz. Скрипт `scripts/prepare-renderers.ps1` сверяет контрольные суммы архивов из `scripts/renderer-dependencies.json`, а также состав файлов с манифестом, встроенным в EXE. Проверенные архивы можно заранее положить в `build/bin/renderer-downloads` для повторной сборки. Для локальной проверки перед `wails build` выполните `scripts/prepare-renderers.ps1`. Установщик обслуживает выделенный каталог `renderers`, принадлежащий программе. Перечень лицензий включает Go, frontend и поставляемые движки, а архивы соответствующих исходников распространяются вместе с выпуском. В пакет не входят установщик WebView2, базы, черновики, ключи или модели.
 
 Для проверки собранного или установленного EXE запустите сценарий из корня проекта в интерактивном тестовом сеансе. Параметр `-AtlasExe` позволяет указать установленный экземпляр. Для проверки компоновки передайте `-Width` и `-Height`. Сценарий выводит DPI окна, системный масштаб задаётся в параметрах дисплея тестовой Windows.
 
@@ -43,6 +43,7 @@ $smoke = [scriptblock]::Create((Get-Content -Raw -Encoding utf8 'tests/e2e/nativ
 & $smoke -SearchOnly
 & $smoke -ForgetOnly
 & $smoke -DiagnosticsOnly -Width 1024 -Height 720
+& $smoke -VisualOnly
 ```
 
 Прогон T16 на чистой Windows 11 исключён из приёмки выпуска 0.2.0. Для отдельного прогона используйте Windows 11 x64 с WebView2 и без Go, Node, Wails, Git, Java и модели. Откройте две копии учебной базы, положите в каждую уникальную синтетическую фразу, проверьте поиск в обоих профилях. Создайте тестовые локальный и OpenRouter-ключи и черновики в каждом профиле. Зафиксируйте деревья и SHA-256 обеих баз. Обновите установленный предыдущий выпуск, повторите проверки и забудьте один профиль. После деинсталляции сопоставьте исходники, Git, оставшийся профиль и ключи. Работа с тестовыми ключами не требует сетевого обращения к провайдеру.
@@ -52,6 +53,13 @@ $smoke = [scriptblock]::Create((Get-Content -Raw -Encoding utf8 'tests/e2e/nativ
 ```powershell
 $smoke = [scriptblock]::Create((Get-Content -Raw -Encoding utf8 'tests/e2e/native-smoke.ps1'))
 & $smoke -CleanInstaller '.\Atlas-amd64-installer.exe' -RequireCleanEnvironment
+```
+
+Для приёмки встроенного PlantUML на чистом стенде отключите сеть тестовой Windows после получения пакета и выполните проверку отдельного файла, встроенных и wiki-схем, DOT, диагностики и сохранения правок. Повтор установки при повреждении комплекта проверяется отдельным сценарием в временном каталоге.
+
+```powershell
+& $smoke -CleanInstaller '.\Atlas-amd64-installer.exe' -RequireCleanEnvironment -VisualOnly
+& $smoke -CleanInstaller '.\Atlas-amd64-installer.exe' -RepairOnly
 ```
 
 В тестовом Windows-сеансе без установленного «Атласа» сценарий автоматизирует обновление и деинсталляцию. Передайте отдельные пути к двум пакетам с их `SHA256SUMS.txt` в соседних файлах.

@@ -234,6 +234,7 @@ export namespace app {
 	    name: string;
 	    version?: string;
 	    state: string;
+	    source?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new DiagnosticEngine(source);
@@ -244,6 +245,7 @@ export namespace app {
 	        this.name = source["name"];
 	        this.version = source["version"];
 	        this.state = source["state"];
+	        this.source = source["source"];
 	    }
 	}
 	export class DiagnosticReport {
@@ -1406,12 +1408,31 @@ export namespace app {
 	        this.keepSourceIds = source["keepSourceIds"];
 	    }
 	}
+	export class RendererModeRequest {
+	    sessionId: string;
+	    mode: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RendererModeRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.mode = source["mode"];
+	    }
+	}
 	export class RendererSettings {
 	    java: string;
 	    jar: string;
 	    graphviz: string;
 	    version: string;
 	    unavailable: boolean;
+	    mode: string;
+	    javaVersion: string;
+	    graphvizVersion: string;
+	    available: boolean;
+	    problem: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new RendererSettings(source);
@@ -1424,6 +1445,11 @@ export namespace app {
 	        this.graphviz = source["graphviz"];
 	        this.version = source["version"];
 	        this.unavailable = source["unavailable"];
+	        this.mode = source["mode"];
+	        this.javaVersion = source["javaVersion"];
+	        this.graphvizVersion = source["graphvizVersion"];
+	        this.available = source["available"];
+	        this.problem = source["problem"];
 	    }
 	}
 	export class ResolveDocumentRequest {

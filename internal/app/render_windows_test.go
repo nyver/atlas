@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,5 +69,70 @@ func TestRenderRequestValidatesSessionFileRevisionAndLimits(t *testing.T) {
 		if response := a.RenderDiagram(request); response.OK || response.Error.Code != scenario.code {
 			t.Fatalf("Expected %s, got %+v", scenario.code, response.Error)
 		}
+	}
+}
+
+func TestRendererSettingsModeAndSession(t *testing.T) {
+	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, false)
+	t.Cleanup(func() { Shutdown(a) })
+	s := require(t, a.ChooseVault(ChooseRequest{})).Session
+	ref := SessionRef{s.SessionID}
+	if got := require(t, a.RendererSettings(ref)); got.Mode != render.Bundled {
+		t.Fatalf("New profile: %+v", got)
+	}
+	if got := require(t, a.SetRendererMode(RendererModeRequest{SessionRef: ref, Mode: render.External})); got.Mode != render.External || got.Available {
+		t.Fatalf("Empty external tools: %+v", got)
+	}
+	if got := require(t, a.RendererSettings(ref)); got.Mode != render.External {
+		t.Fatalf("Mode was not saved: %+v", got)
+	}
+	for _, engine := range require(t, a.Diagnostics(ref)).Engines {
+		if engine.Name == "PlantUML" && (engine.Source != render.External || engine.State != "unavailable") {
+			t.Fatalf("Wrong diagnostic engine: %+v", engine)
+		}
+	}
+	if result := a.SetRendererMode(RendererModeRequest{SessionRef: ref, Mode: "unknown"}); result.OK {
+		t.Fatal("Invalid mode accepted")
+	}
+	if got := require(t, a.SetRendererMode(RendererModeRequest{SessionRef: ref, Mode: render.Bundled})); got.Mode != render.Bundled {
+		t.Fatalf("Return to bundled: %+v", got)
+	}
+	replacement := require(t, a.OpenRecent(RecentRequest{VaultID: s.VaultID})).Session
+	if result := a.SetRendererMode(RendererModeRequest{SessionRef: ref, Mode: render.External}); result.OK || result.Error.Code != "SESSION_CLOSED" {
+		t.Fatalf("Old session changed tools: %+v", result)
+	}
+	if got := require(t, a.RendererSettings(SessionRef{replacement.SessionID})); got.Mode != render.Bundled {
+		t.Fatalf("Saved choice not restored: %+v", got)
+	}
+}
+
+func TestPlantPreviewCacheAndDirtySource(t *testing.T) {
+	dir := os.Getenv("ATLAS_TEST_RENDERERS")
+	if dir == "" {
+		t.Skip("requires prepared renderer bundle")
+	}
+	root, data := t.TempDir(), t.TempDir()
+	tools, err := render.VerifyTools(t.Context(), root, render.Tools{Mode: render.External,
+		Java: filepath.Join(dir, "java", "bin", "java.exe"), JAR: filepath.Join(dir, "plantuml.jar"),
+		Graphviz: filepath.Join(dir, "graphviz", "bin", "dot.exe")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := previewSource{root: root, cache: render.NewCache(data), tools: tools}
+	request := PreviewRequest{Engine: "plantuml", Theme: "default", Scale: 1}
+	source := "Alice -> Bob: Привет"
+	for _, saved := range []bool{false, true, true} {
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), render.Timeout)
+		pic, err := generatePreview(ctx, request, current, source, render.SourceHash(source), saved)
+		cancel()
+		if err != nil || pic.Width == 0 {
+			t.Fatalf("Preview: %v", err)
+		}
+		bytes, err := current.cache.DiskBytes()
+		if err != nil || (!saved && bytes != 0) || (saved && bytes == 0) {
+			t.Fatalf("Cache saved=%v, bytes=%d: %v", saved, bytes, err)
+		}
+		t.Logf("saved=%v in %s", saved, time.Since(start))
 	}
 }

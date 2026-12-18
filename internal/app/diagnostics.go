@@ -15,6 +15,7 @@ type DiagnosticEngine struct {
 	Name    string `json:"name"`
 	Version string `json:"version,omitempty"`
 	State   string `json:"state"`
+	Source  string `json:"source,omitempty"`
 }
 
 type DiagnosticSnapshot struct {
@@ -52,12 +53,16 @@ func SetBuildVersions(a *App, application, sqlite string) {
 }
 
 func (a *App) Diagnostics(ref SessionRef) Result[DiagnosticSnapshot] {
+	settings := a.RendererSettings(ref)
+	if !settings.OK {
+		return Result[DiagnosticSnapshot]{Error: settings.Error}
+	}
 	return within(a, ref, func(s *active) (DiagnosticSnapshot, error) {
-		return a.diagnostics(s), nil
+		return a.diagnostics(s, *settings.Value), nil
 	})
 }
 
-func (a *App) diagnostics(s *active) DiagnosticSnapshot {
+func (a *App) diagnostics(s *active, settings RendererSettings) DiagnosticSnapshot {
 	engine := func(name, version string, present bool) DiagnosticEngine {
 		state := "unavailable"
 		if present {
@@ -70,7 +75,11 @@ func (a *App) diagnostics(s *active) DiagnosticSnapshot {
 	}
 	browser, browserErr := render.BrowserVersion("mermaid")
 	mermaid, webview, _ := strings.Cut(browser, "|")
-	tools, toolsErr := render.ReadTools(s.vault.DataDir)
+	plantEngine := func(name, version string) DiagnosticEngine {
+		value := engine(name, version, settings.Available && version != "")
+		value.Source = settings.Mode
+		return value
+	}
 	repository, _ := s.git.Settings()
 	snapshot := DiagnosticSnapshot{Application: a.version, RenderPending: s.renders.Pending(), Warnings: []string{},
 		Engines: []DiagnosticEngine{
@@ -78,9 +87,9 @@ func (a *App) diagnostics(s *active) DiagnosticSnapshot {
 			engine("WebView2", webview, browserErr == nil),
 			engine("Mermaid", mermaid, browserErr == nil),
 			engine("Git", "", repository.Available),
-			engine("Java", tools.JavaVersion, tools.Java != ""),
-			engine("PlantUML", tools.JARVersion, tools.Java != "" && tools.JAR != ""),
-			engine("Graphviz", tools.GraphvizVersion, tools.Graphviz != ""),
+			plantEngine("Java", settings.JavaVersion),
+			plantEngine("PlantUML", settings.Version),
+			plantEngine("Graphviz", settings.GraphvizVersion),
 		},
 	}
 	snapshot.Index.Issues = []index.DiagnosticIssue{}
@@ -93,8 +102,10 @@ func (a *App) diagnostics(s *active) DiagnosticSnapshot {
 	} else {
 		snapshot.Index.Code = "INDEX_UNAVAILABLE"
 	}
-	if toolsErr != nil {
+	if settings.Unavailable {
 		snapshot.Warnings = append(snapshot.Warnings, "RENDER_CONFIG")
+	} else if settings.Problem != "" && settings.Mode == render.Bundled {
+		snapshot.Warnings = append(snapshot.Warnings, "RENDER_BUNDLE")
 	}
 	var err error
 	snapshot.CacheBytes, err = s.previews.DiskBytes()
@@ -105,8 +116,12 @@ func (a *App) diagnostics(s *active) DiagnosticSnapshot {
 }
 
 func (a *App) PrepareDiagnosticReport(req DiagnosticRequest) Result[DiagnosticReport] {
+	settings := a.RendererSettings(req.SessionRef)
+	if !settings.OK {
+		return Result[DiagnosticReport]{Error: settings.Error}
+	}
 	return within(a, req.SessionRef, func(s *active) (DiagnosticReport, error) {
-		snapshot := a.diagnostics(s)
+		snapshot := a.diagnostics(s, *settings.Value)
 		if !req.IncludePaths {
 			for i := range snapshot.Index.Issues {
 				snapshot.Index.Issues[i].Path = ""

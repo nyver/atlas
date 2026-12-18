@@ -153,9 +153,6 @@ func preparePreview(s *active, req PreviewRequest) (previewSource, error) {
 	input.text, input.revision = doc.Text, doc.Revision
 	if req.Engine == "plantuml" {
 		input.tools, err = render.ReadTools(s.vault.DataDir)
-		if errors.Is(err, render.ErrConfig) {
-			err = nil // keep the safe defaults from a profile with unavailable settings
-		}
 	}
 	return input, err
 }
@@ -164,6 +161,10 @@ func generatePreview(ctx context.Context, req PreviewRequest, current previewSou
 	var version string
 	var err error
 	if req.Engine == "plantuml" {
+		current.tools, err = render.ResolveTools(ctx, current.root, current.tools)
+		if err != nil {
+			return render.Picture{}, err
+		}
 		version, err = render.PlantVersion(ctx, current.root, current.tools)
 	} else {
 		version, err = render.BrowserVersion(req.Engine)
@@ -178,6 +179,18 @@ func generatePreview(ctx context.Context, req PreviewRequest, current previewSou
 	var picture render.Picture
 	if req.Engine == "plantuml" {
 		picture, err = render.PlantUML(ctx, current.root, current.tools, source)
+		if err == nil {
+			// Check that the selected runtime still matches the cache identity.
+			if current.tools.SelectedMode() == render.Bundled {
+				_, err = render.ResolveTools(ctx, current.root, current.tools)
+			} else {
+				var fresh string
+				fresh, err = render.PlantVersion(ctx, current.root, current.tools)
+				if err == nil && fresh != version {
+					err = errChanged
+				}
+			}
+		}
 	} else {
 		picture, err = render.Browser(ctx, req.Engine, source, req.Theme, req.Scale)
 	}

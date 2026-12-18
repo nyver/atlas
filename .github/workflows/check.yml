@@ -19,6 +19,11 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.15.0
       - run: go mod verify
+      - run: .\scripts\prepare-renderers.ps1
+      - run: |
+          "ATLAS_TEST_RENDERERS=$((Resolve-Path build/bin/renderers).Path)" >> $env:GITHUB_ENV
+          "ATLAS_TEST_JAVA=$((Resolve-Path build/bin/renderers/java/bin/java.exe).Path)" >> $env:GITHUB_ENV
+          "ATLAS_TEST_PLANTUML=$((Resolve-Path build/bin/renderers/plantuml.jar).Path)" >> $env:GITHUB_ENV
       - run: npm.cmd --prefix frontend ci
       - run: wails generate module
       - run: git diff --exit-code -- frontend/wailsjs

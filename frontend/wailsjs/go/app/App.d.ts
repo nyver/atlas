@@ -140,6 +140,8 @@ export function SetGitAutoCommit(arg1:app.GitAutoCommitRequest):Promise<app.Resu
 
 export function SetGitRemote(arg1:app.GitRemoteRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
 
+export function SetRendererMode(arg1:app.RendererModeRequest):Promise<app.Result_atlas_internal_app_RendererSettings_>;
+
 export function SetSecret(arg1:app.ModelSecretRequest):Promise<app.Result_atlas_internal_assistant_SettingsView_>;
 
 export function Stop(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_app_Done_>;

@@ -89,7 +89,7 @@ onBeforeUnmount(() => {
         <dt>Кэш предпросмотра</dt><dd>{{ size(snapshot.cacheBytes) }}</dd>
         <dt>Ожидающие и текущие задачи</dt><dd>{{ snapshot.index.pending + snapshot.renderPending }}</dd>
         <template v-for="engine in snapshot.engines" :key="engine.name">
-          <dt>{{ engine.name }}</dt><dd>{{ engine.version || states[engine.state] }}</dd>
+          <dt>{{ engine.name }}</dt><dd>{{ engine.version || states[engine.state] }}<span v-if="engine.source"> · {{ engine.source === 'bundled' ? 'встроенный' : 'внешний' }}</span></dd>
         </template>
       </dl>
       <p v-if="snapshot.index.code">{{ snapshot.index.code }}</p>

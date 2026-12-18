@@ -2,7 +2,7 @@ param(
     [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly, [switch]$EditorToolsOnly,
     [int]$Width = 0, [int]$Height = 0,
     [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion,
-    [string]$PreviousInstaller, [string]$UpgradeInstaller, [string]$CleanInstaller, [switch]$RequireCleanEnvironment
+    [string]$PreviousInstaller, [string]$UpgradeInstaller, [string]$CleanInstaller, [switch]$RequireCleanEnvironment, [switch]$RepairOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -313,14 +313,14 @@ function Assert-CleanReleaseEnvironment {
     if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Atlas')) {
         throw 'Clean T16 requires a Windows profile without existing Atlas data'
     }
-    $toolNames = 'go.exe', 'node.exe', 'wails.exe', 'git.exe', 'java.exe', 'ollama.exe', 'llama-server.exe'
+    $toolNames = 'go.exe', 'node.exe', 'wails.exe', 'git.exe', 'java.exe', 'dot.exe', 'plantuml.exe', 'ollama.exe', 'llama-server.exe'
     $commands = @(Get-Command $toolNames -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
     $uninstallKeys = 'HKLM:/Software/Microsoft/Windows/CurrentVersion/Uninstall',
         'HKLM:/Software/WOW6432Node/Microsoft/Windows/CurrentVersion/Uninstall',
         'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall'
     $packages = @(Get-ChildItem -LiteralPath $uninstallKeys -ErrorAction SilentlyContinue |
         ForEach-Object { (Get-ItemProperty -LiteralPath $_.PSPath -Name DisplayName -ErrorAction SilentlyContinue).DisplayName } |
-        Where-Object { $_ -match '^(Go Programming Language|Node\.js|Git( version|$)|Java\b|Liberica\b|OpenJDK\b|Eclipse Temurin\b|Microsoft Build of OpenJDK\b|Ollama\b|LM Studio\b)' })
+        Where-Object { $_ -match '^(Go Programming Language|Node\.js|Git( version|$)|Java\b|Liberica\b|OpenJDK\b|Eclipse Temurin\b|Microsoft Build of OpenJDK\b|Graphviz\b|PlantUML\b|Ollama\b|LM Studio\b)' })
     if ($commands.Count -or $packages.Count) {
         $tools = ($commands + $packages | Sort-Object -Unique) -join ', '
         throw "Clean T16 prerequisite failed. Found development tools or model software: $tools"
@@ -344,6 +344,7 @@ $upgrade = $PreviousInstaller -or $UpgradeInstaller
 if (($upgrade -and (!$PreviousInstaller -or !$UpgradeInstaller -or $CleanInstaller)) -or ($RequireCleanEnvironment -and !$CleanInstaller)) {
     throw 'Provide either -CleanInstaller with optional -RequireCleanEnvironment, or both upgrade package paths'
 }
+if ($RepairOnly -and !$CleanInstaller) { throw 'RepairOnly requires the installer path' }
 if ($RequireCleanEnvironment) { Assert-CleanReleaseEnvironment }
 
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ('atlas-smoke-' + [guid]::NewGuid().ToString('N'))
@@ -355,6 +356,7 @@ $atlas = $null
 $network = $null
 $assistantServer = $null
 $originalLocal = $env:LOCALAPPDATA
+$originalPath = $env:PATH
 $testUninstaller = $null
 $testCredentials = @()
 try {
@@ -399,7 +401,7 @@ try {
         [IO.File]::WriteAllText($toolsNote, $toolsFixture, [Text.UTF8Encoding]::new($false))
     }
     if ($VisualOnly) {
-        if (-not $Java -or -not $PlantUML -or -not $PlantUMLVersion) { throw 'T08 requires Java, PlantUML and PlantUMLVersion' }
+        if (($Java -or $PlantUML -or $PlantUMLVersion) -and !($Java -and $PlantUML -and $PlantUMLVersion)) { throw 'Specify all external renderer parameters together' }
         $network = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $network.Start()
         $endpoint = "http://127.0.0.1:$($network.LocalEndpoint.Port)/preview-check"
@@ -420,6 +422,8 @@ Alice -> Bob: Пример
 ```
 
 ![[Схемы/Поток.mmd]]
+
+![[Схемы/Запрос.puml]]
 '@
         [IO.File]::WriteAllText((Join-Path $vaultPath '01 Встроенные.md'), $fixture, $utf8)
         $broken = @'
@@ -435,6 +439,7 @@ invalid declaration xx
 '@
         [IO.File]::WriteAllText((Join-Path $vaultPath '02 Ошибка.md'), $broken, $utf8)
         [IO.File]::WriteAllText((Join-Path $vaultPath 'Требует Graphviz.puml'), "@startdot`ndigraph G {`nA -> B`n}`n@enddot", $utf8)
+        [IO.File]::WriteAllText((Join-Path $vaultPath 'Классы.plantuml'), "@startuml`nclass Заказ`nclass Клиент`nЗаказ --> Клиент`n@enduml", $utf8)
         $asset = @"
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><image href="$endpoint"/><rect width="64" height="32" fill="#5447bd"/></svg>
 "@
@@ -455,8 +460,24 @@ invalid declaration xx
         $firstInstaller = if ($upgrade) { $PreviousInstaller } else { $CleanInstaller }
         $installedApp = Install-AtlasTest $firstInstaller $testInstall
         $AtlasExe = $installedApp.FullName
+        if ($RepairOnly) {
+            $jar = Join-Path $testInstall 'renderers/plantuml.jar'
+            $hash = (Get-FileHash -LiteralPath $jar).Hash
+            Remove-Item -LiteralPath $jar -Force
+            $installedApp = Install-AtlasTest $CleanInstaller $testInstall
+            if ((Get-FileHash -LiteralPath $jar).Hash -ne $hash) { throw 'Repair did not restore the renderer' }
+            $userFile = Join-Path $testInstall 'renderers/keep-user-document.txt'
+            [IO.File]::WriteAllText($userFile, 'keep')
+            $uninstall = Start-Process -FilePath $testUninstaller -ArgumentList '/S' -WindowStyle Hidden -PassThru
+            if (-not $uninstall.WaitForExit(60000) -or $uninstall.ExitCode -ne 0) { throw 'Repair test uninstall failed' }
+            Wait-For { !(Test-Path -LiteralPath $jar) -and !(Test-Path -LiteralPath $registration) } 'Renderer files survived uninstall' | Out-Null
+            if (!(Test-Path -LiteralPath $userFile)) { throw 'Uninstall removed the unrelated file in renderer directory' }
+            'PASS repair of partially missing renderer bundle and uninstall preserves unrelated files'
+            return
+        }
     }
     $env:LOCALAPPDATA = $profilePath
+    if ($VisualOnly -and !$Java) { $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot" }
     $atlas = Start-Process -FilePath (Resolve-Path -LiteralPath $AtlasExe).Path -WorkingDirectory $vaultPath -PassThru
     $mainHandle = Wait-For {
         $atlas.Refresh()
@@ -464,7 +485,7 @@ invalid declaration xx
         if ($atlas.MainWindowHandle -ne [IntPtr]::Zero) { $atlas.MainWindowHandle }
     } 'The Atlas window did not appear'
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($mainHandle)
-    if ($Width -gt 0 -and $Height -gt 0) {
+    if ($Width -gt 0 -and $Height -gt 0 -and !$GitOnly) {
         if (-not [AtlasSmokeWindow]::Resize($mainHandle, $Width, $Height)) { throw 'Could not resize the test window' }
         "Atlas window test at ${Width}x${Height}, DPI $([AtlasSmokeWindow]::GetDpiForWindow($mainHandle))"
     }
@@ -652,7 +673,7 @@ invalid declaration xx
         return
     }
 
-    if ($lifecycle) {
+    if ($lifecycle -and !$VisualOnly) {
         $firstId = $opened[0].vaultId
         if ($firstId -notmatch '^[0-9a-f-]{36}$') { throw 'Invalid temporary profile identifier' }
         if ($CleanInstaller) { Assert-AtlasSearch 'event_id' 'Финансовый календарь.*строка 13' }
@@ -882,6 +903,10 @@ invalid declaration xx
     }
 
     if ($GitOnly) {
+        if ($Width -gt 0 -and $Height -gt 0) {
+            if (-not [AtlasSmokeWindow]::Resize($mainHandle, $Width, $Height)) { throw 'Could not resize the Git test window' }
+            "Atlas Git window test at ${Width}x${Height}, DPI $([AtlasSmokeWindow]::GetDpiForWindow($mainHandle))"
+        }
         $text = [System.Windows.Automation.ControlType]::Text
         $button = [System.Windows.Automation.ControlType]::Button
         $utf8 = [Text.UTF8Encoding]::new($false)
@@ -960,15 +985,18 @@ invalid declaration xx
         Click-UI 'Поток.mmd'
         Wait-For { Find-UI 'Схемы/Поток.mmd' $image } 'Standalone Mermaid did not render without Java' | Out-Null
         Click-UI 'Запрос.puml'
-        Wait-For { Find-UI 'Выберите доступную Java в настройках рендереров.' $text } 'Missing Java was not reported' | Out-Null
-        Wait-For { Find-UI 'Настройки рендереров' ([System.Windows.Automation.ControlType]::Button) } 'Missing Java did not offer settings' | Out-Null
+        $renderStarted = [Diagnostics.Stopwatch]::StartNew()
+        Wait-For { Find-UI 'Схемы/Запрос.puml' $image } 'Bundled PlantUML did not render' | Out-Null
+        "Bundled PlantUML first render: $($renderStarted.ElapsedMilliseconds) ms"
         Click-UI 'Рендереры'
         Wait-For { Find-UI 'Проверить инструменты' ([System.Windows.Automation.ControlType]::Button) } 'Renderer settings did not open' | Out-Null
+        Wait-For { Find-UI 'Встроенный комплект' ([System.Windows.Automation.ControlType]::RadioButton) } 'Bundled renderer was not offered' | Out-Null
         Click-UI 'Закрыть'
-        'PASS native SVG, Mermaid without Java and local settings entry'
+        'PASS native SVG, Mermaid, bundled PlantUML and local settings entry'
 
-        $profile = Join-Path (Join-Path $profilePath 'Atlas/vaults') $opened[0].vaultId
-        $config = @{
+        if ($Java) {
+          $profile = Join-Path (Join-Path $profilePath 'Atlas/vaults') $opened[0].vaultId
+          $config = @{
             schemaVersion = 1
             renderers = @{
                 java = (Resolve-Path -LiteralPath $Java).Path
@@ -977,15 +1005,21 @@ invalid declaration xx
                 jarVersion = $PlantUMLVersion
             }
         } | ConvertTo-Json -Depth 4
-        [IO.File]::WriteAllText((Join-Path $profile 'config.json'), $config, $utf8)
-        Click-UI 'Рендереры'
-        Click-UI 'Проверить инструменты'
-        Wait-For { Find-UI "PlantUML $PlantUMLVersion проверен." $text } 'PlantUML could not be verified in the renderer settings' | Out-Null
-        Click-UI 'Закрыть'
+          [IO.File]::WriteAllText((Join-Path $profile 'config.json'), $config, $utf8)
+          Click-UI 'Рендереры'
+          Click-UI 'Проверить инструменты'
+          Wait-For { Find-UI "PlantUML $PlantUMLVersion проверен." $text } 'PlantUML could not be verified in the renderer settings' | Out-Null
+          Click-UI 'Закрыть'
+        }
         Click-UI '01 Встроенные.md'
         Wait-For { Find-UI 'Схема 1' $image } 'Embedded Mermaid did not render' | Out-Null
         Wait-For { Find-UI 'Схема 2' $image } 'Embedded PlantUML did not render' | Out-Null
         Wait-For { Find-UI 'Схемы/Поток.mmd' $image } 'Wiki diagram attachment did not render' | Out-Null
+        Wait-For { Find-UI 'Схемы/Запрос.puml' $image } 'Wiki PlantUML attachment did not render' | Out-Null
+        Click-UI 'Живой предпросмотр'
+        Wait-For { Find-UI 'PlantUML' $image } 'PlantUML live widget did not render' | Out-Null
+        Click-UI 'Править PlantUML'
+        Wait-For { Find-UI 'Живой предпросмотр заметки' ([System.Windows.Automation.ControlType]::Edit) } 'PlantUML source is not editable' | Out-Null
         Click-UI 'Запрос.puml'
         Wait-For { Find-UI 'Схемы/Запрос.puml' $image } 'Standalone PlantUML did not render' | Out-Null
         Click-UI '02 Ошибка.md'
@@ -993,10 +1027,38 @@ invalid declaration xx
         Click-UI 'Строка 8'
         Wait-For { Find-UI 'Исходник заметки' ([System.Windows.Automation.ControlType]::Edit) } 'Syntax error did not open source' | Out-Null
         Click-UI 'Требует Graphviz.puml'
-        Wait-For { Find-UI 'Для этой схемы требуется Graphviz. Проверьте путь к dot.exe в настройках.' $text } 'Missing Graphviz was not reported' | Out-Null
+        if ($Java) {
+            Wait-For { Find-UI 'Для этой схемы требуется Graphviz. Проверьте путь к dot.exe в настройках.' $text } 'Missing external Graphviz was not reported' | Out-Null
+        } else {
+            Wait-For { Find-UI 'Требует Graphviz.puml' $image } 'Bundled DOT did not render' | Out-Null
+            Click-UI 'Классы.plantuml'
+            Wait-For { Find-UI 'Классы.plantuml' $image } 'Bundled class diagram did not render' | Out-Null
+        }
         if ($network.Pending()) { throw 'The preview made an unexpected network connection' }
         if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'A4 preview changed the synthetic fixture' }
         'PASS T08 separate and embedded diagrams, wiki attachment, source diagnostics, network and source hashes'
+        Click-UI '01 Встроенные.md'
+        Click-UI 'Живой предпросмотр'
+        $edit = [System.Windows.Automation.ControlType]::Edit
+        $editor = Wait-For { Find-UI 'Живой предпросмотр заметки' $edit } 'Live editor did not appear'
+        Send-EditorKeys $editor @('^{END}')
+        Wait-For { Find-UI 'PlantUML' $image } 'Live PlantUML did not appear'
+        Click-UI 'Править PlantUML'
+        Wait-For { (Read-EditorText $editor).Contains('Alice -> Bob: Пример') } 'PlantUML source did not open' | Out-Null
+        if (-not [AtlasSmokeWindow]::Focus($mainHandle)) { throw 'The PlantUML editor could not receive input' }
+        foreach ($key in @('{END}', ' updated')) {
+            [System.Windows.Forms.SendKeys]::SendWait($key)
+            Start-Sleep -Milliseconds 150
+        }
+        Wait-For { (Read-EditorText $editor).Contains('Alice -> Bob: Пример updated') } 'PlantUML source was not edited' | Out-Null
+        Send-EditorKeys $editor @('^{END}')
+        Wait-For { Find-UI 'PlantUML' $image } 'Edited PlantUML did not render' | Out-Null
+        $embeddedFile = Join-Path $vaultPath '01 Встроенные.md'
+        if ([IO.File]::ReadAllText($embeddedFile) -cne $fixture) { throw 'Live rendering wrote the note' }
+        Click-UI 'Сохранить'
+        $expected = $fixture.Replace('Alice -> Bob: Пример', 'Alice -> Bob: Пример updated')
+        Wait-For { [IO.File]::ReadAllText($embeddedFile) -ceq $expected } 'PlantUML save did not preserve the Markdown source' | Out-Null
+        'PASS native PlantUML live editing, rendering unsaved input and explicit save'
         Click-UI 'Закрыть базу'
         Wait-For { Find-UI 'Папка не выбрана' $text } 'Closing A4 vault failed' | Out-Null
         [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
@@ -1054,6 +1116,7 @@ invalid declaration xx
 } finally {
     if ($network) { $network.Stop() }
     $env:LOCALAPPDATA = $originalLocal
+    $env:PATH = $originalPath
     if ($atlas -and -not $atlas.HasExited) {
         Stop-Process -Id $atlas.Id
         [void]$atlas.WaitForExit(8000)

@@ -278,6 +278,10 @@ export function SetGitRemote(arg1) {
   return window['go']['app']['App']['SetGitRemote'](arg1);
 }
 
+export function SetRendererMode(arg1) {
+  return window['go']['app']['App']['SetRendererMode'](arg1);
+}
+
 export function SetSecret(arg1) {
   return window['go']['app']['App']['SetSecret'](arg1);
 }

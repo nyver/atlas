@@ -60,7 +60,7 @@ function failure(cause: unknown, line = 0) {
   if (props.compact) picture.value = undefined
   const bridgeError = cause instanceof BridgeError ? cause : undefined
   issue.value = { text: explanation(cause), line, retryable: bridgeError?.retryable ?? false,
-    settings: ['JAVA_UNAVAILABLE', 'PLANTUML_UNAVAILABLE', 'GRAPHVIZ_UNAVAILABLE', 'RENDER_CONFIG'].includes(bridgeError?.code ?? '') }
+    settings: ['JAVA_UNAVAILABLE', 'PLANTUML_UNAVAILABLE', 'GRAPHVIZ_UNAVAILABLE', 'RENDER_CONFIG', 'RENDER_BUNDLE'].includes(bridgeError?.code ?? '') }
 }
 
 async function load(stamp: number) {
@@ -139,7 +139,7 @@ onBeforeUnmount(() => { observer?.disconnect(); sizeObserver?.disconnect(); canc
 <template>
   <span ref="root" class="visual-preview" :aria-label="label">
     <span v-if="compact" class="row-actions visual-controls">
-      <button type="button" class="link-button" @click="emit('source', firstLine || 1)">Править Mermaid</button>
+      <button type="button" class="link-button" @click="emit('source', firstLine || 1)">Править {{ engine === 'plantuml' ? 'PlantUML' : 'Mermaid' }}</button>
     </span>
     <span v-else-if="diagram" class="row-actions visual-controls">
       <button type="button" class="ghost" :aria-pressed="mode === 'code'" @click="mode = 'code'">Код</button>

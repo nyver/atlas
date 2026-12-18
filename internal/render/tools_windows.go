@@ -29,6 +29,7 @@ var (
 )
 
 type Tools struct {
+	Mode            string `json:"mode,omitempty"`
 	Java            string `json:"java,omitempty"`
 	JAR             string `json:"jar,omitempty"`
 	Graphviz        string `json:"graphviz,omitempty"`
@@ -36,6 +37,22 @@ type Tools struct {
 	JARHash         string `json:"jarHash,omitempty"`
 	JavaVersion     string `json:"javaVersion,omitempty"`
 	GraphvizVersion string `json:"graphvizVersion,omitempty"`
+	BundleID        string `json:"-"`
+}
+
+const (
+	Bundled  = "bundled"
+	External = "external"
+)
+
+func (t Tools) SelectedMode() string {
+	if t.Mode != "" {
+		return t.Mode
+	}
+	if t.Java != "" || t.JAR != "" || t.Graphviz != "" {
+		return External
+	}
+	return Bundled
 }
 
 func VerifyTools(ctx context.Context, root string, tools Tools) (Tools, error) {
@@ -98,7 +115,7 @@ func graphvizEnv(dir, dot string) []string {
 	if dot == "" {
 		dot = filepath.Join(dir, "graphviz-unconfigured.exe")
 	}
-	return []string{"GRAPHVIZ_DOT=" + dot}
+	return []string{"GRAPHVIZ_DOT=" + dot, "SERVER_NAME=atlas", "GVBINDIR=" + filepath.Dir(dot)}
 }
 
 func ReadTools(dir string) (Tools, error) {
@@ -107,7 +124,14 @@ func ReadTools(dir string) (Tools, error) {
 		return Tools{}, err
 	}
 	var result Tools
-	if raw := fields["renderers"]; raw != nil && json.Unmarshal(raw, &result) != nil {
+	if raw := fields["renderers"]; raw != nil {
+		var parsed *Tools
+		if json.Unmarshal(raw, &parsed) != nil || parsed == nil {
+			return Tools{}, ErrConfig
+		}
+		result = *parsed
+	}
+	if result.Mode != "" && result.Mode != Bundled && result.Mode != External {
 		return Tools{}, ErrConfig
 	}
 	for _, version := range []*string{&result.JARVersion, &result.JavaVersion, &result.GraphvizVersion} {
@@ -127,7 +151,10 @@ func WriteTools(dir string, tools Tools) error {
 	if raw := fields["renderers"]; raw != nil && (json.Unmarshal(raw, &renderers) != nil || renderers == nil) {
 		return ErrConfig
 	}
-	for key, value := range map[string]string{"java": tools.Java, "jar": tools.JAR, "graphviz": tools.Graphviz,
+	if tools.Mode != "" && tools.Mode != Bundled && tools.Mode != External {
+		return ErrConfig
+	}
+	for key, value := range map[string]string{"mode": tools.Mode, "java": tools.Java, "jar": tools.JAR, "graphviz": tools.Graphviz,
 		"jarVersion": tools.JARVersion, "jarHash": tools.JARHash, "javaVersion": tools.JavaVersion, "graphvizVersion": tools.GraphvizVersion} {
 		if value == "" {
 			delete(renderers, key)

@@ -18,15 +18,19 @@ async function open(page: Page, initial?: string) {
       { id: 'svg', kind: 'image', name: 'Контур.svg', path: 'Контур.svg' },
       { id: 'large', kind: 'image', name: 'Большой.svg', path: 'Большой.svg' },
       { id: 'mermaid', kind: 'source', name: 'Поток.mmd', path: 'Поток.mmd' },
+      { id: 'plantuml', kind: 'source', name: 'Схема.puml', path: 'Схема.puml' },
     ]
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/r1sAAAAASUVORK5CYII='
     const pick = () => ok({ session: { sessionId: `s${++w.visual.sessions}`, vaultId: 'v', rootId: 'r', name: 'База',
       initialFileId: 'note', fts5: false, layout: { tabs: [], missing: [], activeId: '', sidebarWidth: 280 } } })
     const read = (req?: Record<string, unknown>) => {
       const node = items.find(item => item.id === req?.fileId)
-      return ok({ fileId: node?.id, path: node?.path, text: node?.kind === 'source' ? 'flowchart LR\nA-->B\n' : text,
+      return ok({ fileId: node?.id, path: node?.path, text: node?.id === 'plantuml' ? 'Alice -> Bob: Привет\n' : node?.kind === 'source' ? 'flowchart LR\nA-->B\n' : text,
         revision, bom: false, eol: 'LF', readOnly: false, finalNewline: true })
     }
+    let mode = 'bundled'
+    const renderSettings = () => ok({ java: '', jar: '', graphviz: '', version: '1.2026.10', javaVersion: '21.0.13.1',
+      graphvizVersion: '16.1.2', unavailable: false, available: mode === 'bundled', mode, problem: '' })
     w.go = { app: { App: {
       ChooseVault: pick, RecentProfiles: () => ok([]), ListDir: () => ok({ items, nextCursor: '', skipped: 0 }),
       ReadFile: req => { w.visual.opened.push(String(req?.fileId)); return read(req) },
@@ -55,10 +59,13 @@ async function open(page: Page, initial?: string) {
         if (source.includes('Ошибка')) return ok({ ...response, line: Number(req?.firstLine || 1) + 2, diagnostic: { code: 'RENDER_SYNTAX', message: 'Проверьте синтаксис схемы.', retryable: false } })
         if (source.includes('Таймаут') && !w.visual.release) return ok({ ...response, diagnostic: { code: 'TIMEOUT', message: 'Таймаут схемы.', retryable: true } })
         if (source.includes('Лимит')) return ok({ ...response, diagnostic: { code: 'LIMIT', message: 'Лимит схемы.', retryable: false } })
+        if (source.includes('Комплект') && mode === 'external') return ok({ ...response, diagnostic: { code: 'RENDER_BUNDLE', message: 'Комплект недоступен.', retryable: false } })
         return ok({ ...response, asset: { mime: 'image/png', base64: png, width: 180, height: 80, revision } })
       },
       CancelPreview: req => { w.visual.stopped.push(String(req?.jobId)); return ok({}) },
-      RendererSettings: () => ok({ java: '', jar: '', graphviz: '', version: '', unavailable: false }),
+      RendererSettings: renderSettings,
+      SetRendererMode: request => { mode = String(request?.mode); return renderSettings() },
+      VerifyRendererTools: renderSettings,
     } } }
   }, initial)
   await page.goto('/')
@@ -174,6 +181,82 @@ test('live Mermaid reuses the saved and dirty render path, preserves undo and sa
   await expect(page.getByRole('textbox', { name: 'Исходник заметки' })).toContainText('Заказы')
 })
 
+test('live PlantUML edits and renders beside Mermaid with the same buffer', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const text = sequence + '\n\n```puml\nAlice -> Bob: Привет\n```\n\nФинал'
+  await open(page, text)
+  const editor = await liveEditor(page)
+  const plant = editor.getByRole('img', { name: 'PlantUML', exact: true })
+  await expect(editor.getByRole('img', { name: 'Mermaid', exact: true })).toBeVisible()
+  await expect(plant).toBeVisible()
+  await plant.click()
+  await expect(editor).toContainText('```puml')
+  await expect(editor).toBeFocused()
+  await editor.press('End')
+  await page.keyboard.insertText(' мир')
+  await editor.press('Control+End')
+  await expect(plant).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.filter(r => r.engine === 'plantuml').at(-1)))
+    .toMatchObject({ dirty: true, source: expect.stringContaining('Привет мир') })
+  await editor.press('Control+z')
+  await expect(editor).not.toContainText('Привет мир')
+  await editor.press('Control+y')
+  await expect(editor).toContainText('Привет мир')
+  await editor.press('Control+a')
+  await editor.press('Control+c')
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(text.replace('Привет', 'Привет мир'))
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.saves)).toEqual([text.replace('Привет', 'Привет мир')])
+})
+
+test('live PlantUML opens renderer settings and refreshes after changing mode', async ({ page }) => {
+  await open(page, '# Визуализация\n\n```plantuml\nAlice -> Bob: Комплект\n```\n\nКонец')
+  const editor = await liveEditor(page)
+  await expect(editor.getByRole('img', { name: 'PlantUML' })).toBeVisible()
+  await page.getByRole('button', { name: 'Рендереры' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Настройки рендереров' })
+  await expect(dialog.getByText('PlantUML 1.2026.10')).toBeVisible()
+  await dialog.getByRole('radio', { name: 'Внешние инструменты' }).check()
+  await expect(dialog.getByText('Java', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Закрыть' }).click()
+  await expect(editor.getByText('Комплект недоступен.')).toBeVisible()
+  await editor.getByRole('button', { name: 'Настройки рендереров' }).click()
+  await dialog.getByRole('radio', { name: 'Встроенный комплект' }).check()
+  await dialog.getByRole('button', { name: 'Закрыть' }).click()
+  await expect(editor.getByRole('img', { name: 'PlantUML' })).toBeVisible()
+})
+
+test('standalone PlantUML and wiki attachment use current source', async ({ page }) => {
+  await open(page, '# Визуализация\n\n![[Схема.puml]]\n\n```plantuml\nAlice -> Bob\n```\n')
+  await expect(page.getByRole('img', { name: 'Схема.puml', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Схема.puml', exact: true }).click()
+  await expect(page.getByRole('img', { name: 'Схема.puml', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Рядом', exact: true }).click()
+  const editor = page.getByRole('textbox', { name: 'Исходник заметки' })
+  await editor.press('Control+End')
+  await page.keyboard.insertText('Bob -> Alice: Ответ')
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.at(-1)))
+    .toMatchObject({ fileId: 'plantuml', engine: 'plantuml', dirty: true, source: expect.stringContaining('Ответ') })
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.saves.at(-1))).toContain('Bob -> Alice: Ответ')
+})
+
+test('PlantUML diagnostics after YAML reveal the source while Mermaid stays visible', async ({ page }) => {
+  await open(page, '---\ntitle: Учёт\n---\n\n# Визуализация\n\n```puml\n@startuml\nAlice -> Bob\nОшибка\n@enduml\n```\n\n```mermaid\nflowchart LR\nA-->B\n```\n\nКонец')
+  const editor = await liveEditor(page)
+  await expect(editor.getByRole('img', { name: 'Mermaid' })).toBeVisible()
+  const diagram = editor.locator('.live-plantuml')
+  await expect(diagram.getByText('Проверьте синтаксис схемы.')).toBeVisible()
+  await diagram.getByRole('button', { name: 'Строка 10' }).click()
+  await expect(editor).toContainText('Ошибка')
+  await expect(editor).toBeFocused()
+  await editor.press('End')
+  for (let i = 0; i < 6; i++) await editor.press('Backspace')
+  await page.keyboard.insertText('Bob -> Alice')
+  await editor.press('Control+End')
+  await expect(editor.getByRole('img', { name: 'PlantUML' })).toBeVisible()
+})
+
 test('live Mermaid supports keyboard entry from both directions and source selection', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await open(page, sequence)
@@ -203,9 +286,9 @@ test('live Mermaid supports keyboard entry from both directions and source selec
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(sequence)
 })
 
-test('live Mermaid renders distant blocks only near the viewport', async ({ page }) => {
+test('live diagrams render distant PlantUML blocks only near the viewport', async ({ page }) => {
   const text = sequence + '\n\n' + Array.from({ length: 250 }, (_, i) => 'Абзац ' + i + '\n').join('\n') +
-    '\n```mermaid\nflowchart LR\nFar --> Block\n```\n\nХвост'
+    '\n```plantuml\nFar --> Block\n```\n\nХвост'
   await open(page, text)
   await page.evaluate(() => { (window as unknown as VisualWindow).visual.requests = [] })
   const editor = await liveEditor(page)
@@ -217,9 +300,9 @@ test('live Mermaid renders distant blocks only near the viewport', async ({ page
     request => String(request.source).includes('Far --> Block')))).toBe(true)
 })
 
-test('live Mermaid maps diagnostics after YAML and keeps other diagrams usable', async ({ page }) => {
+test('live diagrams map diagnostics after YAML and keep other diagrams usable', async ({ page }) => {
   const text = '---\ntitle: Учёт\n---\n\n' + sequence.replace('Операция', 'Ошибка') +
-    '\n\n```mermaid\nflowchart LR\nТаймаут\n```\n\n```mermaid\nflowchart LR\nЛимит\n```\n\n' +
+    '\n\n```puml\nAlice -> Bob: Таймаут\n```\n\n```plantuml\nAlice -> Bob: Лимит\n```\n\n' +
     '```mermaid\nflowchart LR\nGood --> Node\n```\n\nКонец'
   await open(page, text)
   const editor = await liveEditor(page)
@@ -249,11 +332,13 @@ test('live Mermaid maps diagnostics after YAML and keeps other diagrams usable',
   await page.evaluate(() => { (window as unknown as VisualWindow).visual.release = true })
   await editor.getByRole('button', { name: 'Повторить' }).click()
   await expect(editor.getByText('Таймаут схемы.')).toHaveCount(0)
-  await expect(editor.locator('.live-mermaid').nth(1).getByRole('img')).toBeVisible()
+  await expect(editor.locator('.live-plantuml').first().getByRole('img')).toBeVisible()
 })
 
-test('live Mermaid cancels obsolete requests on reveal, delete and mode switch', async ({ page }) => {
-  await open(page, sequence.replace('Операция', 'Задержка'))
+for (const [label, fence] of [['Mermaid', sequence.replace('Операция', 'Задержка')],
+  ['PlantUML', '# Визуализация\n\n```puml\nAlice -> Bob: Задержка\n```\n\nКонец']]) {
+test(`live ${label} cancels obsolete requests on reveal, delete and mode switch`, async ({ page }) => {
+  await open(page, fence)
   const pending = () => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.at(-1)?.jobId)
   await expect.poll(pending).toBeTruthy()
   const editor = await liveEditor(page)
@@ -261,7 +346,7 @@ test('live Mermaid cancels obsolete requests on reveal, delete and mode switch',
   // Wait for the live widget's request (the reading mode also had a delayed job).
   await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.length)).toBeGreaterThan(1)
   const first = await pending()
-  await editor.getByRole('button', { name: 'Править Mermaid' }).click()
+  await editor.getByRole('button', { name: `Править ${label}` }).click()
   await expect(editor).toContainText('Задержка')
   await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped)).toContain(first)
   await editor.press('Control+End')
@@ -280,8 +365,8 @@ test('live Mermaid cancels obsolete requests on reveal, delete and mode switch',
   await expect(editor.getByRole('img')).toHaveCount(0)
 })
 
-test('live Mermaid keeps unchanged widgets and cancels pending work on tab and profile switch', async ({ page }) => {
-  await open(page, sequence.replace('Операция', 'Задержка'))
+test(`live ${label} keeps unchanged widgets and cancels pending work on tab and profile switch`, async ({ page }) => {
+  await open(page, fence)
   await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.length)).toBeGreaterThan(0)
   const editor = await liveEditor(page)
   await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.length)).toBeGreaterThan(1)
@@ -292,7 +377,7 @@ test('live Mermaid keeps unchanged widgets and cancels pending work on tab and p
   await expect(editor.getByText('Построение предпросмотра…')).toBeVisible()
   await page.getByRole('button', { name: 'Поток.mmd', exact: true }).click()
   await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped)).toContain(job)
-  // The pending Mermaid request was kept during cursor motion.
+  // The pending request was kept during cursor motion.
   expect(await page.evaluate(() => (window as unknown as VisualWindow).visual.requests.filter(
     request => request.fileId === 'note').length)).toBe(2)
   await page.getByRole('button', { name: 'Главная.md', exact: true }).last().click()
@@ -304,8 +389,9 @@ test('live Mermaid keeps unchanged widgets and cancels pending work on tab and p
   await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped)).toContain(next)
   await page.evaluate(() => { (window as unknown as VisualWindow).visual.release = true })
   await expect(page.getByRole('heading', { name: 'Визуализация' })).toBeVisible()
-  await expect(page.locator('.live-mermaid')).toHaveCount(0)
+  await expect(page.locator('.live-diagram')).toHaveCount(0)
 })
+}
 
 test('live Mermaid displays inert source and never loads external resources', async ({ page }) => {
   const external: string[] = []

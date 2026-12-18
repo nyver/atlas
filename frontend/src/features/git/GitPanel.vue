@@ -339,21 +339,31 @@ onBeforeUnmount(() => {
         </div>
       </section>
       <template v-if="settings.trusted">
+        <div v-if="status" class="git-summary">
+          <strong>{{ status.branch || 'Detached HEAD' }}</strong>
+          <code>{{ status.head?.slice(0, 12) || 'Нет первого коммита' }}</code>
+          <span v-if="status.upstream">{{ status.upstream }} · исходящих {{ status.ahead }} · входящих {{ status.behind }}</span>
+          <span v-else>Нет отслеживаемой ветки</span>
+        </div>
         <div class="row-actions">
           <button class="button" :disabled="!!pending" @click="run(reload)">Обновить статус</button>
           <button class="ghost" :disabled="locked" @click="disable(false)">Отозвать доверие</button>
           <button v-if="settings.remoteEnabled" class="ghost" :disabled="locked" @click="disable(true)">Выключить синхронизацию</button>
           <button v-else class="ghost" :disabled="locked" @click="setup = 'remote'">Настроить синхронизацию</button>
+          <template v-if="status && settings.remoteEnabled">
+            <button v-for="(label, action) in syncLabels" :key="action" class="button" :disabled="locked" @click="prepareSync(action)">{{ label }}</button>
+          </template>
         </div>
-        <form class="git-section" aria-label="Автокоммит" @submit.prevent="saveAutoCommit">
-          <label><input v-model="autoEnabled" type="checkbox" :disabled="locked || !!autoCommitJob"> Коммитить при сохранении</label>
+        <form class="git-section git-form git-auto-form" aria-label="Автокоммит" @submit.prevent="saveAutoCommit">
+          <h3>Автокоммит</h3>
+          <label class="git-checkbox"><input v-model="autoEnabled" type="checkbox" :disabled="locked || !!autoCommitJob"> Коммитить при сохранении</label>
           <label for="git-auto-template">Шаблон сообщения автокоммита</label>
           <textarea
             id="git-auto-template" v-model="autoTemplate" rows="2" :disabled="locked || !!autoCommitJob"
             aria-describedby="git-auto-macros" :aria-invalid="!!autoTemplateError"
           />
-          <p v-pre id="git-auto-macros"><code>{date}</code> — дата, <code>{time}</code> — время, <code>{file}</code> — имя файла, <code>{path}</code> — путь от корня. <code>{{</code> и <code>}}</code> — обычные скобки.</p>
-          <p v-if="autoPreview" role="status">Пример <code>{{ autoPreview }}</code></p>
+          <p v-pre id="git-auto-macros" class="git-help"><code>{date}</code> — дата, <code>{time}</code> — время, <code>{file}</code> — имя файла, <code>{path}</code> — путь от корня. <code>{{</code> и <code>}}</code> — обычные скобки.</p>
+          <p v-if="autoPreview" class="git-template-preview" role="status">Пример <code>{{ autoPreview }}</code></p>
           <p v-if="autoTemplateError" class="message error" role="alert">{{ autoTemplateError }}</p>
           <div class="row-actions">
             <button type="submit" class="button" :disabled="locked || !!autoCommitJob || !autoChanged || !autoPreview">Сохранить настройки автокоммита</button>
@@ -364,15 +374,7 @@ onBeforeUnmount(() => {
           </div>
         </form>
         <template v-if="status">
-          <p>
-            <strong>{{ status.branch || 'Detached HEAD' }}</strong> · <code>{{ status.head?.slice(0, 12) || 'Нет первого коммита' }}</code>
-            <span v-if="status.upstream"> · {{ status.upstream }} · исходящих {{ status.ahead }} · входящих {{ status.behind }}</span>
-            <span v-else> · Нет отслеживаемой ветки</span>
-          </p>
           <p v-if="status.busy" class="message error">В репозитории есть незавершённая операция Git.</p>
-          <div v-if="settings.remoteEnabled" class="row-actions">
-            <button v-for="(label, action) in syncLabels" :key="action" class="button" :disabled="locked" @click="prepareSync(action)">{{ label }}</button>
-          </div>
 
           <section v-if="sync" class="git-section" aria-label="Подтверждение синхронизации">
             <h3>{{ sync.action === 'pull' ? 'Fast-forward pull' : sync.action === 'push' ? 'Push' : 'Fetch' }}</h3>
@@ -402,19 +404,19 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <section class="git-section">
-            <h3>Подготовлено</h3>
+          <section class="git-section git-changes">
+            <h3>Подготовлено <span class="git-count">{{ staged.length }}</span></h3>
             <p v-if="!staged.length">Нет подготовленных изменений.</p>
             <p v-else-if="!commit">Упрощённый коммит доступен при пустом индексе Git.</p>
-            <ul class="git-list">
+            <ul v-if="staged.length" class="git-list git-change-list">
               <li v-for="change in staged" :key="change.id">
                 <span>{{ change.staged }} · {{ change.oldPath ? change.oldPath + ' → ' : '' }}{{ change.path }}</span>
                 <button class="link-button" :aria-label="'Сравнить подготовленное ' + change.path" :disabled="!!pending || !change.allowed" @click="diff(change, 'staged')">Сравнить подготовленное</button>
               </li>
             </ul>
-            <h3>Рабочая папка</h3>
+            <h3>Рабочая папка <span class="git-count">{{ unstaged.length }}</span></h3>
             <p v-if="!unstaged.length">Нет изменений в рабочей папке.</p>
-            <ul class="git-list">
+            <ul v-if="unstaged.length" class="git-list git-change-list">
               <li v-for="change in unstaged" :key="change.id">
                 <label>
                   <input v-model="selected" type="checkbox" :value="change.path" :disabled="locked || !change.allowed || change.conflict || !!staged.length">
@@ -448,6 +450,7 @@ onBeforeUnmount(() => {
           </section>
 
           <section class="git-section">
+            <h3>История</h3>
             <div class="row-actions">
               <button class="button" :disabled="locked" @click="readHistory('')">История репозитория</button>
               <button class="button" :disabled="locked || !fileId" @click="readHistory(fileId)">История файла</button>

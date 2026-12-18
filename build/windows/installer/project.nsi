@@ -3,6 +3,7 @@ Unicode true
 !define UNINST_KEY_NAME "AtlasDesktop"
 !include "wails_tools.nsh"
 !include "MUI2.nsh"
+!include "..\..\bin\renderer-cleanup.nsh"
 
 VIProductVersion "${INFO_PRODUCTVERSION}.0"
 VIFileVersion "${INFO_PRODUCTVERSION}.0"
@@ -34,9 +35,21 @@ FunctionEnd
 
 Section
   !insertmacro wails.setShellContext
+  !insertmacro AtlasCheckRendererTree
+  SetRegView 64
+  ReadRegStr $0 HKCU "${UNINST_KEY}" "InstallLocation"
+  StrCmp $0 $INSTDIR 0 new_install
+  IfFileExists "$INSTDIR\uninstall.exe" 0 new_install
+  ExecWait '"$INSTDIR\uninstall.exe" /S _?=$INSTDIR' $1
+  StrCmp $1 0 new_install
+  Abort "Close Atlas and retry installation."
+  new_install:
   SetOutPath "$INSTDIR"
   !insertmacro wails.files
   File "..\..\bin\THIRD-PARTY-NOTICES.txt"
+  SetOutPath "$INSTDIR\renderers"
+  File /r "..\..\bin\renderers\*"
+  SetOutPath "$INSTDIR"
   CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
   !insertmacro wails.writeUninstaller
   SetRegView 64
@@ -45,9 +58,11 @@ SectionEnd
 
 Section "uninstall"
   !insertmacro wails.setShellContext
+  !insertmacro AtlasCheckRendererTree
   Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
   Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
+  !insertmacro AtlasDeleteRenderers
   !insertmacro wails.deleteUninstaller
   RMDir "$INSTDIR"
 SectionEnd

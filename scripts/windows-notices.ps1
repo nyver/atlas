@@ -44,4 +44,22 @@ finally { Pop-Location }
 
 $nsis = Get-Command makensis.exe -ErrorAction Stop
 Add-Package 'NSIS 3.11 (installer runtime)' (Split-Path -Parent $nsis.Source) 'zlib/libpng and bundled component notices'
+$rendererDependencies = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'renderer-dependencies.json') | ConvertFrom-Json
+foreach ($kind in 'java', 'plantuml', 'graphviz') {
+    $dependency = $rendererDependencies.$kind
+    [void]$notices.AppendLine("`n--- $kind@$($dependency.version) ---")
+    [void]$notices.AppendLine("License: $($dependency.license)")
+    [void]$notices.AppendLine("Binary: $($dependency.url)")
+    [void]$notices.AppendLine("SHA-256: $($dependency.sha256)")
+    [void]$notices.AppendLine("Corresponding source: renderer-sources/$($dependency.source.Split('/')[-1]) ($($dependency.source))")
+    if ($kind -eq 'java') {
+        [void]$notices.AppendLine('Module and third-party notices: renderers/java/legal (included in installer)')
+        [void]$notices.AppendLine([IO.File]::ReadAllText((Join-Path (Get-Location).Path 'build/bin/renderers/java/legal/java.base/LICENSE')))
+    } else {
+        [void]$notices.AppendLine([IO.File]::ReadAllText((Join-Path (Get-Location).Path "build/bin/renderers/$kind-LICENSE.txt")))
+    }
+    if ($kind -eq 'graphviz') {
+        [void]$notices.AppendLine([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'graphviz-dependencies-NOTICES.txt')))
+    }
+}
 [IO.File]::WriteAllText($Output, $notices.ToString(), [Text.UTF8Encoding]::new($false))

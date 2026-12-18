@@ -32,7 +32,7 @@ func PlantVersion(ctx context.Context, root string, tools Tools) (string, error)
 	if hash != tools.JARHash {
 		return "", ErrJAR
 	}
-	version := tools.JARVersion + "|" + hash
+	version := tools.JARVersion + "|" + hash + "|" + tools.SelectedMode() + "|" + tools.BundleID
 	for _, candidate := range []string{tools.Java, tools.Graphviz} {
 		if candidate == "" {
 			continue

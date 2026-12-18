@@ -20,6 +20,7 @@ try {
     npm.cmd --prefix frontend ci
     if ($LASTEXITCODE -ne 0) { throw 'Frontend dependency installation failed.' }
     $output = New-Item -ItemType Directory -Force -Path 'build/bin'
+    & (Join-Path $PSScriptRoot 'prepare-renderers.ps1') -IncludeSources
     & (Join-Path $PSScriptRoot 'windows-notices.ps1') -Output (Join-Path $output.FullName 'THIRD-PARTY-NOTICES.txt')
 
     $started = [DateTime]::UtcNow
@@ -41,7 +42,11 @@ try {
     } finally { $reader.Dispose() }
 
     $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
-    [IO.File]::WriteAllText((Join-Path $output.FullName 'SHA256SUMS.txt'), "$hash  $($installer.Name)`n", [Text.UTF8Encoding]::new($false))
+    $checksums = @("$hash  $($installer.Name)")
+    Get-ChildItem -LiteralPath (Join-Path $output.FullName 'renderer-sources') -File | Sort-Object Name | ForEach-Object {
+        $checksums += "$((Get-FileHash -LiteralPath $_.FullName).Hash)  renderer-sources/$($_.Name)"
+    }
+    [IO.File]::WriteAllText((Join-Path $output.FullName 'SHA256SUMS.txt'), ($checksums -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
     Write-Output "$($installer.FullName) ($hash)"
 } finally {
     $env:PATH = $oldPath
