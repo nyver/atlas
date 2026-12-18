@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { bindings, BridgeError, call, explanation, type app, type assistant } from '../../bridge'
+import { useDiagramViewerStore } from '../preview/diagramViewer'
 import AssistantEditPreview from './AssistantEditPreview.vue'
 
 const props = defineProps<{ sessionId: string; requestId: string; diagram: assistant.DiagramCode; canStage: boolean }>()
@@ -17,6 +18,7 @@ const staged = ref<assistant.FileEdit[]>([])
 const stageError = ref('')
 let version = 0
 let job: { sessionId: string; jobId: string } | undefined
+const viewer = useDiagramViewerStore()
 
 function displayAsset(asset: unknown) {
   if (typeof asset !== 'object' || !asset) throw new BridgeError('INVALID_ASSET', 'Приложение вернуло неполное превью.')
@@ -45,7 +47,7 @@ async function validate() {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(props.diagram.code))
     const sourceHash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
     if (stamp !== version) return
-    const response = await call(() => bindings.ValidateDiagram({ ...request, engine: props.diagram.engine, source: props.diagram.code }))
+    const response = await call(() => bindings.ValidateDiagram({ ...request, engine: props.diagram.engine, source: props.diagram.code, scale: 1 }))
     if (stamp !== version) return
     if (response.jobId !== request.jobId || response.sourceHash !== sourceHash) {
       throw new BridgeError('INVALID_ASSET', 'Ответ проверки устарел.', true)
@@ -80,6 +82,40 @@ async function stage() {
   }
 }
 
+function openViewer() {
+  const shown = picture.value
+  if (!shown) return
+  const sessionId = props.sessionId
+  const source = props.diagram.code
+  const engine = props.diagram.engine
+  viewer.open({
+    label: 'Сгенерированная диаграмма',
+    picture: shown,
+    rerender: async (scale: number, signal: AbortSignal) => {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source))
+      const sourceHash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
+      if (signal.aborted) throw new BridgeError('CANCELLED', 'Перерендер отменён.', true)
+      const job = { sessionId, jobId: crypto.randomUUID() }
+      const cancel = () => { void call(() => bindings.CancelPreview(job)).catch(() => {}) }
+      signal.addEventListener('abort', cancel, { once: true })
+      try {
+        const response = await call(() => bindings.ValidateDiagram({ ...job, engine, source, scale }))
+        if (signal.aborted) throw new BridgeError('CANCELLED', 'Перерендер отменён.', true)
+        if (response.jobId !== job.jobId || response.sourceHash !== sourceHash) {
+          throw new BridgeError('INVALID_ASSET', 'Ответ проверки устарел.', true)
+        }
+        if (response.diagnostic) {
+          const { code, message, retryable } = response.diagnostic
+          throw new BridgeError(code, message, retryable)
+        }
+        return displayAsset(response.asset)
+      } finally {
+        signal.removeEventListener('abort', cancel)
+      }
+    },
+  })
+}
+
 watch(() => [props.sessionId, props.diagram.code, props.diagram.engine], () => { void validate() })
 onMounted(() => { void validate() })
 onBeforeUnmount(() => {
@@ -96,6 +132,9 @@ onBeforeUnmount(() => {
   <section class="assistant-draft" aria-label="Предпросмотр диаграммы">
     <h3>Диаграмма {{ diagram.engine === 'mermaid' ? 'Mermaid' : 'PlantUML' }}</h3>
     <span class="visual-preview" aria-label="Сгенерированная диаграмма">
+      <span class="row-actions visual-controls">
+        <button type="button" class="link-button" :disabled="!picture" @click="openViewer">Развернуть</button>
+      </span>
       <img v-if="picture" :src="picture.url" alt="Сгенерированная диаграмма" :width="picture.width" :height="picture.height">
       <span v-if="loading" class="visual-status" role="status">Проверка синтаксиса…</span>
       <span v-if="issue" class="visual-status" role="status">

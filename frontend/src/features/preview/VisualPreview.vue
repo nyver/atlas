@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from
 import { bindings, BridgeError, call, explanation } from '../../bridge'
 import type { VisualEngine } from './formats'
 import type { DiagramPreviewCache, PreviewPicture } from './diagramCache'
+import { useDiagramViewerStore } from './diagramViewer'
 
 const props = defineProps<{
   engine: VisualEngine
@@ -37,8 +38,46 @@ let observer: IntersectionObserver | undefined
 let sizeObserver: ResizeObserver | undefined
 let job: { sessionId: string; jobId: string } | undefined
 let version = 0
+const viewer = useDiagramViewerStore()
 
-function displayAsset(asset: unknown) {
+function openViewer() {
+  const shown = picture.value
+  if (!shown) return
+  const snapshot = {
+    sessionId: props.sessionId, fileId: props.fileId, revision: props.revision, engine: props.engine,
+    source: props.source ?? '', firstLine: props.firstLine ?? 0, editSeq: props.editSeq ?? 0, dirty: props.dirty ?? false,
+  }
+  viewer.open({
+    label: props.label,
+    picture: shown,
+    rerender: async (scale: number, signal: AbortSignal) => {
+      const sourceHash = snapshot.source ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(snapshot.source))),
+        value => value.toString(16).padStart(2, '0')).join('') : ''
+      if (signal.aborted) throw new BridgeError('CANCELLED', 'Перерендер отменён.', true)
+      const nextJob = { sessionId: snapshot.sessionId, jobId: crypto.randomUUID() }
+      const cancel = () => { void call(() => bindings.CancelPreview(nextJob)).catch(() => {}) }
+      signal.addEventListener('abort', cancel, { once: true })
+      try {
+        const response = await call(() => bindings.RenderDiagram({ ...nextJob, fileId: snapshot.fileId,
+          revision: snapshot.dirty ? '' : snapshot.revision, engine: snapshot.engine, source: snapshot.source,
+          sourceHash, firstLine: snapshot.firstLine, editSeq: snapshot.editSeq, dirty: snapshot.dirty, theme: 'default', scale }))
+        if (signal.aborted) throw new BridgeError('CANCELLED', 'Перерендер отменён.', true)
+        if (response.jobId !== nextJob.jobId || response.editSeq !== snapshot.editSeq || (sourceHash && response.sourceHash !== sourceHash)) {
+          throw new BridgeError('INVALID_ASSET', 'Ответ предпросмотра устарел.', true)
+        }
+        if (response.diagnostic) {
+          const { code, message, retryable } = response.diagnostic
+          throw new BridgeError(code, message, retryable)
+        }
+        return parseAsset(response.asset)
+      } finally {
+        signal.removeEventListener('abort', cancel)
+      }
+    },
+  })
+}
+
+function parseAsset(asset: unknown): PreviewPicture {
   if (typeof asset !== 'object' || !asset) throw new BridgeError('INVALID_ASSET', 'Приложение вернуло неполное превью.')
   const { mime, base64, width, height } = asset as Record<string, unknown>
   if (typeof mime !== 'string' || !/^image\/(?:png|jpeg|gif|webp)$/.test(mime) || typeof base64 !== 'string' ||
@@ -46,8 +85,13 @@ function displayAsset(asset: unknown) {
       !Number.isSafeInteger(height) || width < 1 || height < 1) {
     throw new BridgeError('INVALID_ASSET', 'Приложение вернуло неполное превью.')
   }
-  const displayWidth = props.width ? Math.min(props.width, 1200) : width
-  return { url: `data:${mime};base64,${base64}`, width: displayWidth, height: Math.max(1, Math.round(height * displayWidth / width)) }
+  return { url: `data:${mime};base64,${base64}`, width, height }
+}
+
+function displayAsset(asset: unknown) {
+  const parsed = parseAsset(asset)
+  const displayWidth = props.width ? Math.min(props.width, 1200) : parsed.width
+  return { url: parsed.url, width: displayWidth, height: Math.max(1, Math.round(parsed.height * displayWidth / parsed.width)) }
 }
 
 function cancel() {
@@ -161,11 +205,13 @@ onBeforeUnmount(() => { observer?.disconnect(); sizeObserver?.disconnect(); canc
   <span ref="root" class="visual-preview" :aria-label="label">
     <span v-if="compact" class="row-actions visual-controls">
       <button type="button" class="link-button" @click="emit('source', firstLine || 1)">Править {{ engine === 'plantuml' ? 'PlantUML' : 'Mermaid' }}</button>
+      <button type="button" class="link-button" :disabled="!picture" @click="openViewer">Развернуть</button>
     </span>
     <span v-else-if="diagram" class="row-actions visual-controls">
       <button type="button" class="ghost" :aria-pressed="mode === 'code'" @click="mode = 'code'">Код</button>
       <button type="button" class="ghost" :aria-pressed="mode === 'picture'" @click="mode = 'picture'">Схема</button>
       <button type="button" class="link-button" @click="emit('source', issue?.line || firstLine || 1)">К исходнику</button>
+      <button type="button" class="link-button" :disabled="!picture" @click="openViewer">Развернуть</button>
     </span>
     <code v-if="diagram && (mode === 'code' || (issue && !picture))" class="diagram-code">{{ source }}</code>
     <img

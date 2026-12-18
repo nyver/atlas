@@ -524,7 +524,7 @@ test('A10 toggles fullscreen without losing the draft, scope or history', async 
   await expect(panel.locator('.assistant-message')).toHaveCount(2)
   await question.fill('Черновик перед раскрытием')
   await panel.getByLabel('Область').selectOption('document')
-  await panel.getByRole('button', { name: 'Развернуть' }).click()
+  await panel.locator('.assistant-chats').getByRole('button', { name: 'Развернуть' }).click()
   await expect(page.locator('.workspace')).toHaveClass(/assistant-fullscreen/)
   await expect(page.locator('.assistant-resizer')).toBeHidden()
   await expect(page.locator('.work-area')).toBeHidden()
@@ -595,7 +595,7 @@ test('copies individual Markdown blocks, including pending and failed previews',
   await diagrams.nth(0).click()
   await tables.nth(1).click()
   await diagrams.nth(1).click()
-  await panel.getByRole('button', { name: 'Развернуть' }).click()
+  await panel.locator('.assistant-chats').getByRole('button', { name: 'Развернуть' }).click()
   await diagrams.nth(2).click()
   await panel.getByRole('button', { name: 'Копировать ответ' }).click()
   expect(await page.evaluate(() => (window as unknown as MockWindow).mock.clipboard)).toEqual([

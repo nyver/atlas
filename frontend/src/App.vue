@@ -8,6 +8,8 @@ import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
 import SourceEditor from './features/editor/SourceEditor.vue'
 import MarkdownPreview from './features/preview/MarkdownPreview.vue'
 import VisualPreview from './features/preview/VisualPreview.vue'
+import DiagramViewer from './features/preview/DiagramViewer.vue'
+import { useDiagramViewerStore } from './features/preview/diagramViewer'
 import RendererSettings from './features/preview/RendererSettings.vue'
 import GitPanel from './features/git/GitPanel.vue'
 import { useGit } from './features/git/store'
@@ -24,6 +26,7 @@ import atlasIcon from './assets/atlas-icon.png'
 import type { PendingTableCell } from './features/editor/markdownTable'
 
 const store = useWorkspace()
+const diagramViewer = useDiagramViewerStore()
 const { active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, recovery, switching } = storeToRefs(store)
 const { locked: workspaceLocked, run: runWorkspaceTransition } = useWorkspaceTransition(switching, store.resumeDrafts)
 const assistant = useAssistant()
@@ -80,6 +83,7 @@ const { status: indexStatus, snapshot: refreshIndex } = useIndexStatus(computed(
 const overviewIndexKey = computed(() => (indexStatus.value?.available ?? false) + ':' + (indexStatus.value?.code ?? ''))
 const previewEpoch = computed(() => renderEpoch.value + (indexStatus.value?.generation ?? 0))
 watch(() => active.value?.sessionId, id => {
+  diagramViewer.close()
   overview.value = undefined
   selectedTag.value = ''
   searchMode.value = undefined
@@ -1100,6 +1104,7 @@ onBeforeUnmount(() => {
       v-if="active && rendererSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
       @close="rendererSettingsOpen = false" @changed="renderEpoch++"
     />
+    <DiagramViewer />
     <GitPanel
       v-if="active && gitOpen" :key="active.sessionId" :session-id="active.sessionId"
       :file-id="inspectedImage?.id || current?.fileId || ''" :dirty="gitDirty"

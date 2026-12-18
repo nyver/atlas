@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -166,9 +167,10 @@ func (a *App) ChangeRange(req ChangeRangeRequest) Result[gitversion.Range] {
 
 type ValidateDiagramRequest struct {
 	SessionRef
-	JobID  string `json:"jobId"`
-	Engine string `json:"engine"`
-	Source string `json:"source"`
+	JobID  string  `json:"jobId"`
+	Engine string  `json:"engine"`
+	Source string  `json:"source"`
+	Scale  float64 `json:"scale"`
 }
 
 // ValidateDiagram checks generated diagram code with the same local engines
@@ -177,7 +179,12 @@ type ValidateDiagramRequest struct {
 // unavailable engine leaves the source readable as text.
 func (a *App) ValidateDiagram(req ValidateDiagramRequest) Result[PreviewResponse] {
 	source := strings.ReplaceAll(strings.ReplaceAll(req.Source, "\r\n", "\n"), "\r", "\n")
-	if !validOpaqueID(req.JobID) || (req.Engine != "mermaid" && req.Engine != "plantuml") || source == "" {
+	scale := req.Scale
+	if scale == 0 {
+		scale = 1
+	}
+	if !validOpaqueID(req.JobID) || (req.Engine != "mermaid" && req.Engine != "plantuml") || source == "" ||
+		math.IsNaN(scale) || scale < 0.5 || scale > 3 {
 		return result(PreviewResponse{}, vault.ErrOperation)
 	}
 	if len(source) > render.MaxSource {
@@ -202,7 +209,7 @@ func (a *App) ValidateDiagram(req ValidateDiagramRequest) Result[PreviewResponse
 	response := PreviewResponse{JobID: req.JobID, SourceHash: sourceHash}
 	var diagnostic error
 	preview := a.runPreview(req.SessionRef, req.JobID, req.Engine, func(ctx context.Context) (render.Picture, error) {
-		picture, err := generatePreview(ctx, PreviewRequest{Engine: req.Engine, Theme: "default", Scale: 1},
+		picture, err := generatePreview(ctx, PreviewRequest{Engine: req.Engine, Theme: "default", Scale: scale},
 			current, source, sourceHash, false)
 		if ctx.Err() == nil && err != nil {
 			diagnostic = err

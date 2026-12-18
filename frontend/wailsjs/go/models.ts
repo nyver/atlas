@@ -3450,6 +3450,7 @@ export namespace app {
 	    jobId: string;
 	    engine: string;
 	    source: string;
+	    scale: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new SnippetRequest(source);
@@ -3461,6 +3462,7 @@ export namespace app {
 	        this.jobId = source["jobId"];
 	        this.engine = source["engine"];
 	        this.source = source["source"];
+	        this.scale = source["scale"];
 	    }
 	}
 	export class TagCloudRequest {
@@ -3500,6 +3502,7 @@ export namespace app {
 	    jobId: string;
 	    engine: string;
 	    source: string;
+	    scale: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new ValidateDiagramRequest(source);
@@ -3511,6 +3514,7 @@ export namespace app {
 	        this.jobId = source["jobId"];
 	        this.engine = source["engine"];
 	        this.source = source["source"];
+	        this.scale = source["scale"];
 	    }
 	}
 	export class VisualRequest {

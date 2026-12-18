@@ -342,6 +342,16 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .diagram-code { display: block; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .visual-status { display: block; color: var(--muted); font-size: 13px; }
 .visual-status .link-button { margin-inline-start: 6px; }
+.diagram-viewer { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; padding: 0; border: 0; border-radius: 0; }
+.diagram-viewer[open] { display: flex; flex-direction: column; }
+.diagram-viewer::backdrop { background: rgb(36 43 61 / 55%); }
+.diagram-viewer-body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.diagram-viewer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--nav); }
+.diagram-viewer-toolbar h2 { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diagram-viewer-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; user-select: none; cursor: grab; }
+.diagram-viewer-stage:active { cursor: grabbing; }
+.diagram-viewer-stage img { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; }
+.diagram-viewer-status { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
 .renderer-option { display: grid; gap: 5px; margin-block: 12px; }
 .renderer-path { color: var(--muted); overflow-wrap: anywhere; }
 .standalone-image { min-height: 0; overflow: auto; }

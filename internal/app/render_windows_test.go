@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,6 +95,30 @@ func TestRenderSnippetValidatesRequest(t *testing.T) {
 		scenario.edit(&request)
 		if response := a.RenderSnippet(request); response.OK || response.Error.Code != scenario.code {
 			t.Fatalf("Expected %s, got %+v", scenario.code, response.Error)
+		}
+	}
+}
+
+func TestRenderSnippetScaleBoundaries(t *testing.T) {
+	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, false)
+	t.Cleanup(func() { Shutdown(a) })
+	s := require(t, a.ChooseVault(ChooseRequest{})).Session
+	ref := SessionRef{s.SessionID}
+	base := SnippetRequest{SessionRef: ref, JobID: uuid.NewString(), Engine: "mermaid", Source: "flowchart LR\nA-->B"}
+	for _, scale := range []float64{0.4, 3.1, math.NaN()} {
+		request := base
+		request.Scale = scale
+		if response := a.RenderSnippet(request); response.OK || response.Error.Code != "INVALID_OPERATION" {
+			t.Fatalf("Scale %v: expected INVALID_OPERATION, got %+v", scale, response.Error)
+		}
+	}
+	for _, scale := range []float64{0, 0.5, 3} {
+		request := base
+		request.JobID = uuid.NewString()
+		request.Scale = scale
+		response := require(t, a.RenderSnippet(request))
+		if (response.Asset == nil) == (response.Diagnostic == nil) {
+			t.Fatalf("Scale %v outcome: %+v", scale, response)
 		}
 	}
 }

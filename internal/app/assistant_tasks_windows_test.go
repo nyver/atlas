@@ -2,6 +2,7 @@ package app
 
 import (
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -369,6 +370,30 @@ func TestValidateDiagramBoundaries(t *testing.T) {
 	plantResponse := require(t, a.ValidateDiagram(plant))
 	if plantResponse.Asset != nil || plantResponse.Diagnostic == nil {
 		t.Fatalf("unavailable plantuml outcome: %+v", plantResponse)
+	}
+}
+
+func TestValidateDiagramScaleBoundaries(t *testing.T) {
+	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, false)
+	t.Cleanup(func() { Shutdown(a) })
+	s := require(t, a.ChooseVault(ChooseRequest{})).Session
+	ref := SessionRef{s.SessionID}
+	base := ValidateDiagramRequest{SessionRef: ref, JobID: uuid.NewString(), Engine: "mermaid", Source: "flowchart LR\nA-->B"}
+	for _, scale := range []float64{0.4, 3.1, math.NaN()} {
+		request := base
+		request.Scale = scale
+		if response := a.ValidateDiagram(request); response.OK || response.Error.Code != "INVALID_OPERATION" {
+			t.Fatalf("Scale %v: expected INVALID_OPERATION, got %+v", scale, response.Error)
+		}
+	}
+	for _, scale := range []float64{0, 0.5, 3} {
+		request := base
+		request.JobID = uuid.NewString()
+		request.Scale = scale
+		response := require(t, a.ValidateDiagram(request))
+		if (response.Asset == nil) == (response.Diagnostic == nil) {
+			t.Fatalf("Scale %v outcome: %+v", scale, response)
+		}
 	}
 }
 

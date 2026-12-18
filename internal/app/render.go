@@ -202,9 +202,10 @@ func generatePreview(ctx context.Context, req PreviewRequest, current previewSou
 
 type SnippetRequest struct {
 	SessionRef
-	JobID  string `json:"jobId"`
-	Engine string `json:"engine"`
-	Source string `json:"source"`
+	JobID  string  `json:"jobId"`
+	Engine string  `json:"engine"`
+	Source string  `json:"source"`
+	Scale  float64 `json:"scale"`
 }
 
 // RenderSnippet renders a diagram that is not part of any vault file, such as a
@@ -212,7 +213,12 @@ type SnippetRequest struct {
 // memory because the source has no stable revision to key the disk cache by.
 func (a *App) RenderSnippet(req SnippetRequest) Result[PreviewResponse] {
 	source := strings.ReplaceAll(strings.ReplaceAll(req.Source, "\r\n", "\n"), "\r", "\n")
-	if !validOpaqueID(req.JobID) || req.Engine != "mermaid" || source == "" {
+	scale := req.Scale
+	if scale == 0 {
+		scale = 1
+	}
+	if !validOpaqueID(req.JobID) || req.Engine != "mermaid" || source == "" ||
+		math.IsNaN(scale) || scale < 0.5 || scale > 3 {
 		return result(PreviewResponse{}, vault.ErrOperation)
 	}
 	if len(source) > render.MaxSource {
@@ -233,11 +239,11 @@ func (a *App) RenderSnippet(req SnippetRequest) Result[PreviewResponse] {
 		if err != nil {
 			return render.Picture{}, err
 		}
-		key := render.CacheKey(req.Engine, version, sourceHash, "default", 1)
+		key := render.CacheKey(req.Engine, version, sourceHash, "default", scale)
 		if cached, ok := (*cache.Value).Get(key, false); ok {
 			return cached, nil
 		}
-		picture, err := render.Browser(ctx, req.Engine, source, "default", 1)
+		picture, err := render.Browser(ctx, req.Engine, source, "default", scale)
 		if err == nil {
 			(*cache.Value).Put(ctx, key, false, picture)
 		}

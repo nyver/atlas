@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { bindings, BridgeError, call, explanation } from '../../bridge'
+import { useDiagramViewerStore } from '../preview/diagramViewer'
 
 const props = defineProps<{ sessionId: string; source: string; label: string }>()
+const viewer = useDiagramViewerStore()
 const picture = ref<{ url: string; width: number; height: number }>()
 const issue = ref('')
 const loading = ref(false)
@@ -36,7 +38,7 @@ async function load() {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(props.source))
     const sourceHash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
     if (stamp !== version) return
-    const response = await call(() => bindings.RenderSnippet({ ...request, engine: 'mermaid', source: props.source }))
+    const response = await call(() => bindings.RenderSnippet({ ...request, engine: 'mermaid', source: props.source, scale: 1 }))
     if (stamp !== version) return
     if (response.jobId !== request.jobId || response.sourceHash !== sourceHash) {
       throw new BridgeError('INVALID_ASSET', 'Ответ предпросмотра устарел.', true)
@@ -56,6 +58,39 @@ async function load() {
   }
 }
 
+function openViewer() {
+  const shown = picture.value
+  if (!shown) return
+  const sessionId = props.sessionId
+  const source = props.source
+  viewer.open({
+    label: props.label,
+    picture: shown,
+    rerender: async (scale: number, signal: AbortSignal) => {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source))
+      const sourceHash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
+      if (signal.aborted) throw new BridgeError('CANCELLED', 'Перерендер отменён.', true)
+      const job = { sessionId, jobId: crypto.randomUUID() }
+      const cancel = () => { void call(() => bindings.CancelPreview(job)).catch(() => {}) }
+      signal.addEventListener('abort', cancel, { once: true })
+      try {
+        const response = await call(() => bindings.RenderSnippet({ ...job, engine: 'mermaid', source, scale }))
+        if (signal.aborted) throw new BridgeError('CANCELLED', 'Перерендер отменён.', true)
+        if (response.jobId !== job.jobId || response.sourceHash !== sourceHash) {
+          throw new BridgeError('INVALID_ASSET', 'Ответ предпросмотра устарел.', true)
+        }
+        if (response.diagnostic) {
+          const { code, message, retryable } = response.diagnostic
+          throw new BridgeError(code, message, retryable)
+        }
+        return displayAsset(response.asset)
+      } finally {
+        signal.removeEventListener('abort', cancel)
+      }
+    },
+  })
+}
+
 watch(() => [props.sessionId, props.source], () => { void load() })
 onMounted(() => { void load() })
 onBeforeUnmount(() => {
@@ -70,6 +105,9 @@ onBeforeUnmount(() => {
 
 <template>
   <span class="visual-preview" :aria-label="label">
+    <span class="row-actions visual-controls">
+      <button type="button" class="link-button" :disabled="!picture" @click="openViewer">Развернуть</button>
+    </span>
     <img v-if="picture" :src="picture.url" :alt="label" :width="picture.width" :height="picture.height">
     <span v-if="loading" class="visual-status" role="status">Построение предпросмотра…</span>
     <span v-if="issue" class="visual-status" role="status">

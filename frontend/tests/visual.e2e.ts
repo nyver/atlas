@@ -431,6 +431,66 @@ test(`live ${label} keeps unchanged widgets and cancels pending work on tab and 
 })
 }
 
+test('fullscreen viewer rerenders on zoom, pans and returns focus on Esc', async ({ page }) => {
+  await open(page)
+  const block = page.locator('.visual-preview').filter({ has: page.getByRole('img', { name: 'Схема 1', exact: true }) })
+  const expand = block.getByRole('button', { name: 'Развернуть' })
+  await expect(block.getByRole('img', { name: 'Схема 1', exact: true })).toBeVisible()
+  await expand.click()
+  const viewer = page.getByRole('dialog', { name: 'Схема 1' })
+  await expect(viewer).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.at(-1)?.scale)).toBeGreaterThan(1)
+  const plus = viewer.getByRole('button', { name: 'Увеличить' })
+  for (let i = 0; i < 10 && await plus.isEnabled(); i++) await plus.click()
+  await expect(plus).toBeDisabled()
+  await viewer.getByRole('button', { name: 'Уменьшить' }).click()
+  await expect(plus).toBeEnabled()
+  const stage = viewer.locator('.diagram-viewer-stage')
+  const box = await stage.boundingBox()
+  if (!box) throw new Error('stage has no box')
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.wheel(0, -120)
+  await expect(plus).toBeDisabled()
+  const image = viewer.locator('img')
+  const before = await image.getAttribute('style')
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + 40)
+  await page.mouse.up()
+  await expect(image).not.toHaveAttribute('style', before ?? '')
+  expect(await page.evaluate(() => (window as unknown as VisualWindow).visual.saves)).toEqual([])
+  await page.keyboard.press('Escape')
+  await expect(viewer).toBeHidden()
+  await expect(expand).toBeFocused()
+})
+
+test('fullscreen viewer cancels a pending rerender on close and drops its late result', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => {
+    const w = window as unknown as VisualWindow
+    const original = w.go.app.App.RenderDiagram
+    w.go.app.App.RenderDiagram = async req => {
+      if (Number(req?.scale) > 1) {
+        w.visual.requests.push({ ...req })
+        while (!w.visual.release) await new Promise(resolve => setTimeout(resolve, 25))
+      }
+      return original(req)
+    }
+  })
+  const block = page.locator('.visual-preview').filter({ has: page.getByRole('img', { name: 'Схема 1', exact: true }) })
+  await block.getByRole('button', { name: 'Развернуть' }).click()
+  const viewer = page.getByRole('dialog', { name: 'Схема 1' })
+  await expect(viewer).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.at(-1)?.scale)).toBeGreaterThan(1)
+  const job = await page.evaluate(() => (window as unknown as VisualWindow).visual.requests.at(-1)?.jobId)
+  await page.keyboard.press('Escape')
+  await expect(viewer).toBeHidden()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped)).toContain(job)
+  await page.evaluate(() => { (window as unknown as VisualWindow).visual.release = true })
+  await page.waitForTimeout(150)
+  await expect(viewer).toBeHidden()
+  expect(await page.evaluate(() => (window as unknown as VisualWindow).visual.saves)).toEqual([])
+})
+
 test('live Mermaid displays inert source and never loads external resources', async ({ page }) => {
   const external: string[] = []
   await page.route('https://example.test/**', route => {
