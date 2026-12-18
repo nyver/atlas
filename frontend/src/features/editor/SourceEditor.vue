@@ -10,6 +10,7 @@ import { livePreview } from './livePreview'
 import { liveBlocks, liveProperties, diagramTargets, tableTargets, type LiveDiagram } from './liveBlocks'
 import { changeTable, editTableCell, insertTable, type MarkdownTable, type PendingTableCell, type TableCommand, type TableEdit, type TablePosition } from './markdownTable'
 import VisualPreview from '../preview/VisualPreview.vue'
+import { DiagramPreviewCache } from '../preview/diagramCache'
 import TableGrid from './TableGrid.vue'
 
 const props = defineProps<{
@@ -32,6 +33,7 @@ let observer: MutationObserver | undefined
 type DiagramTarget = { element: HTMLElement; block: LiveDiagram; key: number }
 type TableTarget = { element: HTMLElement; table: MarkdownTable; key: number }
 const diagrams = shallowRef<DiagramTarget[]>([])
+const diagramCache = new DiagramPreviewCache()
 const tables = shallowRef<TableTarget[]>([])
 const pending = shallowRef<PendingTableCell | undefined>(props.pendingCell)
 const detachedInput = computed(() => pending.value && !tables.value.some(entry => sameTable(entry.table, pending.value!.table)))
@@ -370,7 +372,7 @@ defineExpose({ insert, reveal, revealRange, heading, createTable, commitTableCel
     <VisualPreview
       compact :engine="entry.block.engine" :label="entry.block.engine === 'mermaid' ? 'Mermaid' : 'PlantUML'" :source="entry.block.source"
       :first-line="entry.block.firstLine" :session-id="sessionId" :file-id="fileId"
-      :revision="revision" :dirty="dirty" :edit-seq="editSeq" :epoch="epoch"
+      :revision="revision" :dirty="dirty" :edit-seq="editSeq" :epoch="epoch" :diagram-cache="diagramCache"
       @source="line => editDiagram(entry, line)" @resize="view?.requestMeasure()" @settings="emit('settings')"
     />
   </Teleport>

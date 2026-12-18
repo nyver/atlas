@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import { markdownDocument, renderMarkdown } from '../src/features/preview/markdown'
+import { DiagramPreviewCache } from '../src/features/preview/diagramCache'
+
+describe('diagram preview cache', () => {
+  it('evicts least recently used pictures within its memory budget', () => {
+    const cache = new DiagramPreviewCache(24)
+    const picture = { url: 'image', width: 10, height: 10 }
+    cache.set('a', picture)
+    cache.set('b', picture)
+    expect(cache.get('a')).toBe(picture)
+    cache.set('c', picture)
+    expect(cache.get('b')).toBeUndefined()
+    expect(cache.get('a')).toBe(picture)
+    expect(cache.get('c')).toBe(picture)
+    cache.set('a', { ...picture, url: 'a'.repeat(20) })
+    expect(cache.get('a')).toBeUndefined()
+    expect(cache.get('c')).toBe(picture)
+  })
+})
 
 describe('Markdown preview', () => {
   it('escapes raw HTML and prevents remote resource loading', () => {

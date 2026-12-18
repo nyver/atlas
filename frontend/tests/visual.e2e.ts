@@ -300,6 +300,44 @@ test('live diagrams render distant PlantUML blocks only near the viewport', asyn
     request => String(request.source).includes('Far --> Block')))).toBe(true)
 })
 
+const scrollingDiagrams = sequence + '\n\n```puml\nAlice -> Bob: Привет\n```\n\n' +
+  Array.from({ length: 250 }, (_, i) => `Абзац ${i}\n`).join('\n')
+
+test('reading mode reuses rendered diagrams when scrolling back', async ({ page }) => {
+  await open(page, scrollingDiagrams)
+  const preview = page.locator('.preview-scroll')
+  const pictures = preview.getByRole('img')
+  const requestCount = () => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.length)
+  await expect(pictures).toHaveCount(2)
+  await expect(pictures.last()).toBeInViewport()
+  expect(await requestCount()).toBe(2)
+  await preview.evaluate(element => { element.scrollTop = element.scrollHeight })
+  await expect(pictures.first()).not.toBeInViewport()
+  // Allow the visibility observers to report the offscreen state.
+  await page.waitForTimeout(100)
+  await preview.evaluate(element => { element.scrollTop = 0 })
+  await expect(pictures.first()).toBeInViewport()
+  // A redundant request would start after the 500 ms debounce.
+  await page.waitForTimeout(750)
+  expect(await requestCount()).toBe(2)
+})
+
+test('live diagrams reuse rendered pictures after their widgets are removed during scrolling', async ({ page }) => {
+  await open(page, scrollingDiagrams)
+  const editor = await liveEditor(page)
+  const pictures = editor.getByRole('img')
+  const requestCount = () => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.length)
+  await expect(pictures).toHaveCount(2)
+  const initialCount = await requestCount()
+  await editor.press('Control+End')
+  await expect(editor.locator('.live-diagram')).toHaveCount(0)
+  await editor.press('Control+Home')
+  await expect(pictures).toHaveCount(2)
+  await expect(pictures.first()).toBeInViewport()
+  await page.waitForTimeout(750)
+  expect(await requestCount()).toBe(initialCount)
+})
+
 test('live diagrams map diagnostics after YAML and keep other diagrams usable', async ({ page }) => {
   const text = '---\ntitle: Учёт\n---\n\n' + sequence.replace('Операция', 'Ошибка') +
     '\n\n```puml\nAlice -> Bob: Таймаут\n```\n\n```plantuml\nAlice -> Bob: Лимит\n```\n\n' +

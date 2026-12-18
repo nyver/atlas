@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { bindings, BridgeError, call, explanation } from '../../bridge'
 import type { VisualEngine } from './formats'
+import type { DiagramPreviewCache, PreviewPicture } from './diagramCache'
 
 const props = defineProps<{
   engine: VisualEngine
@@ -16,13 +17,18 @@ const props = defineProps<{
   width?: number
   epoch?: number
   compact?: boolean
+  diagramCache?: DiagramPreviewCache
 }>()
 const emit = defineEmits<{ source: [line: number]; settings: []; resize: [] }>()
 const root = useTemplateRef('root')
 const visible = ref(false)
 const mode = ref<'picture' | 'code'>('picture')
 const diagram = computed(() => props.engine === 'mermaid' || props.engine === 'plantuml')
-const picture = ref<{ url: string; width: number; height: number }>()
+const diagramKey = computed(() => diagram.value && props.source ? JSON.stringify([
+  props.sessionId, props.fileId, props.engine, props.revision, props.source, props.epoch, props.width,
+]) : undefined)
+const picture = ref<PreviewPicture>()
+let pictureKey: string | undefined
 const issue = ref<{ text: string; line: number; settings: boolean; retryable: boolean }>()
 const loading = ref(false)
 const stale = ref(false)
@@ -65,6 +71,7 @@ function failure(cause: unknown, line = 0) {
 
 async function load(stamp: number) {
   const { sessionId, fileId, revision, engine } = props
+  const key = diagramKey.value
   try {
     if (engine === 'image') {
       const asset = await call(() => bindings.ReadAsset({ sessionId, fileId, revision }))
@@ -88,7 +95,10 @@ async function load(stamp: number) {
         failure(new BridgeError(code, message, retryable), response.line)
         return
       }
-      picture.value = displayAsset(response.asset)
+      const rendered = displayAsset(response.asset)
+      picture.value = rendered
+      pictureKey = key
+      if (key) props.diagramCache?.set(key, rendered)
     }
     if (stamp === version) stale.value = false
   } catch (reason) {
@@ -105,6 +115,16 @@ function schedule(delay = 500) {
   cancel()
   if (!visible.value || mode.value !== 'picture') return
   issue.value = undefined
+  const key = diagramKey.value
+  if (key) {
+    const cached = props.diagramCache?.get(key) ?? (pictureKey === key ? picture.value : undefined)
+    if (cached) {
+      picture.value = cached
+      pictureKey = key
+      stale.value = false
+      return
+    }
+  }
   loading.value = true
   const stamp = version
   timer = setTimeout(() => { void load(stamp) }, delay)
@@ -112,6 +132,7 @@ function schedule(delay = 500) {
 
 watch(() => [props.sessionId, props.fileId, props.engine], () => {
   picture.value = undefined
+  pictureKey = undefined
   stale.value = false
   issue.value = undefined
 })
