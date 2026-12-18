@@ -2,14 +2,28 @@
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { renderAnswer, type AnswerCopyBlock } from './answerMarkdown'
 import AnswerDiagram from './AnswerDiagram.vue'
+import AssistantEditPreview from './AssistantEditPreview.vue'
+import AssistantGeneratePreview from './AssistantGeneratePreview.vue'
+import AssistantDiagramPreview from './AssistantDiagramPreview.vue'
+import AssistantFindings from './AssistantFindings.vue'
 import type { Exchange } from './store'
+import type { app, vault } from '../../bridge'
 
 const props = defineProps<{ exchange: Exchange; sessionId: string }>()
 const emit = defineEmits<{
   cite: [sourceId: string]
   repeat: []
   copy: [text: string, kind?: AnswerCopyBlock['kind']]
+  applied: [results: app.EditApplyResult[]]
+  generated: [node: vault.Node]
 }>()
+
+const modeLabels: Record<string, string> = {
+  question: 'Вопрос', edit: 'Правка', review: 'Ревизия', generate: 'Генерация', diagram: 'Диаграмма', 'change-review': 'Анализ изменений',
+}
+const modeLabel = computed(() => modeLabels[props.exchange.answer.mode || props.exchange.plan.mode] ?? 'Вопрос')
+const draft = computed(() => props.exchange.answer.status === 'complete' ? props.exchange.answer.draft : undefined)
+const canStageDiagram = computed(() => props.exchange.plan.sources.length === 1)
 
 const rendered = computed(() => {
   const answer = props.exchange.answer
@@ -72,6 +86,7 @@ const providerMessages: Record<string, string> = {
     <article class="assistant-message assistant-message-model assistant-answer" aria-label="Ответ модели">
       <header class="assistant-message-head">
         <span class="assistant-author">Ассистент</span>
+        <span class="assistant-mode">{{ modeLabel }}</span>
         <button
           v-if="exchange.answer.status !== 'running' && exchange.answer.text" class="ghost" type="button"
           aria-label="Копировать ответ" @click="emit('copy', exchange.answer.text)"
@@ -105,6 +120,31 @@ const providerMessages: Record<string, string> = {
       </Teleport>
       <p v-if="exchange.answer.status !== 'running' && exchange.answer.text && !exchange.answer.citedIds.length" class="assistant-muted">Ответ без подтверждённых ссылок.</p>
       <p v-if="exchange.answer.unknownIds.length" class="assistant-muted">Неизвестные ссылки {{ exchange.answer.unknownIds.join(', ') }}.</p>
+      <p v-if="exchange.answer.draftError" class="message error" role="alert">{{ exchange.answer.draftError }}</p>
+      <AssistantFindings
+        v-if="draft?.findings" :findings="draft.findings" :plan="exchange.plan"
+        @cite="sourceId => emit('cite', sourceId)"
+      />
+      <AssistantEditPreview
+        v-if="draft?.edits?.length" :session-id="sessionId" :request-id="exchange.answer.requestId" :edits="draft.edits"
+        @applied="results => emit('applied', results)"
+      />
+      <AssistantGeneratePreview
+        v-if="draft?.document" :session-id="sessionId" :request-id="exchange.answer.requestId" :document="draft.document"
+        @generated="node => emit('generated', node)"
+      />
+      <AssistantDiagramPreview
+        v-if="draft?.diagram" :session-id="sessionId" :request-id="exchange.answer.requestId" :diagram="draft.diagram"
+        :can-stage="canStageDiagram"
+        @applied="results => emit('applied', results)"
+      />
+      <section v-if="draft?.change?.files.length" class="assistant-draft" aria-label="Части diff">
+        <h3>Части diff</h3>
+        <details v-for="file in draft.change.files" :id="'diff-' + file.id" :key="file.id">
+          <summary>{{ file.id }} · {{ file.path }}</summary>
+          <pre>{{ file.diff }}</pre>
+        </details>
+      </section>
       <div v-if="exchange.answer.status !== 'running'" class="row-actions">
         <button type="button" class="ghost" @click="emit('repeat')">Повторить вопрос</button>
       </div>

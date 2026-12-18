@@ -6,6 +6,10 @@ export function AnswerSnapshot(arg1) {
   return window['go']['app']['App']['AnswerSnapshot'](arg1);
 }
 
+export function ApplyEdit(arg1) {
+  return window['go']['app']['App']['ApplyEdit'](arg1);
+}
+
 export function Backlinks(arg1) {
   return window['go']['app']['App']['Backlinks'](arg1);
 }
@@ -42,6 +46,10 @@ export function CancelSync(arg1) {
   return window['go']['app']['App']['CancelSync'](arg1);
 }
 
+export function ChangeRange(arg1) {
+  return window['go']['app']['App']['ChangeRange'](arg1);
+}
+
 export function ChooseRendererTool(arg1) {
   return window['go']['app']['App']['ChooseRendererTool'](arg1);
 }
@@ -56,6 +64,10 @@ export function CloseVault(arg1) {
 
 export function ConfirmCommit(arg1) {
   return window['go']['app']['App']['ConfirmCommit'](arg1);
+}
+
+export function ConfirmGenerate(arg1) {
+  return window['go']['app']['App']['ConfirmGenerate'](arg1);
 }
 
 export function ConfirmQuestion(arg1) {
@@ -128,6 +140,10 @@ export function JobStatus(arg1) {
 
 export function KnowledgeGraph(arg1) {
   return window['go']['app']['App']['KnowledgeGraph'](arg1);
+}
+
+export function ListCommands(arg1) {
+  return window['go']['app']['App']['ListCommands'](arg1);
 }
 
 export function ListDir(arg1) {
@@ -218,6 +234,10 @@ export function RefreshFile(arg1) {
   return window['go']['app']['App']['RefreshFile'](arg1);
 }
 
+export function RejectEdit(arg1) {
+  return window['go']['app']['App']['RejectEdit'](arg1);
+}
+
 export function RenderDiagram(arg1) {
   return window['go']['app']['App']['RenderDiagram'](arg1);
 }
@@ -294,6 +314,10 @@ export function SetSecret(arg1) {
   return window['go']['app']['App']['SetSecret'](arg1);
 }
 
+export function StageDiagramEdit(arg1) {
+  return window['go']['app']['App']['StageDiagramEdit'](arg1);
+}
+
 export function Stop(arg1) {
   return window['go']['app']['App']['Stop'](arg1);
 }
@@ -304,6 +328,10 @@ export function TagCloud(arg1) {
 
 export function TrustRepository(arg1) {
   return window['go']['app']['App']['TrustRepository'](arg1);
+}
+
+export function ValidateDiagram(arg1) {
+  return window['go']['app']['App']['ValidateDiagram'](arg1);
 }
 
 export function VerifyRendererTools(arg1) {

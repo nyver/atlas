@@ -114,6 +114,42 @@ type Service struct {
 	wake        chan struct{}
 	requests    chan *job
 	refreshes   chan refreshRequest
+
+	cmdMu    sync.Mutex
+	commands map[string]CommandEntry
+}
+
+// CommandEntry is a user AI command observed during the scan pass. The
+// registry lives in session memory and follows the index, not the database.
+type CommandEntry struct {
+	Path     string           `json:"path"`
+	Revision string           `json:"revision"`
+	Command  document.Command `json:"command"`
+}
+
+func (s *Service) rememberCommand(path string, snapshot *document.Snapshot) {
+	s.cmdMu.Lock()
+	defer s.cmdMu.Unlock()
+	if snapshot == nil || snapshot.Command == nil {
+		delete(s.commands, path)
+		return
+	}
+	if s.commands == nil {
+		s.commands = make(map[string]CommandEntry)
+	}
+	s.commands[path] = CommandEntry{Path: path, Revision: snapshot.Revision, Command: *snapshot.Command}
+}
+
+// Commands lists the command files seen by the latest scan and refreshes.
+func (s *Service) Commands() []CommandEntry {
+	s.cmdMu.Lock()
+	defer s.cmdMu.Unlock()
+	entries := make([]CommandEntry, 0, len(s.commands))
+	for _, entry := range s.commands {
+		entries = append(entries, entry)
+	}
+	slices.SortFunc(entries, func(a, b CommandEntry) int { return strings.Compare(a.Path, b.Path) })
+	return entries
 }
 
 func Start(ctx context.Context, sessionID, home string, source Source, emit func(Event)) *Service {
@@ -560,6 +596,7 @@ func (s *Service) scan(ctx context.Context, catalogue *store, watcher *fsnotify.
 					s.Notify(entry.Path)
 				}
 			}
+			s.rememberCommand(entry.Path, item.snapshot)
 			batch = append(batch, item)
 			if len(batch) == cap(batch) {
 				if err := flush(); err != nil {
@@ -586,6 +623,8 @@ func (s *Service) scan(ctx context.Context, catalogue *store, watcher *fsnotify.
 		if !absent {
 			incomplete = append(incomplete, missing)
 			counts.Failed++
+		} else {
+			s.rememberCommand(missing, nil)
 		}
 		if recheck {
 			s.Notify(missing)
@@ -640,6 +679,7 @@ func (s *Service) applyEvents(ctx context.Context, catalogue *store, paths []str
 				}
 				item.state = "delete"
 			case entry.Err == nil && document.Kind(relative) == "":
+				s.rememberCommand(relative, nil)
 				continue
 			case entry.Err == nil:
 				snap, err := s.source.Read(ctx, relative)
@@ -652,6 +692,7 @@ func (s *Service) applyEvents(ctx context.Context, catalogue *store, paths []str
 					s.Notify(relative)
 				}
 			}
+			s.rememberCommand(relative, item.snapshot)
 			entries = append(entries, item)
 		}
 		if len(entries) != 0 {

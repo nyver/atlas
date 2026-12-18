@@ -107,6 +107,25 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .assistant-review h3 { margin-top: 10px; font-size: 14px; }
 .assistant-review pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .assistant-review-source { display: flex; align-items: center; gap: 6px; }
+.assistant-mode { font-size: 11px; color: var(--accent); border: 1px solid var(--border); border-radius: 9px; padding: 1px 8px; }
+.assistant-draft { display: grid; gap: 6px; margin-top: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--nav); min-width: 0; }
+.assistant-draft h3 { font-size: 13px; }
+.assistant-draft h4 { font-size: 12px; margin-top: 4px; }
+.assistant-draft label { display: grid; gap: 3px; }
+.assistant-draft-file { min-width: 0; }
+.assistant-diff { overflow-x: auto; font-size: 12px; }
+.assistant-diff-line { display: block; white-space: pre; }
+.assistant-diff-add { background: #e2f4e4; color: #14532d; }
+.assistant-diff-del { background: #fbe7e7; color: #7f1d1d; }
+.assistant-diff-hunk { color: var(--muted); }
+.assistant-diff-header { font-weight: 650; }
+.assistant-draft-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-width: 0; }
+.assistant-draft-sides pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.assistant-draft-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; font-size: 12px; }
+.assistant-generated { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; }
+.assistant-findings { margin: 4px 0; padding-left: 18px; display: grid; gap: 6px; }
+.assistant-findings-assumptions { color: var(--muted); }
+.assistant-range { list-style: none; margin: 4px 0; padding: 0; display: grid; gap: 2px; font-size: 12px; max-height: 160px; overflow: auto; }
 @media (max-width: 1160px) {
   .workspace.with-assistant { position: relative; grid-template-columns: min(var(--sidebar-width, 280px), 38vw) 5px minmax(0, 1fr); }
   .workspace.with-assistant.explorer-hidden { grid-template-columns: minmax(0, 1fr); }

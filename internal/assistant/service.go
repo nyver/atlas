@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"atlas/internal/document"
+	"atlas/internal/index"
 	"github.com/google/uuid"
 )
 
@@ -34,6 +36,7 @@ type Plan struct {
 	ID        string          `json:"planId"`
 	Digest    string          `json:"digest"`
 	Model     string          `json:"model"`
+	Mode      string          `json:"mode"`
 	Sources   []Source        `json:"sources"`
 	Total     int             `json:"total"`
 	Partial   bool            `json:"partial"`
@@ -48,18 +51,29 @@ type prepared struct {
 	profile        profile
 	version        uint64
 	questionMasked bool
+	system         string
+	targets        []editTarget
+	docType        string
+	engine         string
+	changeFiles    []DiffFile
+	fromCommit     string
+	toCommit       string
+	question       Question
 }
 
 type Answer struct {
 	RequestID    string   `json:"requestId"`
 	Seq          uint64   `json:"seq"`
 	Status       string   `json:"status"`
+	Mode         string   `json:"mode"`
 	Text         string   `json:"text"`
 	CitedIDs     []string `json:"citedIds"`
 	UnknownIDs   []string `json:"unknownIds"`
 	FinishReason string   `json:"finishReason"`
 	Code         string   `json:"code"`
 	RetryAfter   string   `json:"retryAfter"`
+	Draft        *Draft   `json:"draft,omitempty"`
+	DraftError   string   `json:"draftError,omitempty"`
 }
 
 type Event struct {
@@ -73,9 +87,12 @@ type Event struct {
 type EventData struct {
 	Text         string   `json:"text,omitempty"`
 	Status       string   `json:"status,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
 	CitedIDs     []string `json:"citedIds,omitempty"`
 	UnknownIDs   []string `json:"unknownIds,omitempty"`
 	FinishReason string   `json:"finishReason,omitempty"`
+	Draft        *Draft   `json:"draft,omitempty"`
+	DraftError   string   `json:"draftError,omitempty"`
 }
 
 type Citation struct {
@@ -94,6 +111,18 @@ type response struct {
 	sources []Source
 	cancel  context.CancelFunc
 	planID  string
+	task    prepared
+	staged  []FileEdit
+}
+
+// commandSource lists the user AI commands observed by the index scan pass.
+type commandSource interface {
+	Commands() []index.CommandEntry
+}
+
+// changeSource reads a commit..commit diff locally, without network or writes.
+type changeSource interface {
+	ChangeRange(ctx context.Context, from, to string) ([]DiffFile, error)
 }
 
 // Service owns the assistant's plans, provider calls and history for one vault session.
@@ -106,6 +135,8 @@ type Service struct {
 	profiles  Profiles
 	provider  provider
 	retrieval retrieval
+	commands  commandSource
+	changes   changeSource
 	publish   func(Event)
 	clock     func() time.Time
 
@@ -118,14 +149,16 @@ type Service struct {
 	history            []*response
 }
 
-func New(ctx context.Context, session string, profiles Profiles, source files, catalogue evidenceIndex, publish func(Event), transport http.RoundTripper) *Service {
+func New(ctx context.Context, session string, profiles Profiles, source files, catalogue evidenceIndex,
+	commands commandSource, changes changeSource, publish func(Event), transport http.RoundTripper) *Service {
 	ctx, cancel := context.WithCancel(ctx)
 	client := newChatProvider()
 	if transport != nil {
 		client.client.Transport = transport
 	}
 	return &Service{ctx: ctx, cancel: cancel, session: session, profiles: profiles, provider: client,
-		retrieval: retrieval{index: catalogue, files: source}, publish: publish, clock: time.Now}
+		retrieval: retrieval{index: catalogue, files: source}, commands: commands, changes: changes,
+		publish: publish, clock: time.Now}
 }
 
 func (s *Service) Close() {
@@ -207,9 +240,65 @@ func (s *Service) Probe() (ModelList, error) {
 }
 
 func (s *Service) Prepare(question Question) (Plan, error) {
+	return s.prepare(question, nil, "")
+}
+
+// PrepareTask runs a user command: the scope comes from the UI context, the
+// mode and system prompt come from the command file, the provider is forced
+// to the command's profile and checked against the vault policy before HTTP.
+func (s *Service) PrepareTask(question Question, commandPath string) (Plan, error) {
+	if commandPath == "" {
+		return s.prepare(question, nil, "")
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+	defer cancel()
+	snapshot, err := s.retrieval.files.Read(ctx, commandPath)
+	if err != nil {
+		return Plan{}, err
+	}
+	command := snapshot.Command
+	if command == nil || command.Reason != "" {
+		return Plan{}, ErrQuestion
+	}
+	if !commandScopeMatches(command.Scope, question) {
+		return Plan{}, ErrQuestion
+	}
+	config, err := s.profiles.loadProfile(command.Provider)
+	if err != nil {
+		return Plan{}, err
+	}
+	if err := config.permit(); err != nil {
+		return Plan{}, err
+	}
+	question.Mode = command.Mode
+	return s.prepare(question, &config, command.Prompt)
+}
+
+func commandScopeMatches(scope string, question Question) bool {
+	switch scope {
+	case "selection":
+		return question.Selection != nil && question.File != ""
+	case "current-document":
+		return question.File != "" && question.Selection == nil
+	case "current-folder":
+		return question.Folder != ""
+	case "vault":
+		return question.File == "" && question.Folder == "" && question.Selection == nil
+	default:
+		return false
+	}
+}
+
+func (s *Service) prepare(question Question, override *profile, system string) (Plan, error) {
+	if question.Mode == "" {
+		question.Mode = ModeQuestion
+	}
 	if strings.TrimSpace(question.Text) == "" || !utf8.ValidString(question.Text) ||
 		(question.Selection != nil && question.File == "") || (question.Overview && question.File == "") {
 		return Plan{}, ErrQuestion
+	}
+	if err := validateTask(question); err != nil {
+		return Plan{}, err
 	}
 	if len(question.Text) > maxQuestion {
 		return Plan{}, ErrContext
@@ -223,6 +312,9 @@ func (s *Service) Prepare(question Question) (Plan, error) {
 	if err != nil {
 		s.mu.Unlock()
 		return Plan{}, err
+	}
+	if override != nil {
+		config = *override
 	}
 	s.preparing = true
 	s.discardPlan()
@@ -247,7 +339,13 @@ func (s *Service) Prepare(question Question) (Plan, error) {
 			return Plan{}, err
 		}
 	}
-	sources, total, partial, err := s.retrieval.pick(ctx, question)
+	task := prepared{scope: Question{Folder: question.Folder, File: question.File, paths: question.paths},
+		profile: config, version: version, questionMasked: questionMasked, system: system,
+		docType: question.DocType, engine: question.Engine, fromCommit: question.FromCommit, toCommit: question.ToCommit}
+	if system == "" {
+		task.system = systemFor(question)
+	}
+	sources, total, partial, err := s.sourcesFor(ctx, question, config, &task)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -256,27 +354,118 @@ func (s *Service) Prepare(question Question) (Plan, error) {
 			return Plan{}, err
 		}
 	}
-	payload, sources, err := budget(config.Settings, text, sources)
+	masked := question
+	masked.Text = text
+	task.question = masked
+	payload, sources, err := budget(config.Settings, makeTaskRequest(config.Settings, masked, task.system), sources)
 	if err != nil {
 		return Plan{}, err
 	}
 	var preview *RequestPreview
 	if config.ProfileID == RouterProfile {
-		payload, preview, err = makeReview(config.Settings, text, questionMasked, sources)
+		payload, preview, err = makeReview(config.Settings, masked, questionMasked, sources)
 		if err != nil {
 			return Plan{}, err
 		}
 	}
-	plan := Plan{Model: config.Model, Preview: preview,
+	plan := Plan{Model: config.Model, Mode: question.Mode, Preview: preview,
 		Sources: sources, Total: total, Partial: partial, ExpiresAt: s.clock().Add(120 * time.Second).UnixMilli()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if version != s.version || s.ctx.Err() != nil {
 		return Plan{}, ErrStale
 	}
-	scope := Question{Folder: question.Folder, File: question.File, paths: question.paths}
-	return s.installPlan(&prepared{plan: plan, payload: payload, scope: scope, profile: config,
-		version: version, questionMasked: questionMasked}), nil
+	task.plan = plan
+	task.payload = payload
+	return s.installPlan(&task), nil
+}
+
+// sourcesFor gathers the request sources for the task mode. Edit tasks keep
+// immutable full-text targets for the later apply; change-review reads the
+// local Git range instead of the evidence index.
+func (s *Service) sourcesFor(ctx context.Context, question Question, config profile, task *prepared) ([]Source, int, bool, error) {
+	switch question.Mode {
+	case ModeEdit:
+		return s.editSources(ctx, question, task)
+	case ModeDiagram:
+		if question.Selection != nil || question.File != "" {
+			return s.editSources(ctx, question, task)
+		}
+		return s.retrieval.pick(ctx, question)
+	case ModeChangeReview:
+		if s.changes == nil {
+			return nil, 0, false, index.ErrDisabled
+		}
+		files, err := s.changes.ChangeRange(ctx, question.FromCommit, question.ToCommit)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		total := len(files)
+		var sources []Source
+		for _, file := range files {
+			if !evidenceKind(file.Path) || !question.permits(file.Path) {
+				continue
+			}
+			file.ID = fmt.Sprintf("S%d", len(sources)+1)
+			sources = append(sources, Source{ID: file.ID, Path: file.Path, Text: file.Diff,
+				FirstLine: 1, LastLine: strings.Count(file.Diff, "\n") + 1, Column: 1})
+			task.changeFiles = append(task.changeFiles, file)
+		}
+		if len(sources) == 0 {
+			return nil, 0, false, ErrEvidence
+		}
+		return sources, total, false, nil
+	default:
+		return s.retrieval.pick(ctx, question)
+	}
+}
+
+func (s *Service) editSources(ctx context.Context, question Question, task *prepared) ([]Source, int, bool, error) {
+	if question.Selection != nil || question.File != "" {
+		file, err := s.retrieval.files.Read(ctx, question.File)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		target := editTarget{path: file.Path, revision: file.Revision, text: file.Text}
+		if question.Selection != nil {
+			source, err := selected(file, *question.Selection)
+			if err != nil {
+				return nil, 0, false, err
+			}
+			target.selection = question.Selection
+			task.targets = []editTarget{target}
+			return []Source{source}, 1, false, nil
+		}
+		task.targets = []editTarget{target}
+		return []Source{fullSource(file)}, 1, false, nil
+	}
+	sources, _, partial, err := s.retrieval.pick(ctx, question)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	var targets []editTarget
+	var full []Source
+	for _, source := range sources {
+		if slices.ContainsFunc(targets, func(target editTarget) bool { return strings.EqualFold(target.path, source.Path) }) {
+			continue
+		}
+		file, err := s.retrieval.files.Read(ctx, source.Path)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		if file.Revision != source.Revision {
+			return nil, 0, false, ErrChanged
+		}
+		targets = append(targets, editTarget{path: file.Path, revision: file.Revision, text: file.Text})
+		full = append(full, fullSource(file))
+	}
+	task.targets = targets
+	return full, len(targets), partial, nil
+}
+
+func fullSource(file document.Snapshot) Source {
+	return Source{Path: file.Path, Text: file.Text, Revision: file.Revision, FirstLine: 1,
+		LastLine: strings.Count(file.Text, "\n") + 1, Column: 1, EndColumn: endColumn(file.Text, 1)}
 }
 
 type message struct {
@@ -291,8 +480,7 @@ type requestBody struct {
 	Messages  []message `json:"messages"`
 }
 
-func budget(settings Settings, question string, candidates []Source) ([]byte, []Source, error) {
-	body := makeRequest(settings, question)
+func budget(settings Settings, body requestBody, candidates []Source) ([]byte, []Source, error) {
 	limit := settings.ContextTokens - settings.OutputTokens - 512
 	baseline, err := json.Marshal(body)
 	if err != nil || len(baseline) >= limit {
@@ -407,7 +595,13 @@ func (s *Service) Refine(id, digest string, keep []string) (Plan, error) {
 	}
 	next := *current
 	next.plan.Sources = selected
-	next.payload, next.plan.Preview, err = makeReview(config.Settings, current.plan.Preview.Question,
+	next.targets = slices.DeleteFunc(slices.Clone(next.targets), func(target editTarget) bool {
+		return !slices.ContainsFunc(selected, func(source Source) bool { return strings.EqualFold(source.Path, target.path) })
+	})
+	next.changeFiles = slices.DeleteFunc(slices.Clone(next.changeFiles), func(file DiffFile) bool {
+		return !slices.ContainsFunc(selected, func(source Source) bool { return source.Path == file.Path })
+	})
+	next.payload, next.plan.Preview, err = makeReview(config.Settings, current.question,
 		current.questionMasked, selected)
 	if err != nil {
 		return Plan{}, err
@@ -476,8 +670,8 @@ func (s *Service) send(id, digest string, confirmed bool) (string, error) {
 	}
 	ctx, stop := context.WithCancel(s.ctx)
 	requestID := uuid.NewString()
-	answer := &response{answer: Answer{RequestID: requestID, Status: "running",
-		CitedIDs: []string{}, UnknownIDs: []string{}}, sources: plan.plan.Sources, cancel: stop, planID: id}
+	answer := &response{answer: Answer{RequestID: requestID, Status: "running", Mode: plan.plan.Mode,
+		CitedIDs: []string{}, UnknownIDs: []string{}}, sources: plan.plan.Sources, cancel: stop, planID: id, task: *plan}
 	s.active = answer
 	if len(s.history) == historyLimit {
 		s.history = slices.Delete(s.history, 0, 1)
@@ -497,6 +691,30 @@ func (s *Service) checkSources(ctx context.Context, plan *prepared) error {
 	scope := plan.scope
 	if err := s.retrieval.restrict(ctx, &scope, plan.profile); err != nil {
 		return err
+	}
+	if plan.plan.Mode == ModeChangeReview {
+		if s.changes == nil {
+			return index.ErrDisabled
+		}
+		files, err := s.changes.ChangeRange(ctx, plan.fromCommit, plan.toCommit)
+		if err != nil {
+			return err
+		}
+		var fresh []DiffFile
+		for _, file := range files {
+			if evidenceKind(file.Path) && scope.permits(file.Path) {
+				fresh = append(fresh, file)
+			}
+		}
+		if len(fresh) != len(plan.changeFiles) {
+			return ErrChanged
+		}
+		for i, file := range fresh {
+			if file.Path != plan.changeFiles[i].Path || file.Diff != plan.changeFiles[i].Diff {
+				return ErrChanged
+			}
+		}
+		return ctx.Err()
 	}
 	folder := scope.Folder
 	if folder == "" {
@@ -560,6 +778,11 @@ func (s *Service) Citation(requestID, sourceID string) (Citation, error) {
 		return Citation{}, ErrAnswer
 	}
 	source := response.sources[slices.IndexFunc(response.sources, func(source Source) bool { return source.ID == sourceID })]
+	if response.answer.Mode == ModeChangeReview {
+		s.mu.Unlock()
+		return Citation{Source: source, State: "current", Line: source.FirstLine, Column: source.Column,
+			EndLine: source.LastLine, EndColumn: source.EndColumn}, nil
+	}
 	s.work.Add(1)
 	s.mu.Unlock()
 	defer s.work.Done()
@@ -657,8 +880,45 @@ func (s *Service) finish(ctx context.Context, response *response, final completi
 			answer.UnknownIDs = append(answer.UnknownIDs, id)
 		}
 	}
-	s.event(response, "answer.done", EventData{Status: answer.Status, CitedIDs: answer.CitedIDs,
-		UnknownIDs: answer.UnknownIDs, FinishReason: answer.FinishReason})
+	s.buildDraft(response, answer)
+	s.event(response, "answer.done", EventData{Status: answer.Status, Mode: answer.Mode, CitedIDs: answer.CitedIDs,
+		UnknownIDs: answer.UnknownIDs, FinishReason: answer.FinishReason, Draft: answer.Draft, DraftError: answer.DraftError})
+}
+
+// buildDraft parses the finished answer into the mode's structured draft.
+// Only a complete answer produces a draft; a truncated replacement text must
+// never reach the apply boundary.
+func (s *Service) buildDraft(response *response, answer *Answer) {
+	if answer.Mode == ModeQuestion || answer.Mode == "" {
+		return
+	}
+	if answer.Status != "complete" {
+		answer.DraftError = "Ответ не завершён, черновик не подготовлен."
+		return
+	}
+	text := response.text.String()
+	switch answer.Mode {
+	case ModeEdit:
+		edits, err := parseEditDraft(text, response.task.targets)
+		if err != nil {
+			answer.DraftError = "Модель не вернула корректный блок правки."
+			return
+		}
+		answer.Draft = &Draft{Edits: edits}
+	case ModeReview:
+		answer.Draft = &Draft{Findings: parseFindings(text, response.sources)}
+	case ModeGenerate:
+		answer.Draft = &Draft{Document: &GeneratedDocument{Type: response.task.docType, Text: text}}
+	case ModeDiagram:
+		diagram, err := parseDiagram(text, response.task.engine)
+		if err != nil {
+			answer.DraftError = "Модель не вернула блок диаграммы выбранного синтаксиса."
+			return
+		}
+		answer.Draft = &Draft{Diagram: diagram}
+	case ModeChangeReview:
+		answer.Draft = &Draft{Change: &ChangeDraft{Files: response.task.changeFiles}}
+	}
 }
 
 func (s *Service) event(response *response, topic string, data EventData) {

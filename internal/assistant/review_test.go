@@ -54,7 +54,7 @@ func reviewService(t *testing.T, raw string) (*Service, *testFiles, Settings, Qu
 	profiles.secrets = testCredentialStore{}
 	settings := Settings{Mode: ExternalReview, ProfileID: RouterProfile, Model: "test/model", ContextTokens: 8192,
 		OutputTokens: 1024, AllowDirs: []string{"Разрешено"}, DenyPaths: []string{}}
-	s := New(t.Context(), "test", profiles, files, nil, nil, nil)
+	s := New(t.Context(), "test", profiles, files, nil, nil, nil, nil, nil)
 	t.Cleanup(s.Close)
 	if _, err := s.Save(settings); err != nil {
 		t.Fatal(err)

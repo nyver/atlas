@@ -276,6 +276,21 @@ func (p Profiles) load() (profile, error) {
 	return current.selected(), err
 }
 
+// loadProfile selects a specific profile for user commands; the caller still
+// checks the vault policy through permit before any network call.
+func (p Profiles) loadProfile(id string) (profile, error) {
+	current, _, _, err := p.read()
+	if err != nil {
+		return profile{}, err
+	}
+	for _, entry := range current.Profiles {
+		if entry.ID == id {
+			return current.forModel(entry), nil
+		}
+	}
+	return profile{}, ErrConfig
+}
+
 func (p Profiles) view(current configuration) (SettingsView, error) {
 	view := SettingsView{Settings: current.selected().Settings}
 	for _, entry := range current.Profiles {

@@ -4,6 +4,8 @@ import {app} from '../models';
 
 export function AnswerSnapshot(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_assistant_Answer_>;
 
+export function ApplyEdit(arg1:app.ApplyEditRequest):Promise<app.Result___atlas_internal_app_EditApplyResult_>;
+
 export function Backlinks(arg1:app.NoteDetailsRequest):Promise<app.Result_atlas_internal_app_NoteInfo_>;
 
 export function Cancel(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
@@ -22,6 +24,8 @@ export function CancelQuestion(arg1:app.QuestionPlanRequest):Promise<app.Result_
 
 export function CancelSync(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
+export function ChangeRange(arg1:app.ChangeRangeRequest):Promise<app.Result_atlas_internal_gitversion_Range_>;
+
 export function ChooseRendererTool(arg1:app.ToolRequest):Promise<app.Result_atlas_internal_app_RendererSettings_>;
 
 export function ChooseVault(arg1:app.ChooseRequest):Promise<app.Result_atlas_internal_app_OpenResponse_>;
@@ -29,6 +33,8 @@ export function ChooseVault(arg1:app.ChooseRequest):Promise<app.Result_atlas_int
 export function CloseVault(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function ConfirmCommit(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_CommitResult_>;
+
+export function ConfirmGenerate(arg1:app.GenerateConfirmRequest):Promise<app.Result_atlas_internal_app_GenerateConfirmResponse_>;
 
 export function ConfirmQuestion(arg1:app.QuestionPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
 
@@ -65,6 +71,8 @@ export function InitRepository(arg1:app.GitInitRequest):Promise<app.Result_atlas
 export function JobStatus(arg1:app.JobRequest):Promise<app.Result_atlas_internal_index_Status_>;
 
 export function KnowledgeGraph(arg1:app.GraphRequest):Promise<app.Result_atlas_internal_app_GraphResponse_>;
+
+export function ListCommands(arg1:app.SessionRef):Promise<app.Result___atlas_internal_assistant_CommandView_>;
 
 export function ListDir(arg1:app.ListRequest):Promise<app.Result_atlas_internal_vault_DirectoryPage_>;
 
@@ -110,6 +118,8 @@ export function RefinePlan(arg1:app.RefineQuestionRequest):Promise<app.Result_at
 
 export function RefreshFile(arg1:app.FileRequest):Promise<app.Result_atlas_internal_vault_Document_>;
 
+export function RejectEdit(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
 export function RenderDiagram(arg1:app.PreviewRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
 
 export function RenderSnippet(arg1:app.SnippetRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
@@ -148,10 +158,14 @@ export function SetRendererMode(arg1:app.RendererModeRequest):Promise<app.Result
 
 export function SetSecret(arg1:app.ModelSecretRequest):Promise<app.Result_atlas_internal_assistant_SettingsView_>;
 
+export function StageDiagramEdit(arg1:app.AnswerRequest):Promise<app.Result___atlas_internal_assistant_FileEdit_>;
+
 export function Stop(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function TagCloud(arg1:app.TagCloudRequest):Promise<app.Result_atlas_internal_index_TagPage_>;
 
 export function TrustRepository(arg1:app.GitTrustRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
+
+export function ValidateDiagram(arg1:app.ValidateDiagramRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
 
 export function VerifyRendererTools(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_RendererSettings_>;

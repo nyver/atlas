@@ -49,14 +49,13 @@ func reviewSources(sources []Source) error {
 }
 
 func makeRequest(settings Settings, question string) requestBody {
-	return requestBody{Model: settings.Model, Stream: true, MaxTokens: settings.OutputTokens,
-		Messages: []message{{Role: "system", Content: systemPrompt}, {Role: "user", Content: "Вопрос: " + question}}}
+	return makeTaskRequest(settings, Question{Text: question}, systemPrompt)
 }
 
 func sourceBlock(source Source) string { return "\n\n[" + source.ID + "]\n" + source.Text }
 
-func makeReview(settings Settings, question string, questionMasked bool, sources []Source) ([]byte, *RequestPreview, error) {
-	body := makeRequest(settings, question)
+func makeReview(settings Settings, question Question, questionMasked bool, sources []Source) ([]byte, *RequestPreview, error) {
+	body := makeTaskRequest(settings, question, systemFor(question))
 	masked := questionMasked
 	for _, source := range sources {
 		body.Messages[1].Content += sourceBlock(source)
@@ -66,6 +65,6 @@ func makeReview(settings Settings, question string, questionMasked bool, sources
 	if err != nil {
 		return nil, nil, ErrContext
 	}
-	return payload, &RequestPreview{Provider: "OpenRouter", System: body.Messages[0].Content, Question: question,
+	return payload, &RequestPreview{Provider: "OpenRouter", System: body.Messages[0].Content, Question: question.Text,
 		JSON: string(payload), Bytes: len(payload), Masked: masked}, nil
 }

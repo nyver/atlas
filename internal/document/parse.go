@@ -61,6 +61,7 @@ type Snapshot struct {
 	Links                       []Link
 	Chunks                      []Chunk
 	Text                        string
+	Command                     *Command
 }
 
 func Key(value string) string {
@@ -112,6 +113,7 @@ func Parse(filename, kind string, raw []byte) Snapshot {
 	}
 	body, first, yamlText, invalid := frontMatter(raw)
 	out.Meta, out.Links = readProperties(yamlText, invalid)
+	out.Command = parseCommand(yamlText, invalid, string(body))
 	lines := lineOffsets(body)
 	md := goldmark.New(goldmark.WithExtensions(extension.GFM),
 		goldmark.WithParserOptions(parser.WithInlineParsers(util.Prioritized(wikiParser{}, 150))))

@@ -1,10 +1,12 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { bindings, call, explanation, type AnswerEvent, type app, type assistant } from '../../bridge'
-import { app as modelsDTO } from '../../../wailsjs/go/models'
+import { app as modelsDTO, assistant as assistantModels } from '../../../wailsjs/go/models'
 
 export type Scope = 'vault' | 'document' | 'folder' | 'selection'
-export type QuestionInput = Pick<app.QuestionRequest, 'scope' | 'scopeId' | 'overview' | 'selection'>
+export type TaskMode = 'question' | 'edit' | 'review' | 'generate' | 'diagram' | 'change-review'
+export type QuestionInput = Pick<app.QuestionRequest, 'scope' | 'scopeId' | 'overview' | 'selection'> &
+  Partial<Pick<app.QuestionRequest, 'mode' | 'engine' | 'docType' | 'fromCommit' | 'toCommit' | 'commandId'>>
 
 export interface Exchange {
   question: string
@@ -23,6 +25,12 @@ export const useAssistant = defineStore('assistant', () => {
   const question = ref('')
   const scope = ref<Scope>('vault')
   const overview = ref(false)
+  const mode = ref<TaskMode>('question')
+  const engine = ref<'mermaid' | 'plantuml'>('mermaid')
+  const docType = ref<'hld' | 'adr' | 'api' | 'requirements'>('hld')
+  const commandId = ref('')
+  const commands = ref<assistant.CommandView[]>([])
+  const commandsError = ref('')
   const settings = ref<assistant.SettingsView>()
   const models = ref<string[]>([])
   const chats = ref<Chat[]>([])
@@ -54,6 +62,12 @@ export const useAssistant = defineStore('assistant', () => {
     question.value = ''
     scope.value = 'vault'
     overview.value = false
+    mode.value = 'question'
+    engine.value = 'mermaid'
+    docType.value = 'hld'
+    commandId.value = ''
+    commands.value = []
+    commandsError.value = ''
     settings.value = undefined
     models.value = []
     chats.value = [createChat()]
@@ -61,7 +75,28 @@ export const useAssistant = defineStore('assistant', () => {
     running.value = undefined
     error.value = settingsError.value = ''
     preparing.value = stopping.value = false
-    if (id) void loadSettings()
+    if (id) {
+      void loadSettings()
+      void loadCommands()
+    }
+  }
+
+  async function loadCommands() {
+    const ref = { sessionId: sessionId.value }
+    if (!ref.sessionId) return
+    try {
+      const list = await call(() => bindings.ListCommands(ref))
+      if (ref.sessionId === sessionId.value) {
+        commands.value = list
+        commandsError.value = ''
+        if (commandId.value && !list.some(command => command.path === commandId.value && command.available)) commandId.value = ''
+      }
+    } catch (reason) {
+      if (ref.sessionId === sessionId.value) {
+        commands.value = []
+        commandsError.value = explanation(reason)
+      }
+    }
   }
 
   function createChat(): Chat {
@@ -255,8 +290,8 @@ export const useAssistant = defineStore('assistant', () => {
   async function startedAnswer(plan: assistant.Plan, text: string, requestId: string, chatId: string) {
     const chat = chats.value.find(item => item.id === chatId)
     if (!chat) return
-    const answer: assistant.Answer = { requestId, seq: 0, text: '', status: 'running', code: '',
-      finishReason: '', retryAfter: '', citedIds: [], unknownIds: [] }
+    const answer = new assistantModels.Answer({ requestId, seq: 0, text: '', status: 'running', mode: plan.mode ?? 'question',
+      code: '', finishReason: '', retryAfter: '', citedIds: [], unknownIds: [] })
     if (!chat.exchanges.length) chat.title = text.slice(0, 60) || 'Новый чат'
     chat.exchanges = [...chat.exchanges.slice(-11), { plan, question: text, answer }]
     running.value = { chatId, requestId }
@@ -332,8 +367,9 @@ export const useAssistant = defineStore('assistant', () => {
   }
 
   return {
-    sessionId, question, scope, overview, settings, models, chats, activeChatId, activeChat, running, preparing, stopping, busy, error, settingsError,
-    review, refining, bind, loadSettings, saveSettings, setSecret, probe, ask, receive, snapshot, stop, newChat, selectChat,
+    sessionId, question, scope, overview, mode, engine, docType, commandId, commands, commandsError,
+    settings, models, chats, activeChatId, activeChat, running, preparing, stopping, busy, error, settingsError,
+    review, refining, bind, loadSettings, loadCommands, saveSettings, setSecret, probe, ask, receive, snapshot, stop, newChat, selectChat,
     validateReview, dismissReview, excludeSource, confirmReview, citationSnapshot,
   }
 })

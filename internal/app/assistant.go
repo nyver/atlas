@@ -1,11 +1,13 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 
 	"atlas/internal/assistant"
+	"atlas/internal/gitversion"
 )
 
 func SetAnswerPublisher(a *App, publish func(assistant.Event)) {
@@ -27,11 +29,17 @@ type ModelSecretRequest struct {
 
 type QuestionRequest struct {
 	SessionRef
-	Question  string               `json:"question"`
-	Scope     string               `json:"scope"`
-	ScopeID   string               `json:"scopeId"`
-	Overview  bool                 `json:"overview"`
-	Selection *assistant.Selection `json:"selection,omitempty"`
+	Question   string               `json:"question"`
+	Scope      string               `json:"scope"`
+	ScopeID    string               `json:"scopeId"`
+	Overview   bool                 `json:"overview"`
+	Selection  *assistant.Selection `json:"selection,omitempty"`
+	Mode       string               `json:"mode"`
+	Engine     string               `json:"engine"`
+	DocType    string               `json:"docType"`
+	FromCommit string               `json:"fromCommit"`
+	ToCommit   string               `json:"toCommit"`
+	CommandID  string               `json:"commandId"`
 }
 
 type QuestionPlanRequest struct {
@@ -108,7 +116,8 @@ func (a *App) Probe(ref SessionRef) Result[assistant.ModelList] {
 
 func (a *App) PrepareQuestion(req QuestionRequest) Result[assistant.Plan] {
 	input := within(a, req.SessionRef, func(s *active) (assistant.Question, error) {
-		question := assistant.Question{Text: req.Question, Overview: req.Overview, Selection: req.Selection}
+		question := assistant.Question{Text: req.Question, Overview: req.Overview, Selection: req.Selection,
+			Mode: req.Mode, Engine: req.Engine, DocType: req.DocType, FromCommit: req.FromCommit, ToCommit: req.ToCommit}
 		switch req.Scope {
 		case "vault":
 			if req.ScopeID != "" || req.Selection != nil || req.Overview {
@@ -140,7 +149,7 @@ func (a *App) PrepareQuestion(req QuestionRequest) Result[assistant.Plan] {
 		return Result[assistant.Plan]{Error: input.Error}
 	}
 	return assistantWork(a, req.SessionRef, func(s *assistant.Service) (assistant.Plan, error) {
-		return s.Prepare(*input.Value)
+		return s.PrepareTask(*input.Value, req.CommandID)
 	})
 }
 
@@ -246,6 +255,8 @@ func answerFailure(err error) *Failure {
 		failure = Failure{"ASSISTANT_BUSY", "Дождитесь окончания операции ассистента.", true}
 	case errors.Is(err, assistant.ErrAnswer):
 		failure = Failure{"ANSWER_UNAVAILABLE", "Ответ или цитата недоступны в текущей сессии.", false}
+	case errors.Is(err, assistant.ErrDraft):
+		failure = Failure{"DRAFT_INVALID", "Модель не вернула корректный черновик. Повторите задачу.", true}
 	case errors.Is(err, assistant.ErrProvider), errors.Is(err, assistant.ErrTimeout), errors.As(err, &remote):
 		code, retry := assistant.ProviderIssue(err)
 		message := "Модель недоступна. Проверьте подключение и настройки."
@@ -277,9 +288,31 @@ func answerFailure(err error) *Failure {
 
 func newAssistant(s *active, publish func(assistant.Event), transport http.RoundTripper) *assistant.Service {
 	profiles := assistant.NewProfiles(s.vault.DataDir, s.vault.VaultID)
+	changes := gitChangeSource{s.git}
 	// A typed nil index would look like an available interface in the assistant.
 	if s.index == nil {
-		return assistant.New(s.ctx, s.id, profiles, s.vault.IndexSource(), nil, publish, transport)
+		return assistant.New(s.ctx, s.id, profiles, s.vault.IndexSource(), nil, nil, changes, publish, transport)
 	}
-	return assistant.New(s.ctx, s.id, profiles, s.vault.IndexSource(), s.index, publish, transport)
+	return assistant.New(s.ctx, s.id, profiles, s.vault.IndexSource(), s.index, s.index, changes, publish, transport)
+}
+
+// gitChangeSource adapts the session repository to the assistant's read-only
+// range dependency. A truncated range requires narrowing before any model call.
+type gitChangeSource struct {
+	git *gitversion.Repository
+}
+
+func (g gitChangeSource) ChangeRange(ctx context.Context, from, to string) ([]assistant.DiffFile, error) {
+	read, err := g.git.RangeDiff(ctx, from, to)
+	if err != nil {
+		return nil, err
+	}
+	if read.Truncated {
+		return nil, assistant.ErrContext
+	}
+	files := make([]assistant.DiffFile, 0, len(read.Files))
+	for _, file := range read.Files {
+		files = append(files, assistant.DiffFile{Path: file.Path, Diff: file.Diff})
+	}
+	return files, nil
 }

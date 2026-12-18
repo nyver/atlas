@@ -15,6 +15,7 @@ vi.mock('../src/bridge', () => ({
     AnswerSnapshot: vi.fn(),
     CancelQuestion: vi.fn().mockResolvedValue({ value: {} }),
     Stop: vi.fn().mockResolvedValue({ value: {} }),
+    ListCommands: vi.fn().mockResolvedValue({ value: [] }),
   },
 }))
 
@@ -22,6 +23,7 @@ const mocked = bindings as unknown as {
   PrepareQuestion: ReturnType<typeof vi.fn>
   Send: ReturnType<typeof vi.fn>
   AnswerSnapshot: ReturnType<typeof vi.fn>
+  ListCommands: ReturnType<typeof vi.fn>
 }
 
 const plan = (planId = 'plan-1') => ({
@@ -150,5 +152,42 @@ describe('Чаты ассистента', () => {
     expect(store.chats).toHaveLength(1)
     expect(store.chats[0].exchanges).toEqual([])
     expect(store.running).toBeUndefined()
+  })
+
+  it('режим и параметры задачи попадают в запрос', async () => {
+    const store = useAssistant()
+    store.bind('s1')
+    store.question = 'Замени строку'
+    await store.ask({ scope: 'document', scopeId: 'note', overview: false, mode: 'edit' }, () => true)
+    expect(mocked.PrepareQuestion.mock.calls.at(-1)?.[0]).toMatchObject({ mode: 'edit', question: 'Замени строку' })
+    store.question = 'Нарисуй схему'
+    await store.ask({ scope: 'vault', scopeId: '', overview: false, mode: 'diagram', engine: 'plantuml' }, () => true)
+    expect(mocked.PrepareQuestion.mock.calls.at(-1)?.[0]).toMatchObject({ mode: 'diagram', engine: 'plantuml' })
+    store.question = 'Создай ADR'
+    await store.ask({ scope: 'vault', scopeId: '', overview: false, mode: 'generate', docType: 'adr' }, () => true)
+    expect(mocked.PrepareQuestion.mock.calls.at(-1)?.[0]).toMatchObject({ mode: 'generate', docType: 'adr' })
+    store.question = 'Объясни изменения'
+    await store.ask({ scope: 'vault', scopeId: '', overview: false, mode: 'change-review',
+      fromCommit: 'a'.repeat(40), toCommit: 'b'.repeat(40) }, () => true)
+    expect(mocked.PrepareQuestion.mock.calls.at(-1)?.[0]).toMatchObject({
+      mode: 'change-review', fromCommit: 'a'.repeat(40), toCommit: 'b'.repeat(40),
+    })
+  })
+
+  it('библиотека команд загружается и сбрасывает недоступный выбор', async () => {
+    mocked.ListCommands.mockResolvedValue({ value: [
+      { path: 'Команды/Обзор.md', name: 'Architecture Review', scope: 'current-folder', provider: 'local', mode: 'review', available: true, reason: '' },
+      { path: 'Команды/Внешняя.md', name: 'External', scope: 'vault', provider: 'router', mode: 'question', available: false, reason: 'Политика базы разрешает только локальную модель.' },
+    ] })
+    const store = useAssistant()
+    store.bind('s1')
+    await vi.waitFor(() => expect(store.commands).toHaveLength(2))
+    store.commandId = 'Команды/Обзор.md'
+    mocked.ListCommands.mockResolvedValue({ value: [
+      { path: 'Команды/Внешняя.md', name: 'External', scope: 'vault', provider: 'router', mode: 'question', available: false, reason: 'Политика базы разрешает только локальную модель.' },
+    ] })
+    await store.loadCommands()
+    expect(store.commandId).toBe('')
+    expect(store.commands).toHaveLength(1)
   })
 })

@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { storeToRefs } from 'pinia'
 import { ClipboardSetText } from '../../../wailsjs/runtime/runtime'
 import { app as modelsDTO } from '../../../wailsjs/go/models'
-import { bindings, BridgeError, call, explanation, type assistant, type app } from '../../bridge'
+import { bindings, BridgeError, call, explanation, onIndex, type assistant, type app, type gitversion, type vault } from '../../bridge'
 import { useWorkspace } from '../workspace/store'
 import AssistantExchange from './AssistantExchange.vue'
 import type { AnswerCopyBlock } from './answerMarkdown'
@@ -17,7 +17,8 @@ const emit = defineEmits<{
 }>()
 const workspace = useWorkspace()
 const store = useAssistant()
-const { sessionId, question, scope, overview, settings, models, settingsError, chats, activeChatId, activeChat, busy, preparing, stopping, running,
+const { sessionId, question, scope, overview, mode, engine, docType, commandId, commands, commandsError,
+  settings, models, settingsError, chats, activeChatId, activeChat, busy, preparing, stopping, running,
   error, review, refining } = storeToRefs(store)
 const input = useTemplateRef('question')
 const reviewDialog = useTemplateRef<HTMLDialogElement>('reviewDialog')
@@ -36,6 +37,34 @@ const citationRequestId = ref('')
 let citationVersion = 0
 const copyFeedback = ref<{ message: string; failed: boolean }>()
 let copyVersion = 0
+const history = ref<gitversion.Commit[]>([])
+const historyError = ref('')
+const fromCommit = ref('')
+const toCommit = ref('')
+const rangeFiles = ref<gitversion.FileDiff[]>([])
+const rangeTotal = ref(0)
+const rangeTruncated = ref(false)
+const rangeError = ref('')
+const rangeLoading = ref(false)
+let unsubscribeIndex: (() => void) | undefined
+
+const commandScopes: Record<string, Scope> = {
+  selection: 'selection', 'current-document': 'document', 'current-folder': 'folder', vault: 'vault',
+}
+const selectedCommand = computed(() => commands.value.find(command => command.path === commandId.value))
+const modeBlocked = computed(() => {
+  if (mode.value === 'change-review') return !fromCommit.value || !toCommit.value || fromCommit.value === toCommit.value
+  if (commandId.value && !selectedCommand.value?.available) return true
+  return false
+})
+
+watch(mode, value => {
+  if (value === 'change-review') void loadHistory()
+})
+watch(commandId, value => {
+  const command = commands.value.find(item => item.path === value)
+  if (command) scope.value = commandScopes[command.scope] ?? 'vault'
+})
 
 const selection = computed(() => {
   const tab = workspace.current
@@ -94,10 +123,57 @@ watch(() => !!review.value, async (open, wasOpen) => {
 })
 onBeforeUnmount(() => {
   copyVersion++
+  unsubscribeIndex?.()
   void store.dismissReview()
 })
 
+async function loadHistory() {
+  historyError.value = ''
+  const ref = { sessionId: sessionId.value, jobId: crypto.randomUUID(), fileId: '', cursor: '' }
+  try {
+    const page = await call(() => bindings.GitHistory(ref))
+    if (ref.sessionId !== sessionId.value) return
+    history.value = page.items
+    if (!page.items.length) historyError.value = 'История Git пуста. Анализ изменений недоступен.'
+  } catch (reason) {
+    if (ref.sessionId === sessionId.value) {
+      history.value = []
+      historyError.value = explanation(reason)
+    }
+  }
+}
+
+async function loadRange() {
+  if (!fromCommit.value || !toCommit.value || fromCommit.value === toCommit.value || rangeLoading.value) return
+  rangeLoading.value = true
+  rangeError.value = ''
+  rangeFiles.value = []
+  const ref = { sessionId: sessionId.value, jobId: crypto.randomUUID(), fromCommit: fromCommit.value, toCommit: toCommit.value }
+  try {
+    const range = await call(() => bindings.ChangeRange(ref))
+    if (ref.sessionId !== sessionId.value) return
+    rangeFiles.value = range.files
+    rangeTotal.value = range.total
+    rangeTruncated.value = range.truncated
+    if (range.truncated) rangeError.value = 'Diff превышает бюджет контекста. Сузьте диапазон или выберите отдельные файлы.'
+  } catch (reason) {
+    if (ref.sessionId === sessionId.value) rangeError.value = explanation(reason)
+  } finally {
+    rangeLoading.value = false
+  }
+}
+
+async function taskApplied(results: app.EditApplyResult[]) {
+  if (results.some(item => item.status === 'applied')) await workspace.checkDisk()
+}
+
+async function taskGenerated(node: vault.Node) {
+  await workspace.openFile(node.id)
+}
+
 function command(questionText: string, summarize = false, requestScope: Scope = 'document') {
+  mode.value = 'question'
+  commandId.value = ''
   scope.value = requestScope
   overview.value = summarize
   question.value = questionText
@@ -109,14 +185,25 @@ function focus() {
 }
 
 defineExpose({ command, focus })
-onMounted(focus)
+onMounted(() => {
+  focus()
+  unsubscribeIndex = onIndex(id => {
+    if (id === sessionId.value) void store.loadCommands()
+  })
+})
 
 async function submit() {
-  if (busy.value || !ready.value || dirty.value || !question.value.trim()) return
+  if (busy.value || !ready.value || dirty.value || modeBlocked.value || !question.value.trim()) return
   const ref = sessionId.value
   const modelSettings = settings.value
   const textBefore = question.value
-  const selectedScope = scope.value
+  const selectedScope = mode.value === 'change-review' ? 'vault' : scope.value
+  const selectedMode = mode.value
+  const selectedEngine = engine.value
+  const selectedDocType = docType.value
+  const selectedCommandId = commandId.value
+  const selectedFrom = fromCommit.value
+  const selectedTo = toCommit.value
   const tab = workspace.current
   const tabRevision = tab?.base.revision
   const editSeq = tab?.editSeq
@@ -125,7 +212,9 @@ async function submit() {
   const isOverview = overview.value
   const isCurrent = () => {
     if (sessionId.value !== ref || settings.value !== modelSettings || question.value !== textBefore ||
-      scope.value !== selectedScope || overview.value !== isOverview) return false
+      scope.value !== selectedScope || overview.value !== isOverview || mode.value !== selectedMode ||
+      engine.value !== selectedEngine || docType.value !== selectedDocType || commandId.value !== selectedCommandId ||
+      fromCommit.value !== selectedFrom || toCommit.value !== selectedTo) return false
     switch (selectedScope) {
       case 'vault': return true
       case 'folder': return workspace.selectedFolder === selectedFolder
@@ -138,6 +227,13 @@ async function submit() {
   }
   const request: QuestionInput = {
     scope: selectedScope, scopeId: '', overview: selectedScope === 'document' && overview.value,
+    mode: selectedMode, commandId: selectedCommandId,
+  }
+  if (selectedMode === 'diagram') request.engine = selectedEngine
+  if (selectedMode === 'generate') request.docType = selectedDocType
+  if (selectedMode === 'change-review') {
+    request.fromCommit = selectedFrom
+    request.toCommit = selectedTo
   }
   if (selectedScope === 'folder') request.scopeId = selectedFolder
   if (selectedScope === 'document' || selectedScope === 'selection') {
@@ -335,6 +431,8 @@ async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
           @cite="sourceId => showCitation(item.answer.requestId, sourceId)"
           @repeat="question = item.question; focus()"
           @copy="copyMessage"
+          @applied="taskApplied"
+          @generated="taskGenerated"
         />
         <p v-if="!activeChat?.exchanges.length" class="assistant-muted">Задайте вопрос, чтобы начать диалог.</p>
       </div>
@@ -363,14 +461,78 @@ async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
         {{ settings?.mode === 'OFF' ? 'Ассистент выключен для этой базы.' :
           settings?.profileId === 'router' && settings.mode !== 'EXTERNAL_REVIEW' ? 'Политика базы разрешает только локальную модель.' : 'Настройте выбранную модель.' }}
       </p>
+      <label>Режим
+        <select v-model="mode">
+          <option value="question">Вопрос</option>
+          <option value="edit">Правка</option>
+          <option value="review">Ревизия</option>
+          <option value="generate">Генерация документа</option>
+          <option value="diagram">Диаграмма</option>
+          <option value="change-review">Анализ изменений</option>
+        </select>
+      </label>
+      <label v-if="mode === 'diagram'">Движок диаграммы
+        <select v-model="engine">
+          <option value="mermaid">Mermaid</option>
+          <option value="plantuml">PlantUML</option>
+        </select>
+      </label>
+      <label v-if="mode === 'generate'">Тип документа
+        <select v-model="docType">
+          <option value="hld">HLD</option>
+          <option value="adr">ADR</option>
+          <option value="api">Спецификация API</option>
+          <option value="requirements">Технические требования</option>
+        </select>
+      </label>
+      <label v-if="commands.length || commandId">Команда
+        <select v-model="commandId">
+          <option value="">Без команды</option>
+          <option v-for="item in commands" :key="item.path" :value="item.path" :disabled="!item.available">
+            {{ item.name }}{{ item.available ? '' : ' — ' + item.reason }}
+          </option>
+        </select>
+      </label>
+      <p v-if="commandsError" class="assistant-muted">{{ commandsError }}</p>
+      <p v-if="selectedCommand" class="assistant-muted">
+        Команда «{{ selectedCommand.name }}»: режим {{ selectedCommand.mode }}, провайдер {{ selectedCommand.provider === 'local' ? 'локальный' : 'внешний' }}.
+      </p>
       <label>Область
-        <select v-model="scope" @change="overview = false">
+        <select v-model="scope" :disabled="mode === 'change-review' || !!commandId" @change="overview = false">
           <option value="vault">Вся база</option>
           <option value="folder" :disabled="!workspace.selectedFolder">Выбранная папка</option>
           <option value="document" :disabled="!workspace.current">Открытый документ</option>
           <option value="selection" :disabled="!selection">Выделение</option>
         </select>
       </label>
+      <section v-if="mode === 'change-review'" class="assistant-form" aria-label="Диапазон версий">
+        <p v-if="historyError" class="message error" role="alert">{{ historyError }}</p>
+        <template v-else>
+          <label>Базовая версия
+            <select v-model="fromCommit">
+              <option value="">Не выбрана</option>
+              <option v-for="commit in history" :key="commit.oid" :value="commit.oid">{{ commit.subject }} · {{ commit.time.slice(0, 10) }}</option>
+            </select>
+          </label>
+          <label>Целевая версия
+            <select v-model="toCommit">
+              <option value="">Не выбрана</option>
+              <option v-for="commit in history" :key="commit.oid" :value="commit.oid">{{ commit.subject }} · {{ commit.time.slice(0, 10) }}</option>
+            </select>
+          </label>
+          <div class="row-actions">
+            <button type="button" class="button" :disabled="rangeLoading || !fromCommit || !toCommit || fromCommit === toCommit" @click="loadRange()">
+              {{ rangeLoading ? 'Чтение diff…' : 'Показать состав файлов' }}
+            </button>
+            <button type="button" class="ghost" :disabled="rangeLoading" @click="loadHistory()">Обновить историю</button>
+          </div>
+          <p v-if="rangeError" class="message error" role="alert">{{ rangeError }}</p>
+          <ul v-if="rangeFiles.length" class="assistant-range" aria-label="Состав диапазона">
+            <li v-for="file in rangeFiles" :key="file.path">{{ file.path }}<span v-if="!file.diff"> · diff не загружен</span></li>
+          </ul>
+          <p v-if="rangeFiles.length" class="assistant-muted">Файлов в диапазоне: {{ rangeTotal }}<span v-if="rangeTruncated"> · диапазон требует сужения</span>.</p>
+        </template>
+      </section>
       <div v-if="workspace.current" class="row-actions assistant-commands">
         <button v-if="selection" type="button" class="link-button" @click="command('Объясни выделенный текст.', false, 'selection')">Спросить о выделении</button>
         <button type="button" class="link-button" @click="command('Объясни содержание документа.', true)">Объяснить</button>
@@ -384,9 +546,9 @@ async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
         <button v-if="running" type="button" class="button" :disabled="stopping" @click="store.stop()">{{ stopping ? 'Останавливается…' : 'Остановить' }}</button>
         <button
           v-else type="submit" class="button primary"
-          :disabled="busy || !ready || dirty || !question.trim() || (scope === 'selection' && !selection) || (scope === 'document' && !workspace.current)"
+          :disabled="busy || !ready || dirty || modeBlocked || !question.trim() || (scope === 'selection' && !selection) || (scope === 'document' && !workspace.current)"
         >
-          {{ preparing ? 'Подготовка…' : settings?.profileId === 'router' ? 'Просмотреть запрос' : 'Задать вопрос' }}
+          {{ preparing ? 'Подготовка…' : settings?.profileId === 'router' ? 'Просмотреть запрос' : mode === 'question' ? 'Задать вопрос' : 'Выполнить задачу' }}
         </button>
       </div>
     </form>

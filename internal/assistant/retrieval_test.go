@@ -104,7 +104,7 @@ func TestOverviewBudgetAndPlanLifetime(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := &testFiles{file: snapshot}
-	app := New(t.Context(), "isolated", profiles, file, nil, nil, nil)
+	app := New(t.Context(), "isolated", profiles, file, nil, nil, nil, nil, nil)
 	t.Cleanup(app.Close)
 	now := time.Now()
 	app.clock = func() time.Time { return now }
