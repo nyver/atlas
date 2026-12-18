@@ -5,8 +5,8 @@ type Fixture = {
   atlas: { status: string; lost: boolean; blocked: boolean; saves: number; cancel: number; closed: number }
 }
 
-async function setup(page: Page) {
-  await page.addInitScript(() => {
+async function setup(page: Page, initial = '# Проект\n') {
+  await page.addInitScript(initial => {
     const bridge = window as unknown as Fixture
     const ok = (value: unknown) => ({ ok: true, value })
     const failure = (code: string, message: string) => ({ ok: false, error: { code, message, retryable: false } })
@@ -14,7 +14,7 @@ async function setup(page: Page) {
     const defaults = '{date} {time}'
     let enabled = false
     let template = defaults
-    let text = '# Проект\n'
+    let text = initial
     let revision = 'r1'
     let head = 'a'.repeat(40)
     let receipt: Record<string, unknown> | undefined
@@ -69,7 +69,7 @@ async function setup(page: Page) {
       },
       CloseVault: () => { state.closed++; return ok({}) },
     } } }
-  })
+  }, initial)
   await page.goto('/')
   await page.getByRole('button', { name: 'Выбрать папку' }).click()
   await expect(page.getByRole('heading', { name: 'Проект', exact: true })).toBeVisible()
@@ -163,4 +163,20 @@ test('lets a tab close and cancels the pending Git attempt before closing the ba
   await page.getByRole('button', { name: 'Выбрать папку' }).click()
   await expect(page.getByRole('button', { name: 'Закрыть Проект.md' })).toBeVisible()
   await expect(page.getByText(/Проверьте автокоммит/)).toHaveCount(0)
+})
+
+test('runs one auto-commit for a confirmed table save including an active cell', async ({ page }) => {
+  await setup(page, '# Проект\n\n| A | B |\n| --- | --- |\n| x | y |\n\nКонец')
+  await activate(page)
+  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await page.getByRole('button', { name: 'x', exact: true }).click()
+  const cell = page.getByRole('textbox', { name: 'Правка ячейки 2, 1' })
+  await cell.fill('Снимок')
+  expect(await page.evaluate(() => (window as unknown as Fixture).atlas.saves)).toBe(0)
+  await cell.press('Control+s')
+  await expect(page.getByText('Автокоммит Проект.md выполняется…')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Снимок', exact: true })).toBeVisible()
+  await page.evaluate(() => { (window as unknown as Fixture).atlas.status = 'committed' })
+  await expect(page.getByText('Автокоммит Проект.md · bbbbbbbb')).toBeVisible()
+  expect(await page.evaluate(() => (window as unknown as Fixture).atlas.saves)).toBe(1)
 })

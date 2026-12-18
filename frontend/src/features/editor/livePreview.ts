@@ -5,9 +5,11 @@ import { Decoration, EditorView, ViewPlugin, keymap, type ViewUpdate } from '@co
 import { readWikiLink } from '../preview/markdown'
 import { liveBlocks, liveProperties } from './liveBlocks'
 import { liveFormatting, liveLinkAt } from './liveFormatting'
+import { resolveCodeLanguage } from './codeLanguages'
 
 export const liveMarkdown = markdown({
   base: markdownLanguage,
+  codeLanguages: resolveCodeLanguage,
   extensions: {
     defineNodes: ['AtlasWikiLink', 'AtlasWikiEmbed'],
     parseInline: [{

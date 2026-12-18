@@ -1,5 +1,5 @@
 param(
-    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly,
+    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly, [switch]$EditorToolsOnly,
     [int]$Width = 0, [int]$Height = 0,
     [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion,
     [string]$PreviousInstaller, [string]$UpgradeInstaller, [string]$CleanInstaller, [switch]$RequireCleanEnvironment
@@ -31,6 +31,7 @@ public static class AtlasSmokeWindow {
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wp, string text, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint first, uint second, bool attach);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
 
     public static bool Resize(IntPtr hwnd, int width, int height) {
@@ -56,6 +57,15 @@ public static class AtlasSmokeWindow {
         } finally {
             AttachThreadInput(current, foregroundThread, false);
         }
+    }
+
+    public static bool SaveShortcut(IntPtr hwnd) {
+        if (GetForegroundWindow() != hwnd) return false;
+        keybd_event(0x11, 0x1d, 0, UIntPtr.Zero);
+        keybd_event(0x53, 0x1f, 0, UIntPtr.Zero);
+        keybd_event(0x53, 0x1f, 2, UIntPtr.Zero);
+        keybd_event(0x11, 0x1d, 2, UIntPtr.Zero);
+        return true;
     }
 
     public static IntPtr Dialog(int pid, string title) {
@@ -142,14 +152,14 @@ public static class AtlasSmokeCredential {
 }
 
 function Wait-For([scriptblock]$Probe, [string]$Message) {
-    $seconds = if ($VisualOnly -or $MermaidOnly) { 24 } else { 12 }
+    $seconds = if ($VisualOnly -or $MermaidOnly -or $EditorToolsOnly) { 24 } else { 12 }
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
         $result = & $Probe
         if ($result) { return $result }
         Start-Sleep -Milliseconds 100
     }
-    if (($VisualOnly -or $MermaidOnly -or $GitOnly -or $AssistantOnly) -and $window) {
+    if (($VisualOnly -or $MermaidOnly -or $GitOnly -or $AssistantOnly -or $EditorToolsOnly) -and $window) {
         $snapshot = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
             ForEach-Object { if ($_.Current.Name) { "$($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" } }
         Write-Host ($snapshot -join "`n")
@@ -166,9 +176,9 @@ function Find-UI([string]$Name, [System.Windows.Automation.ControlType]$Type) {
     return $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
 }
 
-function Click-UI([string]$Name) {
+function Click-UI([string]$Name, [System.Windows.Automation.ControlType]$Type = [System.Windows.Automation.ControlType]::Button) {
     $element = Wait-For {
-        $candidate = Find-UI $Name ([System.Windows.Automation.ControlType]::Button)
+        $candidate = Find-UI $Name $Type
         if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
     } "Missing or disabled button $Name"
     $pattern = $null
@@ -266,6 +276,34 @@ function Install-AtlasTest([string]$Package, [string]$Directory) {
     $installed
 }
 
+function Get-AtlasIconSignature([string]$Path) {
+    Add-Type -AssemblyName System.Drawing
+    $icon = [Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path -LiteralPath $Path).Path)
+    try {
+        $bitmap = $icon.ToBitmap()
+        try {
+            $pixels = foreach ($y in 0..($bitmap.Height - 1)) {
+                foreach ($x in 0..($bitmap.Width - 1)) { $bitmap.GetPixel($x, $y).ToArgb() }
+            }
+            "$($bitmap.Width)x$($bitmap.Height):$($pixels -join ',')"
+        } finally { $bitmap.Dispose() }
+    } finally { $icon.Dispose() }
+}
+
+function Assert-AtlasPackageIcons([string]$Package, [string]$Executable, [string]$Uninstaller, [string]$Shortcut) {
+    $expected = Get-AtlasIconSignature $Package
+    if ((Get-AtlasIconSignature $Executable) -cne $expected -or (Get-AtlasIconSignature $Uninstaller) -cne $expected) {
+        throw 'Installer, executable and uninstaller icons differ'
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        if (!(Test-Path -LiteralPath $Shortcut) -or $shell.CreateShortcut($Shortcut).TargetPath -ne $Executable) {
+            throw 'The installed shortcut does not use the packaged application'
+        }
+    } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+    'PASS installer, executable, uninstaller and shortcut icon resources'
+}
+
 function Assert-CleanReleaseEnvironment {
     $os = Get-CimInstance Win32_OperatingSystem
     if ([int]$os.BuildNumber -lt 22000 -or
@@ -348,6 +386,17 @@ try {
             $content = $paragraph * [Math]::Floor(($size - 256) / $paragraph.Length)
             [IO.File]::WriteAllText((Join-Path $vaultPath ("Size $size.md")), "# Sample`n`n" + $content + "Tail.`n")
         }
+    }
+    if ($EditorToolsOnly) {
+        $toolsNote = Join-Path $vaultPath '01 Editor Tools.md'
+        $toolsFixture = @(
+            '# Сравнение', '', '```java', 'public void main() {', '  int count = 3;', '}', '```', '',
+            '| Вход | Только проверка ID | Сравнение полных снимков по версии |', '| --- | --- | --- |',
+            '| A · 3 | Принять 3 | Создать строку версии 3 |', '| B · 5 | Принять 5 | Обновить до 5 |',
+            '| C · 4 | Принять 4 | Оставить 5 |', '', '```python', 'return 3', '```', '',
+            '```mermaid', 'flowchart LR', 'A --> B', '```', '', '```puml', 'A -> B', '```', '', 'Конец.'
+        ) -join "`n"
+        [IO.File]::WriteAllText($toolsNote, $toolsFixture, [Text.UTF8Encoding]::new($false))
     }
     if ($VisualOnly) {
         if (-not $Java -or -not $PlantUML -or -not $PlantUMLVersion) { throw 'T08 requires Java, PlantUML and PlantUMLVersion' }
@@ -440,6 +489,77 @@ invalid declaration xx
     Wait-For { Find-UI 'Решение о периоде' ([System.Windows.Automation.ControlType]::Button) } 'The selected Markdown fixture did not appear in WebView2' | Out-Null
     if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'Viewing changed the fixture' }
     'PASS native WebView2 -> Wails -> Go -> NTFS read and T01 hashes'
+
+    if ($EditorToolsOnly) {
+        $edit = [System.Windows.Automation.ControlType]::Edit
+        $text = [System.Windows.Automation.ControlType]::Text
+        $button = [System.Windows.Automation.ControlType]::Button
+        $menu = [System.Windows.Automation.ControlType]::MenuItem
+        Click-UI '01 Editor Tools.md'
+        Wait-For { Find-UI 'Java' $text } 'The reading preview did not label the Java block' | Out-Null
+        Click-UI 'Живой предпросмотр'
+        $editor = Wait-For { Find-UI 'Живой предпросмотр заметки' $edit } 'The table editor did not appear'
+        $cellButton = Wait-For { Find-UI 'A · 3' $button } 'The first data cell was missing'
+        Send-EditorKeys $cellButton @('{ENTER}')
+        Wait-For {
+            $input = Find-UI 'Правка ячейки 2, 1' $edit
+            if ($input -and $input.Current.HasKeyboardFocus) { $input }
+        } 'The cell did not receive keyboard focus' | Out-Null
+        foreach ($key in @('{END}', '{BACKSPACE 5}', 'A 4', '{ENTER}')) {
+            [System.Windows.Forms.SendKeys]::SendWait($key)
+            Start-Sleep -Milliseconds 100
+        }
+        Wait-For { Find-UI 'A 4' $button } 'The cell edit did not appear in the table' | Out-Null
+        Click-UI 'Действия строки 1'
+        Click-UI 'Дублировать строку' $menu
+        Click-UI 'Действия строки 2'
+        Click-UI 'Переместить строку вниз' $menu
+        Click-UI 'Действия строки 2'
+        Click-UI 'Добавить строку сверху' $menu
+        Click-UI 'Действия столбца 3'
+        Click-UI 'Добавить столбец справа' $menu
+        $cell = Wait-For { Find-UI 'Пустая ячейка 1, 4' $button } 'The new column did not appear'
+        Send-EditorKeys $cell @('^z')
+        Wait-For { -not (Find-UI 'Действия столбца 4' $button) } 'Undo did not remove the column' | Out-Null
+        [System.Windows.Forms.SendKeys]::SendWait('^y')
+        Wait-For { Find-UI 'Действия столбца 4' $button } 'Redo did not restore the column' | Out-Null
+        if ([IO.File]::ReadAllText($toolsNote) -cne $toolsFixture) { throw 'Table editing changed the note before saving' }
+        $editor = Wait-For { Find-UI 'Живой предпросмотр заметки' $edit } 'The table editor was missing after redo'
+        Send-EditorKeys $editor @('^{HOME}')
+        Click-UI 'Вход'
+        Wait-For {
+            $input = Find-UI 'Правка ячейки 1, 1' $edit
+            if ($input -and $input.Current.HasKeyboardFocus) { $input }
+        } 'The header cell did not receive keyboard focus' | Out-Null
+        foreach ($key in @('{END}', '{BACKSPACE 4}', 'Entry', '^s')) {
+            [System.Windows.Forms.SendKeys]::SendWait($key)
+            Start-Sleep -Milliseconds 100
+        }
+        $expectedTable = @(
+            '| Entry | Только проверка ID | Сравнение полных снимков по версии |  |', '| --- | --- | --- | --- |',
+            '| A 4 | Принять 3 | Создать строку версии 3 |  |', '|  |  |  |  |',
+            '| B · 5 | Принять 5 | Обновить до 5 |  |', '| A 4 | Принять 3 | Создать строку версии 3 |  |',
+            '| C · 4 | Принять 4 | Оставить 5 |  |'
+        ) -join "`n"
+        $originalTable = ($toolsFixture -split "`n" | Where-Object { $_.StartsWith('|') }) -join "`n"
+        $expected = $toolsFixture.Replace($originalTable, $expectedTable)
+        Start-Sleep -Milliseconds 500
+        if ([IO.File]::ReadAllText($toolsNote) -cne $expected) {
+            if (-not [AtlasSmokeWindow]::SaveShortcut($mainHandle)) { throw 'Atlas is not the foreground window for Ctrl+S' }
+        }
+        Wait-For { [IO.File]::ReadAllText($toolsNote) -ceq $expected } 'The native cell save did not preserve the expected Markdown' | Out-Null
+        Click-UI 'Чтение'
+        Wait-For { Find-UI 'Python' $text } 'The second language did not appear in reading mode' | Out-Null
+        Click-UI 'Закрыть 01 Editor Tools.md'
+        Click-UI '01 Editor Tools.md'
+        Wait-For { Find-UI 'Entry' ([System.Windows.Automation.ControlType]::DataItem) } 'The saved table could not be opened again' | Out-Null
+        'PASS native code labels, table edits, context commands, undo/redo, and Wails Markdown save'
+        Click-UI 'Закрыть базу'
+        Wait-For { Find-UI 'Папка не выбрана' $text } 'Closing the editor fixture did not finish' | Out-Null
+        [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        if (-not $atlas.WaitForExit(8000)) { throw 'Atlas did not close normally' }
+        return
+    }
 
     if ($MermaidOnly) {
         $image = [System.Windows.Automation.ControlType]::Image
@@ -583,6 +703,7 @@ invalid declaration xx
         $settingsHash = (Get-FileHash -LiteralPath $settings).Hash
 
         $newApp = if ($upgrade) { Install-AtlasTest $UpgradeInstaller $testInstall } else { $installedApp }
+        Assert-AtlasPackageIcons $(if ($upgrade) { $UpgradeInstaller } else { $CleanInstaller }) $newApp.FullName $testUninstaller $shortcut
         if ((Compare-Object $draftHashes (Read-TreeHashes (Join-Path $services 'drafts'))) -or
             (Compare-Object $before (Read-TreeHashes $vaultPath)) -or (Compare-Object $secondBefore (Read-TreeHashes $secondPath)) -or
             $settingsHash -ne (Get-FileHash -LiteralPath $settings).Hash) {

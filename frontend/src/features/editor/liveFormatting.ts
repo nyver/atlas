@@ -3,6 +3,7 @@ import type { EditorState, Range } from '@codemirror/state'
 import { Decoration, WidgetType } from '@codemirror/view'
 import { isInternalLink, markdownLinkTarget, readWikiLink } from '../preview/markdown'
 import { liveBlocks, liveProperties, referenceKey } from './liveBlocks'
+import { codeLanguage } from './codeLanguages'
 
 type SyntaxNode = ReturnType<typeof syntaxTree>['topNode']
 export type LiveLink = { target: string; wiki: boolean }
@@ -24,6 +25,21 @@ class Marker extends WidgetType {
     const element = view.dom.ownerDocument.createElement('span')
     element.textContent = this.text
     return element
+  }
+
+  ignoreEvent() { return false }
+}
+
+class CodeLabel extends WidgetType {
+  constructor(readonly label: string) { super() }
+
+  eq(other: CodeLabel) { return this.label === other.label }
+
+  toDOM(view: import('@codemirror/view').EditorView) {
+    const label = view.dom.ownerDocument.createElement('span')
+    label.className = 'live-code-language'
+    label.textContent = this.label
+    return label
   }
 
   ignoreEvent() { return false }
@@ -154,8 +170,12 @@ export function liveFormatting(state: EditorState, visible: readonly VisibleRang
           if (info && /^(?:mermaid|plantuml|puml)(?:\s|$)/iu.test(state.sliceDoc(info.from, info.to))) return false
           styleLines(from, to, 'live-code-block')
           const marks = node.getChildren('CodeMark')
-          if (marks.length === 2) {
-            hide(marks[0].from, state.doc.lineAt(marks[0].to).to)
+          if (marks.length === 2 && !editing(from, to)) {
+            const openingEnd = state.doc.lineAt(marks[0].to).to
+            const { label } = codeLanguage(info ? state.sliceDoc(info.from, info.to) : '')
+            if (label) {
+              ranges.push(Decoration.replace({ widget: new CodeLabel(label), inclusive: false }).range(marks[0].from, openingEnd))
+            } else hide(marks[0].from, openingEnd)
             hide(marks[1].from, marks[1].to)
           }
           return false
@@ -172,8 +192,8 @@ export function liveFormatting(state: EditorState, visible: readonly VisibleRang
     })
   }
   for (const [from, classes] of lines) {
-    if (editing(from, from)) continue
-    ranges.push(Decoration.line({ class: [...classes].join(' ') }).range(from))
+    const activeClasses = editing(from, from) ? [...classes].filter(className => className === 'live-code-block') : [...classes]
+    if (activeClasses.length) ranges.push(Decoration.line({ class: activeClasses.join(' ') }).range(from))
   }
   return ranges
 }

@@ -59,4 +59,36 @@ describe('Markdown preview', () => {
     expect(output.html).not.toContain('A --> B')
     expect(output.html).not.toContain('<script>')
   })
+
+  it.each([
+    ['Java', 'public void main() {\n  int count = 3;\n}', 'Java'],
+    ['js', 'const value = "str";', 'JavaScript'],
+    ['TS extra', 'const value: number = 3;', 'TypeScript'],
+    ['py', 'def f():\n    return 3', 'Python'],
+    ['golang', 'package main\nvar value = 3', 'Go'],
+    ['SQL', 'SELECT 3 FROM example', 'SQL'],
+    ['json', '{"count": 3}', 'JSON'],
+    ['yml', 'count: 3', 'YAML'],
+    ['html', '<script>alert(3)</script>', 'HTML'],
+    ['css', 'body { color: red; }', 'CSS'],
+    ['c', 'int main() { return 3; }', 'C'],
+    ['c++', 'int main() { return 3; }', 'C++'],
+    ['sh', 'echo "text" # comment', 'Bash'],
+  ])('highlights %s and labels its fence', (info, source, label) => {
+    const output = renderMarkdown('~~~~' + info + '\n' + source + '\n~~~~')
+    expect(output).toContain('<div class="code-language">' + label + '</div>')
+    expect(output).toMatch(/<span class="tok-/)
+    expect(output).not.toContain('<script>')
+  })
+
+  it('keeps unknown, large, unterminated and malicious code inert', () => {
+    const raw = '<img src="https://example.test/x"> [[Заметка]]'
+    const unknown = renderMarkdown('```unknown\n' + raw)
+    expect(unknown).toContain('&lt;img')
+    expect(unknown).not.toContain('<img')
+    expect(unknown).not.toContain('data-target=')
+    expect(unknown).not.toContain('tok-')
+    expect(renderMarkdown('```java\n' + 'x'.repeat(65_537) + '\n```')).not.toContain('tok-')
+    expect(renderMarkdown('```\n  plain\n\n```')).toContain('<code>  plain\n\n</code>')
+  })
 })

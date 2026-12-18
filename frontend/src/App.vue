@@ -19,6 +19,8 @@ import { useIndexStatus } from './features/search/indexStatus'
 import AssistantPanel from './features/assistant/AssistantPanel.vue'
 import { useAssistant } from './features/assistant/store'
 import DiagnosticsPanel from './features/diagnostics/DiagnosticsPanel.vue'
+import atlasIcon from './assets/atlas-icon.png'
+import type { PendingTableCell } from './features/editor/markdownTable'
 
 const store = useWorkspace()
 const { active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, recovery, switching } = storeToRefs(store)
@@ -30,7 +32,7 @@ const assistantToggle = useTemplateRef('assistantToggle')
 const git = useGit()
 const { settings: gitSettings, status: gitStatus, autoCommitLabel, autoCommitJob } = storeToRefs(git)
 const gitOpen = ref(false)
-const gitDirty = computed(() => tabs.value.filter(tab => tab.dirty || tab.saving || tab.uncertain))
+const gitDirty = computed(() => tabs.value.filter(tab => tab.dirty || tab.pendingCell || tab.saving || tab.uncertain))
 const documentMode = computed(() => {
   const tab = current.value
   if (gitSettings.value?.readOnly || (tab?.mode === 'live' && (tab.base.readOnly || !isMarkdown(tab.path)))) return 'read'
@@ -151,6 +153,16 @@ function answer(action: 'cancel' | 'primary' | 'alternative') {
 }
 
 async function guard(items: Tab[]) {
+  if (!commitCurrentTable()) return false
+  const pending = items.find(tab => tab.pendingCell)
+  if (pending) {
+    activeKey.value = pending.key
+    overview.value = undefined
+    inspectedImage.value = undefined
+    recoveryOpen.value = false
+    notice.value = 'Подтвердите или отмените правку ячейки перед закрытием.'
+    return false
+  }
   const dirty = items.filter(tab => tab.dirty || tab.saving || tab.uncertain)
   if (!dirty.length) return true
   if (dirty.some(tab => tab.saving)) {
@@ -295,12 +307,13 @@ async function closeVault(quit = false) {
 }
 
 async function openNode(node: vault.Node, line = 0, expectedRevision?: string) {
+  if (!commitCurrentTable()) return
   overview.value = undefined
   if (node.kind === 'image') {
     inspectedImage.value = node
   } else if (node.kind === 'note' || node.kind === 'source') {
     inspectedImage.value = undefined
-    const tab = await store.openFile(node.id)
+    const tab = await store.openFile(node.id, commitCurrentTable)
     if (tab && line > 0 && current.value?.key === tab.key) {
       if (expectedRevision !== undefined && tab.dirty) notice.value = 'Сохраните правки, чтобы перейти к строке сохранённой версии.'
       else if (expectedRevision && tab.base.revision !== expectedRevision) notice.value = 'Файл изменился. Точная строка недоступна.'
@@ -454,7 +467,7 @@ async function insertExactChoice(choice: app.LinkedTarget) {
 
 async function goToLine(line: number, saved = true) {
   const tab = current.value
-  if (!tab || line < 1) return
+  if (!tab || line < 1 || !commitCurrentTable()) return
   if (tab.dirty && saved) notice.value = 'Номер строки относится к сохранённой версии.'
   if (tab.mode !== 'live') tab.mode = 'edit'
   await nextTick()
@@ -516,7 +529,7 @@ async function create(folder: boolean) {
 async function save() {
   if (gitSettings.value?.readOnly) return
   const tab = current.value
-  if (!tab) return
+  if (!tab || !commitCurrentTable()) return
   if (tab.base.eol === 'MIXED' && tab.dirty) {
     const choice = await ask({
       title: 'Окончания строк', message: 'В файле смешаны окончания строк. Выберите формат для сохранения правок.',
@@ -586,6 +599,7 @@ async function removeDraft(entry: vault.DraftEntry) {
 }
 
 function restore(entry: vault.DraftEntry) {
+  if (!commitCurrentTable()) return
   store.restoreDraft(entry)
   recoveryOpen.value = false
   inspectedImage.value = undefined
@@ -595,12 +609,50 @@ function setMode(mode: Tab['mode']) {
   const tab = current.value
   if (!tab || (mode !== 'read' && (tab.base.readOnly || gitSettings.value?.readOnly))) return
   if (mode === 'live' && !isMarkdown(tab.path)) return
+  if (!(mode === 'live' && !editor.value && tab.pendingCell) && !commitCurrentTable()) return
   overview.value = undefined
   inspectedImage.value = undefined
   tab.mode = mode
   if (mode !== 'read') void nextTick(() => {
     if (current.value?.key === tab.key && documentMode.value === mode) editor.value?.focus()
   })
+}
+
+function commitCurrentTable() {
+  if (editor.value && !editor.value.commitTableCell()) return false
+  if (current.value?.pendingCell) {
+    notice.value = 'Подтвердите или отмените правку ячейки.'
+    return false
+  }
+  return true
+}
+
+function updatePendingCell(key: string, cell: PendingTableCell | undefined) {
+  const tab = tabs.value.find(candidate => candidate.key === key)
+  if (tab) tab.pendingCell = cell
+}
+
+function selectTab(tab: Tab) {
+  if (!commitCurrentTable()) return
+  activeKey.value = tab.key
+  inspectedImage.value = undefined
+  overview.value = undefined
+}
+
+function showOverview(kind: 'graph' | 'tags') {
+  if (commitCurrentTable()) overview.value = kind
+}
+
+function toggleRecovery() {
+  if (!commitCurrentTable()) return
+  overview.value = undefined
+  recoveryOpen.value = !recoveryOpen.value
+  if (recoveryOpen.value) void store.loadRecovery()
+}
+
+function updateSource(key: string, state: NonNullable<typeof editorState.value>, changed: boolean) {
+  const tab = tabs.value.find(candidate => candidate.key === key)
+  if (tab) store.updateEditor(tab, state, changed)
 }
 
 function resizeSidebar(width: number) {
@@ -642,7 +694,7 @@ function moveAssistantResizer(event: PointerEvent) {
 }
 
 async function navigateCitation(citation: app.CitationResponse) {
-  if (!citation.fileId) return
+  if (!citation.fileId || !commitCurrentTable()) return
   const ref = store.sessionRef()
   const source = citation.source
   let tab: Tab | undefined
@@ -665,7 +717,7 @@ async function navigateCitation(citation: app.CitationResponse) {
         query: '', namesOnly: false, searchResult: false,
       }))
       if (ref.sessionId !== active.value?.sessionId) return
-      tab = await store.openFile(checked.node.id)
+      tab = await store.openFile(checked.node.id, commitCurrentTable)
     } catch (reason) {
       if (ref.sessionId === active.value?.sessionId) notice.value = explanation(reason)
       return
@@ -683,7 +735,9 @@ async function navigateCitation(citation: app.CitationResponse) {
 function keys(event: KeyboardEvent) {
   if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value || diagnosticsOpen.value || assistant.review) return
   const tab = current.value
-  switch (event.code) {
+  const code = (!event.code || event.code === 'Unidentified') && /^[a-z]$/iu.test(event.key)
+    ? 'Key' + event.key.toUpperCase() : event.code
+  switch (code) {
     case 'KeyA':
       if (!event.shiftKey || !active.value) break
       event.preventDefault()
@@ -697,9 +751,9 @@ function keys(event: KeyboardEvent) {
     case 'KeyK':
     case 'KeyP':
     case 'KeyF':
-      if (!active.value?.fts5 || (event.code === 'KeyF' && !event.shiftKey)) break
+      if (!active.value?.fts5 || (code === 'KeyF' && !event.shiftKey)) break
       event.preventDefault()
-      searchMode.value = event.code === 'KeyP' ? 'names' : event.code === 'KeyF' ? 'filters' : 'search'
+      searchMode.value = code === 'KeyP' ? 'names' : code === 'KeyF' ? 'filters' : 'search'
       break
     case 'KeyN':
       event.preventDefault()
@@ -747,7 +801,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="shell">
     <header class="topbar">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">А</span> Атлас</div>
+      <div class="brand"><img class="brand-mark" :src="atlasIcon" alt=""> Атлас</div>
       <span v-if="active" class="vault-name">{{ active.name }}</span>
       <button v-if="active?.fts5" class="button global-search" aria-label="Поиск" title="Ctrl+K" @click="searchMode = 'search'">Поиск <kbd>Ctrl+K</kbd></button>
       <div class="top-actions">
@@ -757,7 +811,7 @@ onBeforeUnmount(() => {
         </button>
         <button v-if="active" ref="assistantToggle" class="ghost" title="Ctrl+Shift+A" :aria-expanded="assistantOpen" @click="toggleAssistant(!assistantOpen)">Ассистент</button>
         <button v-if="active" class="ghost" @click="rendererSettingsOpen = true">Рендереры</button>
-        <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="overview = undefined; recoveryOpen = !recoveryOpen; if (recoveryOpen) store.loadRecovery()">
+        <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="toggleRecovery">
           Восстановление<span v-if="recoveryCount"> · {{ recoveryCount }}</span>
         </button>
         <button v-if="active" class="ghost" :disabled="switching" @click="closeVault()">Закрыть базу</button>
@@ -824,17 +878,17 @@ onBeforeUnmount(() => {
 
       <main class="work-area">
         <nav class="knowledge-nav" aria-label="Обзор базы">
-          <button ref="graphToggle" type="button" class="ghost" :aria-pressed="overview === 'graph'" @click="overview = 'graph'">
+          <button ref="graphToggle" type="button" class="ghost" :aria-pressed="overview === 'graph'" @click="showOverview('graph')">
             Граф связей
           </button>
-          <button ref="tagToggle" type="button" class="ghost" :aria-pressed="overview === 'tags'" @click="overview = 'tags'">
+          <button ref="tagToggle" type="button" class="ghost" :aria-pressed="overview === 'tags'" @click="showOverview('tags')">
             Облако тегов
           </button>
         </nav>
         <div v-if="tabs.length" class="tabs" aria-label="Открытые вкладки">
           <div v-for="tab in tabs" :key="tab.key" class="tab" :class="{ 'active-tab': activeKey === tab.key && !inspectedImage && !overview }">
-            <button :title="tab.path" :aria-current="activeKey === tab.key && !inspectedImage && !overview ? 'page' : undefined" @click="activeKey = tab.key; inspectedImage = undefined; overview = undefined">
-              {{ tab.path.split('/').at(-1) }}<span v-if="tab.dirty" class="dirty-dot" aria-label="Несохранённые правки" />
+            <button :title="tab.path" :aria-current="activeKey === tab.key && !inspectedImage && !overview ? 'page' : undefined" @click="selectTab(tab)">
+              {{ tab.path.split('/').at(-1) }}<span v-if="tab.dirty || tab.pendingCell" class="dirty-dot" aria-label="Несохранённые правки" />
             </button>
             <button class="close-tab" :aria-label="'Закрыть ' + tab.path" @click="closeTab(tab)">×</button>
           </div>
@@ -900,12 +954,17 @@ onBeforeUnmount(() => {
               </div>
               <button v-else-if="current.mode !== 'read'" class="ghost" @click="setMode('read')">Чтение</button>
               <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost attachment-button" @click="importImage()">Вставить изображение</button>
+              <button v-if="documentMode === 'live' && !current.base.readOnly && !gitSettings?.readOnly" type="button" class="ghost" @click="editor?.createTable()">Вставить таблицу</button>
               <button
                 v-if="!current.base.readOnly && !gitSettings?.readOnly" class="button primary" title="Ctrl+S"
-                :disabled="!current.dirty || current.saving || !!current.disk || current.missing || current.uncertain"
+                :disabled="(!current.dirty && !current.pendingCell) || current.saving || !!current.disk || current.missing || current.uncertain"
                 @click="save"
               >{{ current.saving ? 'Сохранение…' : 'Сохранить' }}</button>
             </div>
+          </div>
+          <div v-if="current.pendingCell && documentMode === 'read'" class="message" role="status">
+            <label>Неподтверждённый текст ячейки <textarea readonly :value="current.pendingCell.value" /></label>
+            <button type="button" class="button" @click="current.pendingCell = undefined">Отменить правку ячейки</button>
           </div>
           <div v-if="choices.length" class="message link-choices" role="region" aria-label="Цели ссылки">
             <strong>Выберите цель</strong>
@@ -934,8 +993,8 @@ onBeforeUnmount(() => {
               </div>
             </details>
             <div class="row-actions">
-              <button class="button" :disabled="current.uncertain" @click="store.useDisk(current, true)">Продолжить с моими правками</button>
-              <button class="ghost" :disabled="current.uncertain" @click="store.useDisk(current, false)">Открыть версию с диска</button>
+              <button class="button" :disabled="current.uncertain" @click="commitCurrentTable() && store.useDisk(current, true)">Продолжить с моими правками</button>
+              <button class="ghost" :disabled="current.uncertain" @click="commitCurrentTable() && store.useDisk(current, false)">Открыть версию с диска</button>
               <button class="ghost" @click="store.copy(content)">Сохранить копию</button>
             </div>
           </div>
@@ -946,7 +1005,8 @@ onBeforeUnmount(() => {
               :state="editorState" :scroll="current.editorScroll" :tab-key="current.key" :live="documentMode === 'live'"
               :session-id="active.sessionId" :file-id="current.fileId" :revision="current.base.revision"
               :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
-              @update="(state, changed) => current && store.updateEditor(current, state, changed)"
+              :pending-cell="current.pendingCell"
+              @update="updateSource" @pending="updatePendingCell" @message="notice = $event"
               @position="(key, scroll) => store.rememberScroll(key, 'editorScroll', scroll)"
               @paste-image="importImage" @link="follow"
             />
@@ -998,7 +1058,7 @@ onBeforeUnmount(() => {
       <span role="status">{{ indexLabel }}<span v-if="indexStatus?.running && indexStatus.scanned"> · {{ indexStatus.scanned }}</span></span>
       <button v-if="active?.fts5 && indexStatus?.running" type="button" class="link-button" @click="indexAction(false)">Отменить индексацию</button>
       <button v-else-if="active?.fts5 && indexStatus?.code !== 'INDEX_SCHEMA'" type="button" class="link-button" @click="indexAction(true)">Перестроить индекс</button>
-      <span v-if="current">{{ current.saving ? 'Сохраняется' : current.dirty ? 'Есть правки' : 'Сохранено' }}</span>
+      <span v-if="current">{{ current.saving ? 'Сохраняется' : current.dirty || current.pendingCell ? 'Есть правки' : 'Сохранено' }}</span>
       <button v-if="active" type="button" class="link-button assistant-status" @click="toggleAssistant(true)">
         {{ assistantSettings?.mode === 'OFF' ? 'Ассистент выключен' : assistantSettings?.model || 'Модель не настроена' }}
       </button>

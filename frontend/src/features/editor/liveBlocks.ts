@@ -1,16 +1,15 @@
 import { StateField, type EditorState, type Range } from '@codemirror/state'
 import { syntaxTree } from '@codemirror/language'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
-import { markdownDocument, markdownLinkTarget } from '../preview/markdown'
+import { markdownDiagrams, markdownLinkTarget } from '../preview/markdown'
 import { readLiveProperties } from './liveProperties'
+import { readTable, type MarkdownTable } from './markdownTable'
 
-type SyntaxNode = ReturnType<typeof syntaxTree>['topNode']
-type Cell = { at: number; text: string }
-type Table = { from: number; to: number; rows: Cell[][] }
 export type LiveMermaid = { from: number; to: number; firstLine: number; source: string }
 
 // The DOM belongs to the view. EditorState keeps only immutable block descriptors.
 export const mermaidTargets = new WeakMap<HTMLElement, LiveMermaid>()
+export const tableTargets = new WeakMap<HTMLElement, MarkdownTable>()
 
 class MermaidWidget extends WidgetType {
   constructor(readonly block: LiveMermaid) { super() }
@@ -36,20 +35,8 @@ export function referenceKey(label: string) {
   return label.trim().replace(/\s+/gu, ' ').toLowerCase()
 }
 
-function readTable(node: SyntaxNode, state: EditorState): Table {
-  const rows: Cell[][] = []
-  for (let row = node.firstChild; row; row = row.nextSibling) {
-    if (row.name !== 'TableHeader' && row.name !== 'TableRow') continue
-    rows.push(row.getChildren('TableCell').map(cell => ({
-      at: cell.from - node.from,
-      text: state.sliceDoc(cell.from, cell.to).replace(/\\\|/g, '|'),
-    })))
-  }
-  return { from: node.from, to: node.to, rows }
-}
-
 function readBlocks(state: EditorState) {
-  const tables: Table[] = []
+  const tables: MarkdownTable[] = []
   const mermaid: LiveMermaid[] = []
   let diagrams: Map<number, string> | undefined
   const references = new Map<string, string>()
@@ -60,11 +47,11 @@ function readBlocks(state: EditorState) {
       switch (ref.name) {
         case 'Document': case 'Blockquote': case 'BulletList': case 'OrderedList': case 'ListItem':
           return
-        case 'Table':
-          if (ref.to - ref.from <= 16_384 && state.doc.lineAt(ref.to).number - state.doc.lineAt(ref.from).number < 100) {
-            tables.push(readTable(ref.node, state))
-          }
+        case 'Table': {
+          const table = readTable(ref.node, state)
+          if (table) tables.push(table)
           break
+        }
         case 'FencedCode': {
           const info = ref.node.getChild('CodeInfo')
           if (!info || !/^mermaid(?:\s|$)/iu.test(state.sliceDoc(info.from, info.to)) ||
@@ -72,7 +59,7 @@ function readBlocks(state: EditorState) {
           const firstLine = state.doc.lineAt(ref.from).number + 1
           // Use the same Markdown fence extraction as reading mode, including
           // indentation and container prefixes in nested quotes and lists.
-          diagrams ??= new Map(markdownDocument(state.doc.toString()).diagrams
+          diagrams ??= new Map(markdownDiagrams(state.doc.toString())
             .filter(diagram => diagram.engine === 'mermaid')
             .map(diagram => [diagram.firstLine, diagram.source]))
           const source = diagrams.get(firstLine)
@@ -103,33 +90,21 @@ function goTo(view: EditorView, from: number) {
 }
 
 class TableWidget extends WidgetType {
-  constructor(readonly table: Table) { super() }
+  constructor(readonly table: MarkdownTable) { super() }
 
-  eq(other: TableWidget) { return this.table === other.table }
+  eq(other: TableWidget) {
+    return this.table.from === other.table.from && this.table.to === other.table.to && this.table.source === other.table.source
+  }
 
   toDOM(view: EditorView) {
     const doc = view.dom.ownerDocument
     const holder = doc.createElement('div')
     holder.className = 'live-table'
-    const table = holder.appendChild(doc.createElement('table'))
-    const header = table.createTHead()
-    const body = table.createTBody()
-    const width = this.table.rows[0]?.length ?? 0
-    this.table.rows.forEach((row, index) => {
-      const tr = (index === 0 ? header : body).insertRow()
-      for (let i = 0; i < width; i++) {
-        const cell = tr.appendChild(doc.createElement(index === 0 ? 'th' : 'td'))
-        if (index === 0) cell.setAttribute('scope', 'col')
-        cell.textContent = row[i]?.text ?? ''
-        cell.addEventListener('mousedown', event => {
-          if (event.button !== 0 || event.shiftKey) return
-          event.preventDefault()
-          goTo(view, view.posAtDOM(holder) + (row[i]?.at ?? row.at(-1)?.at ?? 0))
-        })
-      }
-    })
+    tableTargets.set(holder, this.table)
     return holder
   }
+
+  destroy(dom: HTMLElement) { tableTargets.delete(dom) }
 
   ignoreEvent(event: Event) { return event.type !== 'mousedown' || !(event as MouseEvent).shiftKey }
 }
@@ -182,7 +157,7 @@ class PropertiesIssue extends WidgetType {
   }
 }
 
-function blockDecorations(state: EditorState, tables: Table[], mermaid: LiveMermaid[]): DecorationSet {
+function blockDecorations(state: EditorState, tables: MarkdownTable[], mermaid: LiveMermaid[]): DecorationSet {
   const selection = state.selection.ranges
   const active = (from: number, to: number) => selection.some(range => range.from <= to && range.to >= from)
   const properties = state.field(liveProperties)
@@ -195,7 +170,9 @@ function blockDecorations(state: EditorState, tables: Table[], mermaid: LiveMerm
     }).range(0, properties.to))
   }
   for (const table of tables) {
-    if ((properties?.closed && table.from < properties.to) || active(table.from, table.to)) continue
+    const tableActive = selection.some(range => range.from <= table.to && range.to >= table.from &&
+      !(range.empty && ((range.from === 0 && table.from === 0) || (range.to === state.doc.length && table.to === state.doc.length))))
+    if ((properties?.closed && table.from < properties.to) || tableActive) continue
     ranges.push(Decoration.replace({
       widget: new TableWidget(table), block: true, inclusive: false,
     }).range(table.from, table.to))

@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import type { EditorState } from '@codemirror/state'
 import { bindings, BridgeError, call, explanation, type app, type session, type vault } from '../../bridge'
 import { makeEditorState } from '../editor/editorState'
+import type { PendingTableCell } from '../editor/markdownTable'
 import { isMarkdown } from '../preview/formats'
 import { app as models } from '../../../wailsjs/go/models'
 import { useGit } from '../git/store'
@@ -23,6 +24,7 @@ export interface Tab {
   draftError?: string
   previewScroll: number
   editorScroll: number
+  pendingCell?: PendingTableCell
 }
 
 export interface Folder {
@@ -195,13 +197,13 @@ export const useWorkspace = defineStore('workspace', () => {
     return tabs.value[tabs.value.length - 1]
   }
 
-  async function openFile(fileId: string): Promise<Tab | undefined> {
+  async function openFile(fileId: string, beforeSelect = () => true): Promise<Tab | undefined> {
     const ref = sessionRef()
     const request = ++opening
     error.value = ''
     try {
       const doc = await call(() => bindings.ReadFile({ ...ref, fileId }))
-      if (ref.sessionId !== active.value?.sessionId || request !== opening) return
+      if (ref.sessionId !== active.value?.sessionId || request !== opening || !beforeSelect()) return
       return selectDocument(doc)
     } catch (reason) {
       if (request === opening) error.value = explanation(reason)
@@ -248,13 +250,13 @@ export const useWorkspace = defineStore('workspace', () => {
     tab.fileId = doc.fileId
     tab.missing = false
     if (doc.revision === tab.base.revision) {
-      if (!tab.dirty && tab.base.readOnly !== doc.readOnly) {
+      if (!tab.dirty && !tab.pendingCell && tab.base.readOnly !== doc.readOnly) {
         tab.base = doc
         replaceBuffer(tab, doc.text)
       }
       return
     }
-    if (tab.dirty) {
+    if (tab.dirty || tab.pendingCell) {
       tab.disk = doc
       if (tab.mode === 'read') tab.mode = 'edit'
     } else {
@@ -306,6 +308,7 @@ export const useWorkspace = defineStore('workspace', () => {
   }
 
   async function save(tab: Tab, normalizeEol = ''): Promise<boolean> {
+    if (tab.pendingCell) return false
     if (!tab.dirty) return true
     if (tab.saving || tab.disk || tab.missing || tab.uncertain || tab.base.readOnly) return false
     tab.saving = true
@@ -410,7 +413,7 @@ export const useWorkspace = defineStore('workspace', () => {
   function restoreDraft(entry: vault.DraftEntry) {
     if (!entry.disk) return
     const tab = selectDocument(entry.disk)
-    if (tab.dirty) {
+    if (tab.dirty || tab.pendingCell) {
       tab.error = 'Сначала сохраните или закройте текущие правки этой заметки.'
       return
     }

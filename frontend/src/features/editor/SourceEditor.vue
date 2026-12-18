@@ -1,21 +1,26 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import type { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { ensureSyntaxTree } from '@codemirror/language'
-import { isolateHistory } from '@codemirror/commands'
+import { isolateHistory, redo, undo } from '@codemirror/commands'
 import { slug } from '../preview/markdown'
 import { livePreviewMode, sourcePresentation } from './editorState'
 import { livePreview } from './livePreview'
-import { liveBlocks, mermaidTargets, type LiveMermaid } from './liveBlocks'
+import { liveBlocks, liveProperties, mermaidTargets, tableTargets, type LiveMermaid } from './liveBlocks'
+import { changeTable, editTableCell, insertTable, type MarkdownTable, type PendingTableCell, type TableCommand, type TableEdit, type TablePosition } from './markdownTable'
 import VisualPreview from '../preview/VisualPreview.vue'
+import TableGrid from './TableGrid.vue'
 
 const props = defineProps<{
   state: EditorState; scroll: number; tabKey: string; live?: boolean
   sessionId: string; fileId: string; revision: string; dirty: boolean; editSeq: number; epoch: number
+  pendingCell?: PendingTableCell
 }>()
 const emit = defineEmits<{
-  update: [state: EditorState, changed: boolean]
+  update: [key: string, state: EditorState, changed: boolean]
+  pending: [key: string, cell: PendingTableCell | undefined]
+  message: [message: string]
   position: [key: string, scroll: number]
   pasteImage: [file: File]
   link: [target: string, wiki: boolean]
@@ -24,7 +29,11 @@ const root = useTemplateRef('root')
 let view: EditorView | undefined
 let observer: MutationObserver | undefined
 type DiagramTarget = { element: HTMLElement; block: LiveMermaid; key: number }
+type TableTarget = { element: HTMLElement; table: MarkdownTable; key: number }
 const diagrams = shallowRef<DiagramTarget[]>([])
+const tables = shallowRef<TableTarget[]>([])
+const pending = shallowRef<PendingTableCell | undefined>(props.pendingCell)
+const detachedInput = computed(() => pending.value && !tables.value.some(entry => sameTable(entry.table, pending.value!.table)))
 let nextTarget = 0
 
 function syncDiagrams() {
@@ -38,6 +47,169 @@ function syncDiagrams() {
   if (next.length !== diagrams.value.length || next.some((entry, index) => entry !== diagrams.value[index])) {
     diagrams.value = next
   }
+}
+
+function syncTables() {
+  if (!view) return
+  const previous = new Map(tables.value.map(entry => [entry.element, entry]))
+  const next = Array.from(view.contentDOM.querySelectorAll<HTMLElement>('.live-table')).flatMap(element => {
+    const table = tableTargets.get(element)
+    if (!table) return []
+    return [previous.get(element) ?? { element, table, key: ++nextTarget }]
+  })
+  if (next.length !== tables.value.length || next.some((entry, index) => entry !== tables.value[index])) tables.value = next
+}
+
+function syncWidgets() { syncDiagrams(); syncTables() }
+
+function sameTable(left: MarkdownTable, right: MarkdownTable) {
+  return left.from === right.from && left.to === right.to && left.source === right.source
+}
+
+function currentTable(table: MarkdownTable) {
+  if (!view || !props.live || view.state.readOnly || table.to > view.state.doc.length || view.state.sliceDoc(table.from, table.to) !== table.source) return
+  return view.state.field(liveBlocks, false)?.tables.find(candidate => sameTable(table, candidate))
+}
+
+function tableAt(from: number) { return view?.state.field(liveBlocks, false)?.tables.find(table => table.from === from) }
+
+function setPending(cell: PendingTableCell | undefined) {
+  pending.value = cell
+  const original = cell?.table.rows[cell.row]?.[cell.column]?.raw
+  emit('pending', props.tabKey, cell && (cell.value !== original || cell.error) ? cell : undefined)
+}
+
+function editPending(value: string) {
+  if (pending.value) setPending({ ...pending.value, value, error: undefined })
+}
+
+function composePending(composing: boolean) {
+  if (pending.value) setPending({ ...pending.value, composing })
+}
+
+async function focusCell(from: number, position: TablePosition) {
+  const owner = view
+  if (!owner) return
+  syncTables()
+  await nextTick()
+  if (view !== owner) return
+  const target = tables.value.find(entry => entry.table.from === from)
+  const cell = target?.element.querySelector<HTMLElement>(`[data-row="${position.row}"][data-column="${position.column}"]`)
+  if (cell?.isConnected) {
+    cell.focus()
+    owner.requestMeasure()
+  } else owner.focus()
+}
+
+function applyTableEdit(table: MarkdownTable, edit: TableEdit) {
+  if (!view || !currentTable(table)) return false
+  if (view.state.sliceDoc(edit.from, edit.to) !== edit.insert) {
+    view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, annotations: isolateHistory.of('full') })
+  }
+  syncTables()
+  return true
+}
+
+function beginCell(table: MarkdownTable, row: number, column: number) {
+  const current = currentTable(table)
+  const cell = current?.rows[row]?.[column]
+  if (!current || !cell) return
+  setPending({ table: current, row, column, value: cell.raw, composing: false })
+  void focusCell(current.from, { row, column })
+}
+
+function commitTableCell(step = 0, focus = false): boolean {
+  const cell = pending.value
+  if (!cell) return true
+  if (cell.composing) return false
+  const table = currentTable(cell.table)
+  const edit = table && editTableCell(table, cell.row, cell.column, cell.value)
+  if (!table || !edit) {
+    setPending({ ...cell, error: table ? 'Значение нельзя сохранить в одной ячейке Markdown. Исправьте текст или отмените правку.' :
+      'Таблица изменилась. Скопируйте введённый текст или отмените правку.' })
+    return false
+  }
+  setPending(undefined)
+  if (!applyTableEdit(table, edit)) {
+    setPending({ ...cell, error: 'Таблица изменилась. Правка сохранена в поле ввода.' })
+    return false
+  }
+  if (step) {
+    const width = table.alignment.length
+    const index = cell.row * width + cell.column + step
+    const next = tableAt(table.from)
+    if (next && index >= 0 && index < table.rows.length * width) beginCell(next, Math.floor(index / width), index % width)
+    else void focusCell(table.from, cell)
+  } else if (focus) void focusCell(table.from, cell)
+  return true
+}
+
+function cancelCell(focus = true) {
+  const cell = pending.value
+  setPending(undefined)
+  if (cell && focus) void focusCell(cell.table.from, cell)
+}
+
+function prepareTableAction(entry: TableTarget) {
+  if (!view || !view.contentDOM.contains(entry.element) || !currentTable(entry.table)) return
+  const old = pending.value
+  const length = view.state.doc.length
+  if (!commitTableCell()) return
+  const shift = old && old.table.from < entry.table.from ? view.state.doc.length - length : 0
+  return tableAt(entry.table.from + shift)
+}
+
+function openCell(entry: TableTarget, row: number, column: number) {
+  const target = prepareTableAction(entry)
+  if (target) beginCell(target, row, column)
+}
+
+function finishCell(entry: TableTarget, step: number, focus: boolean) {
+  if (pending.value && sameTable(pending.value.table, entry.table)) commitTableCell(step, focus)
+}
+
+function tableAction(entry: TableTarget, command: TableCommand, row: number, column: number) {
+  const table = prepareTableAction(entry)
+  if (!table) return
+  const edit = changeTable(table, command, row, column)
+  if (!edit || !applyTableEdit(table, edit)) {
+    emit('message', 'Действие нельзя выполнить для текущей таблицы.')
+    return
+  }
+  void focusCell(table.from, edit.position)
+}
+
+function editTableSource(entry: TableTarget, row: number, column: number) {
+  const table = prepareTableAction(entry)
+  const cell = table?.rows[row]?.[column]
+  if (!view || !table || !cell) return
+  const anchor = cell.from === table.from ? Math.min(table.to - 1, cell.from + 1) : cell.from
+  view.dispatch({ selection: { anchor }, scrollIntoView: true })
+  view.focus()
+}
+
+function tableHistory(entry: TableTarget, repeat: boolean, row: number, column: number) {
+  const current = prepareTableAction(entry)
+  if (!view || !current) return
+  if (!(repeat ? redo(view) : undo(view))) return
+  const table = tableAt(current.from)
+  if (table) void focusCell(table.from, { row: Math.min(row, table.rows.length - 1), column: Math.min(column, table.alignment.length - 1) })
+  else view.focus()
+}
+
+function createTable() {
+  if (!view || view.state.readOnly || !props.live || !commitTableCell()) return
+  const properties = view.state.field(liveProperties, false)
+  const change = insertTable(view.state, properties?.closed ? properties.to : 0)
+  if (!change) { emit('message', 'Не удалось определить место вставки таблицы.'); return }
+  const transaction = view.state.update({ changes: { from: change.from, to: change.to, insert: change.insert },
+    selection: { anchor: change.from + change.insert.length }, scrollIntoView: true, annotations: isolateHistory.of('full') })
+  if (!transaction.state.field(liveBlocks, false)?.tables.some(table => table.from === change.tableFrom)) {
+    emit('message', 'В этом месте таблица не распознаётся. Завершите текущий блок Markdown.')
+    return
+  }
+  view.dispatch(transaction)
+  void focusCell(change.tableFrom, { row: 0, column: 0 })
 }
 
 function editDiagram(entry: DiagramTarget, line: number) {
@@ -64,16 +236,28 @@ onMounted(() => {
     state: props.state,
     parent: root.value,
     dispatchTransactions(transactions, editor) {
+      const cell = pending.value
+      let from = cell?.table.from ?? 0
+      let to = cell?.table.to ?? 0
+      for (const transaction of transactions) {
+        from = transaction.changes.mapPos(from, 1)
+        to = transaction.changes.mapPos(to, -1)
+      }
       editor.update(transactions)
-      emit('update', editor.state, transactions.some(transaction => transaction.docChanged))
+      if (cell && transactions.some(transaction => transaction.docChanged)) {
+        const table = tableAt(from)
+        if (table && table.to === to && table.source === cell.table.source) setPending({ ...cell, table })
+        else setPending({ ...cell, error: 'Таблица изменилась. Скопируйте введённый текст или отмените правку.' })
+      }
+      emit('update', props.tabKey, editor.state, transactions.some(transaction => transaction.docChanged))
     },
   })
   const editor = view
   editor.dom.addEventListener('atlas-live-link', followLink)
   configurePreview(editor, false)
-  observer = new MutationObserver(syncDiagrams)
+  observer = new MutationObserver(syncWidgets)
   observer.observe(editor.contentDOM, { childList: true, subtree: true })
-  syncDiagrams()
+  syncWidgets()
   editor.requestMeasure({
     read: () => props.scroll,
     write: position => { editor.scrollDOM.scrollTop = position },
@@ -88,11 +272,13 @@ watch([() => props.state, () => props.live], ([next]) => {
     view.scrollDOM.scrollTop = scroll
   }
   configurePreview(view, true)
+  syncWidgets()
 })
 
 onBeforeUnmount(() => {
   observer?.disconnect()
   if (!view) return
+  if (pending.value) commitTableCell()
   emit('position', props.tabKey, view.scrollDOM.scrollTop)
   view.dom.removeEventListener('atlas-live-link', followLink)
   view.destroy()
@@ -107,7 +293,7 @@ function followLink(event: Event) {
 }
 
 function paste(event: ClipboardEvent) {
-  if (props.state.readOnly) return
+  if (props.state.readOnly || pending.value) return
   const image = Array.from(event.clipboardData?.files ?? []).find(file => file.type.startsWith('image/'))
   if (!image) return
   event.preventDefault()
@@ -115,20 +301,20 @@ function paste(event: ClipboardEvent) {
 }
 
 function insert(link: string) {
-  if (!view || view.state.readOnly) return
+  if (!view || view.state.readOnly || !commitTableCell()) return
   view.dispatch(view.state.replaceSelection(link), { annotations: isolateHistory.of('full') })
   view.focus()
 }
 
 function reveal(line: number) {
-  if (!view) return
+  if (!view || !commitTableCell()) return
   const target = view.state.doc.line(Math.min(view.state.doc.lines, Math.max(1, line)))
   view.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: 'center' }) })
   view.focus()
 }
 
 function revealRange(line: number, column: number, text: string) {
-  if (!view || line < 1 || line > view.state.doc.lines) return false
+  if (!view || !commitTableCell() || line < 1 || line > view.state.doc.lines) return false
   const target = view.state.doc.line(line)
   const start = target.from + Array.from(target.text).slice(0, column - 1).join('').length
   if (view.state.doc.sliceString(start, start + text.length) !== text) return false
@@ -157,11 +343,28 @@ function heading(fragment: string) {
   if (found) reveal(found)
 }
 
-defineExpose({ insert, reveal, revealRange, heading, focus: () => view?.focus() })
+defineExpose({ insert, reveal, revealRange, heading, createTable, commitTableCell, focus: () => view?.focus() })
 </script>
 
 <template>
-  <div ref="root" class="source-editor" @paste="paste" @scroll.capture.passive="emit('position', tabKey, view?.scrollDOM.scrollTop ?? 0)" />
+  <div class="source-editor" @paste="paste" @scroll.capture.passive="emit('position', tabKey, view?.scrollDOM.scrollTop ?? 0)">
+    <div v-if="detachedInput && pending" class="table-edit-error" role="alert">
+      <p>{{ pending.error || 'Ячейка сейчас недоступна. Введённый текст сохранён.' }}</p>
+      <textarea aria-label="Неподтверждённый текст ячейки" :value="pending.value" @input="editPending(($event.target as HTMLTextAreaElement).value)" />
+      <button class="button" @click="cancelCell(false)">Отменить правку ячейки</button>
+    </div>
+    <div ref="root" class="source-editor-content" />
+  </div>
+  <Teleport v-for="entry in tables" :key="entry.key" :to="entry.element">
+    <TableGrid
+      :table="entry.table" :editing="pending && sameTable(pending.table, entry.table) ? pending : undefined"
+      @start="(row, column) => openCell(entry, row, column)" @input="editPending" @compose="composePending"
+      @finish="(step, focus) => finishCell(entry, step, focus)" @cancel="cancelCell()"
+      @command="(command, row, column) => tableAction(entry, command, row, column)"
+      @source="(row, column) => editTableSource(entry, row, column)"
+      @history="(repeat, row, column) => tableHistory(entry, repeat, row, column)"
+    />
+  </Teleport>
   <Teleport v-for="entry in diagrams" :key="entry.key" :to="entry.element">
     <VisualPreview
       compact engine="mermaid" label="Mermaid" :source="entry.block.source"

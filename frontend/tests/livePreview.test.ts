@@ -5,6 +5,9 @@ import { liveFormatting, liveLinkAt } from '../src/features/editor/liveFormattin
 import { liveMarkdown } from '../src/features/editor/livePreview'
 import { readLiveProperties } from '../src/features/editor/liveProperties'
 import { markdownDocument } from '../src/features/preview/markdown'
+import { classHighlighter, highlightTree } from '@lezer/highlight'
+import { syntaxTree } from '@codemirror/language'
+import { makeEditorState } from '../src/features/editor/editorState'
 
 function documentState(doc: string, anchor = doc.length) {
   return EditorState.create({ doc, selection: { anchor }, extensions: [liveMarkdown, liveProperties, liveBlocks] })
@@ -99,6 +102,55 @@ describe('Live Markdown formatting', () => {
     const selected = state.update({ selection: { anchor: state.doc.length, head: 5 } }).state
     expect(selected.field(liveBlocks).decorations.size).toBe(0)
     expect(documentState(rows + '\n' + '| c | d |\n'.repeat(110) + '\nВвод').field(liveBlocks).decorations.size).toBe(0)
+  })
+
+  it('highlights mounted language trees and reveals both code fences on entry', () => {
+    const doc = '# Учёт\n\n```Java extra\npublic void main() {\n  int value = 3;\n}\n```\n\nКонец'
+    const source = makeEditorState(doc, false)
+    const live = documentState(doc)
+    for (const state of [source, live]) {
+      const code: string[] = []
+      highlightTree(syntaxTree(state), classHighlighter, (from, to, classes) => {
+        if (classes.includes('tok-keyword')) code.push(state.sliceDoc(from, to))
+      })
+      expect(code).toContain('public')
+    }
+    const ranges = (state: EditorState) => liveFormatting(state, [{ from: 0, to: state.doc.length }])
+      .filter(range => range.value.spec.inclusive === false)
+      .map(range => state.sliceDoc(range.from, range.to))
+    expect(ranges(live)).toContain('```Java extra')
+    expect(ranges(live)).toContain('```')
+    const editing = live.update({ selection: { anchor: doc.indexOf('public') } }).state
+    expect(ranges(editing)).not.toContain('```Java extra')
+    expect(ranges(editing)).not.toContain('```')
+  })
+
+  it.each([
+    ['Java', 'public void main() {}'], ['js', 'const value = "x";'], ['TS extra', 'const value: number = 3;'],
+    ['py', 'def f():\n    return 3'], ['golang', 'package main\nvar value = 3'], ['SQL', 'SELECT 3 FROM example'],
+    ['json', '{"number": 3}'], ['yml', 'count: 3'], ['html', '<script>alert(3)</script>'], ['css', 'body { color: red; }'],
+    ['c', 'int main() { return 3; }'], ['c++', 'int main() { return 3; }'], ['sh', 'echo "text" # comment'],
+  ])('highlights body tokens in both editors for %s', (info, body) => {
+    const opening = '~~~~' + info + '\n'
+    const doc = opening + body + '\n~~~~'
+    for (const state of [makeEditorState(doc, false), documentState(doc)]) {
+      let tokens = 0
+      highlightTree(syntaxTree(state), classHighlighter, (from, to) => {
+        if (from >= opening.length && to <= opening.length + body.length) tokens++
+      })
+      expect(tokens).toBeGreaterThan(0)
+    }
+  })
+
+  it('updates the mounted grammar when the code language changes', () => {
+    const doc = '```unknown\ndef f():\n    return 3\n```'
+    const state = documentState(doc)
+    const next = state.update({ changes: { from: 3, to: 10, insert: 'python' } }).state
+    const tokens: string[] = []
+    highlightTree(syntaxTree(next), classHighlighter, (from, to, classes) => {
+      if (classes.includes('tok-keyword')) tokens.push(next.sliceDoc(from, to))
+    })
+    expect(tokens).toEqual(expect.arrayContaining(['def', 'return']))
   })
 })
 

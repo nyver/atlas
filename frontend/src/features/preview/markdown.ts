@@ -1,8 +1,10 @@
 import MarkdownIt from 'markdown-it'
+import { classHighlighter, highlightTree } from '@lezer/highlight'
+import { codeLanguage } from '../editor/codeLanguages'
 import { visualEngine, type DiagramEngine } from './formats'
 
 export type FencePreview = { engine: DiagramEngine; source: string; firstLine: number }
-type PreviewEnvironment = { diagrams: FencePreview[] }
+type PreviewEnvironment = { diagrams: FencePreview[]; highlightRemaining: number }
 
 const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false })
 
@@ -98,17 +100,47 @@ markdown.renderer.rules.image = (tokens, index) => {
   return '<span class="asset-label" data-image="' + markdown.utils.escapeHtml(target) + '">' + label + '</span>'
 }
 
-const renderFence = markdown.renderer.rules.fence
-markdown.renderer.rules.fence = (tokens, index, options, environment, renderer) => {
-  const token = tokens[index]
+type MarkdownToken = ReturnType<typeof markdown.parse>[number]
+
+function diagramFromToken(token: MarkdownToken): FencePreview | undefined {
+  if (token.type !== 'fence' || !token.map) return
   const info = token.info.trim().split(/\s+/u)[0].toLowerCase()
   const engine = info === 'puml' ? 'plantuml' : info
-  const diagrams = (environment as PreviewEnvironment | undefined)?.diagrams
-  if ((engine !== 'mermaid' && engine !== 'plantuml') || !token.map || !diagrams) {
-    return renderFence?.(tokens, index, options, environment, renderer) ?? ''
+  if (engine === 'mermaid' || engine === 'plantuml') {
+    return { engine, source: token.content, firstLine: token.map[0] + 2 }
   }
-  const position = diagrams.push({ engine, source: token.content, firstLine: token.map[0] + 2 }) - 1
-  return '<span class="diagram-placeholder" data-diagram="' + position + '"></span>\n'
+}
+
+function highlightedCode(source: string, info: string, environment: PreviewEnvironment | undefined) {
+  const { language } = codeLanguage(info)
+  const escape = markdown.utils.escapeHtml
+  if (!language || source.length > 65_536 || !environment || source.length > environment.highlightRemaining) return escape(source)
+  environment.highlightRemaining -= source.length
+  try {
+    const parts: string[] = []
+    let position = 0
+    highlightTree(language.parser.parse(source), classHighlighter, (from, to, classes) => {
+      parts.push(escape(source.slice(position, from)), '<span class="' + escape(classes) + '">', escape(source.slice(from, to)), '</span>')
+      position = to
+    })
+    parts.push(escape(source.slice(position)))
+    return parts.join('')
+  } catch {
+    return escape(source)
+  }
+}
+
+markdown.renderer.rules.fence = (tokens, index, _options, environment) => {
+  const token = tokens[index]
+  const env = environment as PreviewEnvironment | undefined
+  const diagram = diagramFromToken(token)
+  if (diagram && env) {
+    const position = env.diagrams.push(diagram) - 1
+    return '<span class="diagram-placeholder" data-diagram="' + position + '"></span>\n'
+  }
+  const { label } = codeLanguage(token.info)
+  const title = label ? '<div class="code-language">' + markdown.utils.escapeHtml(label) + '</div>' : ''
+  return '<div class="code-fence">' + title + '<pre><code>' + highlightedCode(token.content, token.info, env) + '</code></pre></div>\n'
 }
 
 markdown.renderer.rules.heading_open = (tokens, index, options, _env, renderer) => {
@@ -116,7 +148,7 @@ markdown.renderer.rules.heading_open = (tokens, index, options, _env, renderer) 
   return renderer.renderToken(tokens, index, options)
 }
 
-export function markdownDocument(text: string) {
+function withoutProperties(text: string) {
   const lines = text.split('\n')
   if (lines[0]?.trimEnd() === '---') {
     let bytes = 0
@@ -129,8 +161,19 @@ export function markdownDocument(text: string) {
       bytes += new TextEncoder().encode(lines[at]).length + 1
     }
   }
-  const diagrams: FencePreview[] = []
-  return { html: markdown.render(lines.join('\n'), { diagrams }), diagrams }
+  return lines.join('\n')
+}
+
+export function markdownDiagrams(text: string): FencePreview[] {
+  return markdown.parse(withoutProperties(text), {}).flatMap(token => {
+    const diagram = diagramFromToken(token)
+    return diagram ? [diagram] : []
+  })
+}
+
+export function markdownDocument(text: string) {
+  const environment: PreviewEnvironment = { diagrams: [], highlightRemaining: 262_144 }
+  return { html: markdown.render(withoutProperties(text), environment), diagrams: environment.diagrams }
 }
 
 export function renderMarkdown(text: string) {
