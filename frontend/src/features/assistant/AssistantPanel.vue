@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
 import { storeToRefs } from 'pinia'
 import { bindings, call, explanation, type assistant, type app } from '../../bridge'
 import { useWorkspace } from '../workspace/store'
 import { renderAnswer } from './answerMarkdown'
+import AnswerDiagram from './AnswerDiagram.vue'
 import { useAssistant, type QuestionInput, type Scope } from './store'
 import { tocInsert } from './tocInsert'
 
@@ -45,8 +46,22 @@ const savedProfile = computed(() => !!config.value && config.value.profileId ===
   config.value.baseUrl === settings.value.baseUrl)
 const rendered = computed(() => {
   const answer = exchange.value?.answer
-  return answer && answer.status !== 'running' ? renderAnswer(answer.text, answer.citedIds) : ''
+  return answer && answer.status !== 'running' ? renderAnswer(answer.text, answer.citedIds) : { html: '', diagrams: [] }
 })
+type DiagramBlock = { element: HTMLElement; key: number; source: string }
+const answerBody = useTemplateRef('answerBody')
+const answerDiagrams = shallowRef<DiagramBlock[]>([])
+let diagramGeneration = 0
+watch(() => rendered.value.html, async () => {
+  const stamp = ++diagramGeneration
+  await nextTick()
+  if (!answerBody.value || stamp !== diagramGeneration) return
+  const points = Array.from(answerBody.value.querySelectorAll<HTMLElement>('[data-diagram]'))
+  answerDiagrams.value = points.flatMap((element, index) => {
+    const descriptor = rendered.value.diagrams[Number(element.dataset.diagram)]
+    return descriptor ? [{ element, key: index, source: descriptor.source }] : []
+  })
+}, { flush: 'post' })
 const TOC_PROMPT = 'Построй иерархическое оглавление документа в Markdown: маркированный список разделов с отступами по уровням заголовков. Верни только список без пояснений и без ссылок на источники.'
 const tocCommand = ref(false)
 const tocTarget = computed(() => {
@@ -330,7 +345,10 @@ const providerMessages: Record<string, string> = {
         <p v-if="exchange.answer.finishReason === 'length' || exchange.answer.finishReason === 'limit'">Достигнут лимит ответа.</p>
         <pre v-if="exchange.answer.status === 'running'" class="assistant-stream">{{ exchange.answer.text }}</pre>
         <!-- eslint-disable-next-line vue/no-v-html -->
-        <div v-else class="assistant-answer-body" @click="readCitation" v-html="rendered" />
+        <div v-else ref="answerBody" class="assistant-answer-body" @click="readCitation" v-html="rendered.html" />
+        <Teleport v-for="block in answerDiagrams" :key="block.key" :to="block.element">
+          <AnswerDiagram :session-id="sessionId" :source="block.source" :label="'Схема ' + (block.key + 1)" />
+        </Teleport>
         <p v-if="exchange.answer.status !== 'running' && exchange.answer.text && !exchange.answer.citedIds.length" class="assistant-muted">Ответ без подтверждённых ссылок.</p>
         <p v-if="exchange.answer.unknownIds.length" class="assistant-muted">Неизвестные ссылки {{ exchange.answer.unknownIds.join(', ') }}.</p>
         <div v-if="exchange.answer.status !== 'running'" class="row-actions">

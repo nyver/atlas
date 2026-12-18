@@ -3107,6 +3107,24 @@ export namespace app {
 	        this.sessionId = source["sessionId"];
 	    }
 	}
+	export class SnippetRequest {
+	    sessionId: string;
+	    jobId: string;
+	    engine: string;
+	    source: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SnippetRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.jobId = source["jobId"];
+	        this.engine = source["engine"];
+	        this.source = source["source"];
+	    }
+	}
 	export class TagCloudRequest {
 	    sessionId: string;
 	    requestId?: string;

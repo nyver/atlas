@@ -72,6 +72,32 @@ func TestRenderRequestValidatesSessionFileRevisionAndLimits(t *testing.T) {
 	}
 }
 
+func TestRenderSnippetValidatesRequest(t *testing.T) {
+	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, false)
+	t.Cleanup(func() { Shutdown(a) })
+	s := require(t, a.ChooseVault(ChooseRequest{})).Session
+	ref := SessionRef{s.SessionID}
+	base := SnippetRequest{SessionRef: ref, JobID: uuid.NewString(), Engine: "mermaid", Source: "flowchart LR\nA-->B"}
+	for _, scenario := range []struct {
+		code string
+		edit func(*SnippetRequest)
+	}{
+		{"SESSION_CLOSED", func(req *SnippetRequest) { req.SessionID = uuid.NewString() }},
+		{"INVALID_OPERATION", func(req *SnippetRequest) { req.JobID = "other" }},
+		{"INVALID_OPERATION", func(req *SnippetRequest) { req.Engine = "plantuml" }},
+		{"INVALID_OPERATION", func(req *SnippetRequest) { req.Engine = "svg" }},
+		{"INVALID_OPERATION", func(req *SnippetRequest) { req.Source = "" }},
+		{"UNSUPPORTED", func(req *SnippetRequest) { req.Source = "\xff\xfe" }},
+		{"LIMIT", func(req *SnippetRequest) { req.Source = strings.Repeat("a", render.MaxSource+1) }},
+	} {
+		request := base
+		scenario.edit(&request)
+		if response := a.RenderSnippet(request); response.OK || response.Error.Code != scenario.code {
+			t.Fatalf("Expected %s, got %+v", scenario.code, response.Error)
+		}
+	}
+}
+
 func TestRendererSettingsModeAndSession(t *testing.T) {
 	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, false)
 	t.Cleanup(func() { Shutdown(a) })

@@ -112,6 +112,8 @@ export function RefreshFile(arg1:app.FileRequest):Promise<app.Result_atlas_inter
 
 export function RenderDiagram(arg1:app.PreviewRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
 
+export function RenderSnippet(arg1:app.SnippetRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
+
 export function RendererSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_RendererSettings_>;
 
 export function ResolveDocumentLink(arg1:app.ResolveDocumentRequest):Promise<app.Result_atlas_internal_app_LinkedResponse_>;

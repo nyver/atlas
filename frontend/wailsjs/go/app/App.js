@@ -222,6 +222,10 @@ export function RenderDiagram(arg1) {
   return window['go']['app']['App']['RenderDiagram'](arg1);
 }
 
+export function RenderSnippet(arg1) {
+  return window['go']['app']['App']['RenderSnippet'](arg1);
+}
+
 export function RendererSettings(arg1) {
   return window['go']['app']['App']['RendererSettings'](arg1);
 }

@@ -200,6 +200,74 @@ func generatePreview(ctx context.Context, req PreviewRequest, current previewSou
 	return picture, err
 }
 
+type SnippetRequest struct {
+	SessionRef
+	JobID  string `json:"jobId"`
+	Engine string `json:"engine"`
+	Source string `json:"source"`
+}
+
+// RenderSnippet renders a diagram that is not part of any vault file, such as a
+// mermaid block inside an assistant answer. The picture is cached only in
+// memory because the source has no stable revision to key the disk cache by.
+func (a *App) RenderSnippet(req SnippetRequest) Result[PreviewResponse] {
+	source := strings.ReplaceAll(strings.ReplaceAll(req.Source, "\r\n", "\n"), "\r", "\n")
+	if !validOpaqueID(req.JobID) || req.Engine != "mermaid" || source == "" {
+		return result(PreviewResponse{}, vault.ErrOperation)
+	}
+	if len(source) > render.MaxSource {
+		return result(PreviewResponse{}, render.ErrLimit)
+	}
+	if !utf8.ValidString(source) {
+		return result(PreviewResponse{}, vault.ErrUnsupported)
+	}
+	cache := within(a, req.SessionRef, func(s *active) (*render.Cache, error) { return s.previews, nil })
+	if !cache.OK {
+		return Result[PreviewResponse]{Error: cache.Error}
+	}
+	sourceHash := render.SourceHash(source)
+	response := PreviewResponse{JobID: req.JobID, SourceHash: sourceHash}
+	var diagnostic error
+	preview := a.runPreview(req.SessionRef, req.JobID, req.Engine, func(ctx context.Context) (render.Picture, error) {
+		version, err := render.BrowserVersion(req.Engine)
+		if err != nil {
+			return render.Picture{}, err
+		}
+		key := render.CacheKey(req.Engine, version, sourceHash, "default", 1)
+		if cached, ok := (*cache.Value).Get(key, false); ok {
+			return cached, nil
+		}
+		picture, err := render.Browser(ctx, req.Engine, source, "default", 1)
+		if err == nil {
+			(*cache.Value).Put(ctx, key, false, picture)
+		}
+		if ctx.Err() == nil && err != nil {
+			diagnostic = err
+			return render.Picture{}, nil
+		}
+		return picture, err
+	})
+	if !preview.OK {
+		return Result[PreviewResponse]{Error: preview.Error}
+	}
+	return within(a, req.SessionRef, func(s *active) (PreviewResponse, error) {
+		if diagnostic != nil {
+			_ = s.log.write(renderModule, renderOutcome(diagnostic), 0, s.renders.Pending(), 0)
+			failure := failureFor(diagnostic)
+			response.Diagnostic = &failure
+			var details render.Diagnostic
+			if errors.As(diagnostic, &details) && details.Line > 0 {
+				response.Line = details.Line
+			}
+			return response, nil
+		}
+		picture := *preview.Value
+		response.Asset = &vault.Asset{MIME: "image/png", Base64: base64.StdEncoding.EncodeToString(picture.PNG),
+			Width: picture.Width, Height: picture.Height}
+		return response, nil
+	})
+}
+
 func (a *App) CancelPreview(req JobRequest) Result[Done] {
 	if !validOpaqueID(req.JobID) {
 		return result(Done{}, vault.ErrOperation)
