@@ -56,6 +56,7 @@ export const useWorkspace = defineStore('workspace', () => {
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   let reading: Promise<void> | undefined
   let opening = 0
+  let editSequence = 0
 
   function sessionRef() {
     return { sessionId: active.value?.sessionId ?? '' }
@@ -89,6 +90,7 @@ export const useWorkspace = defineStore('workspace', () => {
     selectedFolder.value = ''
     active.value = undefined
     notice.value = ''
+    editSequence = 0
   }
 
   async function loadRecent() {
@@ -131,6 +133,7 @@ export const useWorkspace = defineStore('workspace', () => {
       throw reason
     } finally {
       switching.value = false
+      resumeDrafts()
     }
   }
 
@@ -236,7 +239,7 @@ export const useWorkspace = defineStore('workspace', () => {
     if (!live(tab)) return
     states.set(tab.key, next)
     if (!changed) return
-    tab.editSeq++
+    tab.editSeq = ++editSequence
     tab.dirty = true
     scheduleDraft(tab)
   }
@@ -365,11 +368,22 @@ export const useWorkspace = defineStore('workspace', () => {
     stopTimer(tab.key)
     try {
       await call(() => bindings.DiscardBuffer({ ...sessionRef(), fileId: tab.fileId, editSeq: tab.editSeq }))
+      // If the enclosing close or switch is cancelled, keep protecting the
+      // still-open buffer with a sequence newer than the discarded draft.
+      if (live(tab) && tab.dirty) {
+        tab.editSeq = ++editSequence
+      }
       return true
     } catch (reason) {
       tab.error = explanation(reason)
       if (tab.dirty) scheduleDraft(tab)
       return false
+    }
+  }
+
+  function resumeDrafts() {
+    for (const tab of tabs.value) {
+      if (tab.dirty && !timers.has(tab.key)) scheduleDraft(tab)
     }
   }
 
@@ -392,7 +406,7 @@ export const useWorkspace = defineStore('workspace', () => {
     tab.error = undefined
     tab.dirty = keepBuffer
     if (keepBuffer) {
-      tab.editSeq++
+      tab.editSeq = ++editSequence
       scheduleDraft(tab)
     } else {
       replaceBuffer(tab, disk.text)
@@ -410,22 +424,41 @@ export const useWorkspace = defineStore('workspace', () => {
     }
   }
 
-  function restoreDraft(entry: vault.DraftEntry) {
-    if (!entry.disk) return
-    const tab = selectDocument(entry.disk)
-    if (tab.dirty || tab.pendingCell) {
-      tab.error = 'Сначала сохраните или закройте текущие правки этой заметки.'
-      return
+  async function restoreDraft(entry: vault.DraftEntry): Promise<boolean> {
+    const ref = sessionRef()
+    const existing = tabs.value.find(tab => tab.path === entry.draft.path)
+    const observedRevision = existing?.base.revision
+    if (existing?.dirty || existing?.pendingCell || existing?.saving) {
+      error.value = 'Сначала сохраните или закройте текущие правки этой заметки.'
+      return false
     }
-    if (tab.mode !== 'live') tab.mode = 'edit'
-    tab.editSeq = Math.max(tab.editSeq, entry.draft.editSeq) + 1
-    tab.dirty = true
-    if (entry.status === 'conflict') {
-      tab.base = { ...tab.base, revision: entry.draft.baseRevision, text: '' }
-      tab.disk = entry.disk
+    try {
+      const restored = await call(() => bindings.RestoreDraft({ ...ref, draftId: entry.draft.id, checksum: entry.draft.checksum }))
+      if (ref.sessionId !== active.value?.sessionId || !restored.disk) return false
+      const tab = selectDocument(restored.disk)
+      if (tab.dirty || tab.pendingCell || tab.saving) return false
+      // The backend has re-read the document. Prefer any newer observation
+      // made by the polling loop while the restore request was in flight.
+      const disk = existing && existing.base.revision !== observedRevision &&
+        existing.base.revision !== restored.disk.revision ? existing.base : restored.disk
+      tab.base = disk
+      tab.fileId = disk.fileId
+      tab.disk = undefined
+      if (tab.mode !== 'live') tab.mode = 'edit'
+      editSequence = Math.max(editSequence, restored.draft.editSeq) + 1
+      tab.editSeq = editSequence
+      tab.dirty = true
+      if (disk.revision !== restored.draft.baseRevision) {
+        tab.base = { ...disk, revision: restored.draft.baseRevision, text: '' }
+        tab.disk = disk
+      }
+      replaceBuffer(tab, restored.draft.text)
+      scheduleDraft(tab)
+      return true
+    } catch (reason) {
+      if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+      return false
     }
-    replaceBuffer(tab, entry.draft.text)
-    scheduleDraft(tab)
   }
 
   async function copy(value: string) {
@@ -440,6 +473,6 @@ export const useWorkspace = defineStore('workspace', () => {
   return {
     active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, switching, recovery,
     sessionRef, clear, loadRecent, setWorkspace, loadFolder, openFile, state, text, updateEditor,
-    save, checkDisk, reconcileAfterGit, discard, closeTab, useDisk, loadRecovery, restoreDraft, copy, saveLayout, rememberScroll,
+    save, checkDisk, reconcileAfterGit, discard, resumeDrafts, closeTab, useDisk, loadRecovery, restoreDraft, copy, saveLayout, rememberScroll,
   }
 })

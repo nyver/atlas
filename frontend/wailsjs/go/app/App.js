@@ -246,6 +246,10 @@ export function ResolveVisual(arg1) {
   return window['go']['app']['App']['ResolveVisual'](arg1);
 }
 
+export function RestoreDraft(arg1) {
+  return window['go']['app']['App']['RestoreDraft'](arg1);
+}
+
 export function SaveCopy(arg1) {
   return window['go']['app']['App']['SaveCopy'](arg1);
 }

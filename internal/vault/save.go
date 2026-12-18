@@ -127,7 +127,8 @@ func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) 
 	}
 	stem := tempPrefix + uuid.NewString()
 	record := Recovery{ID: input.OperationID, Path: node.Path, ParentID: dir.Info.ID,
-		Before: doc.Revision, After: nextRevision, Stage: stem + ".tmp", Backup: stem + ".bak", EditSeq: input.EditSeq}
+		Before: doc.Revision, After: nextRevision, Stage: stem + ".tmp", Backup: stem + ".bak", EditSeq: input.EditSeq,
+		DraftID: w.currentDraftID(node.Path)}
 	if err := w.writeRecovery(record); err != nil {
 		return Receipt{}, err
 	}

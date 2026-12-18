@@ -64,6 +64,8 @@ type Workspace struct {
 	cursors                                          map[string]cursor
 	operations                                       map[string]operation
 	recovery                                         map[string]Recovery
+	draftGenerations                                 map[string]string
+	draftFloor                                       map[string]int
 	replace                                          func(*platform.Directory, string, string, string) error
 }
 
@@ -77,6 +79,7 @@ func Open(root, vaultID, serviceDir string) (*Workspace, error) {
 		RootPath: dir.Path, RootIdentity: dir.Info.ID, VaultID: vaultID, DataDir: serviceDir,
 		nodes: make(map[string]Node), byPath: make(map[string]string), retired: make(map[string]string), cursors: make(map[string]cursor),
 		operations: make(map[string]operation), recovery: make(map[string]Recovery),
+		draftGenerations: make(map[string]string), draftFloor: make(map[string]int),
 		replace: (*platform.Directory).Replace,
 	}
 	w.RootID = w.register(".", dir.Info).ID

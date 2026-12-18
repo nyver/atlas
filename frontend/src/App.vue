@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { storeToRefs } from 'pinia'
 import { bindings, BridgeError, call, confirmForget, explanation, onAnswer, onClose, previewForget, type app, type index as indexModels, type vault } from './bridge'
 import { useWorkspace, type Tab } from './features/workspace/store'
+import { useWorkspaceTransition } from './features/workspace/transition'
 import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
 import SourceEditor from './features/editor/SourceEditor.vue'
 import MarkdownPreview from './features/preview/MarkdownPreview.vue'
@@ -24,6 +25,7 @@ import type { PendingTableCell } from './features/editor/markdownTable'
 
 const store = useWorkspace()
 const { active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, recovery, switching } = storeToRefs(store)
+const { locked: workspaceLocked, run: runWorkspaceTransition } = useWorkspaceTransition(switching, store.resumeDrafts)
 const assistant = useAssistant()
 const { settings: assistantSettings } = storeToRefs(assistant)
 const assistantOpen = ref(false)
@@ -130,7 +132,6 @@ let returnFocus: HTMLElement | null = null
 let unsubscribe: (() => void) | undefined
 let unsubscribeAnswer: (() => void) | undefined
 let ticker: ReturnType<typeof setInterval> | undefined
-let closing = false
 
 async function ask(options: Modal) {
   if (completeModal) return 'cancel'
@@ -203,6 +204,7 @@ async function guardWorkspace() {
 }
 
 async function choose(rebind = false, resetProfiles = false) {
+  if (workspaceLocked.value) return
   try {
     await store.setWorkspace(() => bindings.ChooseVault({ rebind, resetProfiles }), guardWorkspace)
     recoveryOpen.value = recoveryCount.value > 0
@@ -229,6 +231,7 @@ async function offerRebind() {
 }
 
 async function openRecent(vaultId: string) {
+  if (workspaceLocked.value) return
   try {
     await store.setWorkspace(() => bindings.OpenRecent({ vaultId }), guardWorkspace)
     recoveryOpen.value = recoveryCount.value > 0
@@ -282,30 +285,30 @@ async function forgetRecent(vaultId: string) {
 }
 
 async function closeTab(tab: Tab) {
-  if (await guard([tab])) store.closeTab(tab)
+  await runWorkspaceTransition(async () => {
+    if (await guard([tab])) store.closeTab(tab)
+  })
 }
 
 async function closeVault(quit = false) {
-  if (closing || switching.value) return
-  closing = true
-  try {
-    if (!(await guardWorkspace())) return
-    if (active.value) {
-      await store.saveLayout()
-      await call(() => bindings.CloseVault(store.sessionRef()))
+  await runWorkspaceTransition(async () => {
+    try {
+      if (!(await guardWorkspace())) return
+      if (active.value) {
+        await store.saveLayout()
+        await call(() => bindings.CloseVault(store.sessionRef()))
+      }
+      store.clear()
+      searchMode.value = undefined
+      choices.value = []
+      inspectedImage.value = undefined
+      recoveryOpen.value = false
+      diagnosticsOpen.value = false
+      if (quit) await call(bindings.Quit)
+    } catch (reason) {
+      error.value = explanation(reason)
     }
-    store.clear()
-    searchMode.value = undefined
-    choices.value = []
-    inspectedImage.value = undefined
-    recoveryOpen.value = false
-    diagnosticsOpen.value = false
-    if (quit) await call(bindings.Quit)
-  } catch (reason) {
-    error.value = explanation(reason)
-  } finally {
-    closing = false
-  }
+  })
 }
 
 async function openNode(node: vault.Node, line = 0, expectedRevision?: string) {
@@ -600,11 +603,27 @@ async function removeDraft(entry: vault.DraftEntry) {
   }
 }
 
-function restore(entry: vault.DraftEntry) {
-  if (!commitCurrentTable()) return
-  store.restoreDraft(entry)
-  recoveryOpen.value = false
-  inspectedImage.value = undefined
+function draftDate(value: unknown) {
+  if (typeof value !== 'string') return ''
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ru-RU')
+}
+
+async function restore(entry: vault.DraftEntry) {
+  if (workspaceLocked.value || !commitCurrentTable()) return
+  await runWorkspaceTransition(async () => {
+    if (await store.restoreDraft(entry)) {
+      recoveryOpen.value = false
+      inspectedImage.value = undefined
+    }
+  })
+}
+
+async function resolveConflict(tab: Tab, keepBuffer: boolean) {
+  if (workspaceLocked.value || !commitCurrentTable()) return
+  await runWorkspaceTransition(async () => {
+    await store.useDisk(tab, keepBuffer)
+  })
 }
 
 function setMode(mode: Tab['mode']) {
@@ -735,6 +754,7 @@ async function navigateCitation(citation: app.CitationResponse) {
 }
 
 function keys(event: KeyboardEvent) {
+  if (workspaceLocked.value) return
   if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value || diagnosticsOpen.value || assistant.review) return
   const tab = current.value
   const code = (!event.code || event.code === 'Unidentified') && /^[a-z]$/iu.test(event.key)
@@ -802,7 +822,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="shell">
-    <header class="topbar">
+    <header class="topbar" :inert="workspaceLocked">
       <div class="brand"><img class="brand-mark" :src="atlasIcon" alt=""> Атлас</div>
       <span v-if="active" class="vault-name">{{ active.name }}</span>
       <button v-if="active?.fts5" class="button global-search" aria-label="Поиск" title="Ctrl+K" @click="searchMode = 'search'">Поиск <kbd>Ctrl+K</kbd></button>
@@ -858,7 +878,7 @@ onBeforeUnmount(() => {
     </main>
 
     <div
-      v-else class="workspace" :class="{ 'explorer-hidden': !explorerOpen, 'with-assistant': assistantOpen, 'assistant-fullscreen': assistantOpen && assistantFullscreen }"
+      v-else class="workspace" :inert="workspaceLocked" :aria-busy="workspaceLocked" :class="{ 'explorer-hidden': !explorerOpen, 'with-assistant': assistantOpen, 'assistant-fullscreen': assistantOpen && assistantFullscreen }"
       :style="{ '--sidebar-width': sidebarWidth + 'px', '--assistant-width': assistantWidth + 'px' }"
     >
       <aside v-if="explorerOpen" class="explorer">
@@ -912,6 +932,7 @@ onBeforeUnmount(() => {
           <p v-if="recovery?.unreadable" role="alert">Повреждённых записей: {{ recovery.unreadable }}. Они сохранены в профиле.</p>
           <div v-for="entry in recovery?.drafts" :key="entry.draft.id" class="recovery-card">
             <h3>{{ entry.draft.path }}</h3>
+            <p v-if="draftDate(entry.draft.updatedAt)">{{ draftDate(entry.draft.updatedAt) }}</p>
             <p v-if="entry.status === 'conflict'">Файл изменился после создания черновика.</p>
             <p v-if="entry.status === 'missing'">Исходный файл недоступен.</p>
             <details><summary>Посмотреть черновик</summary><pre>{{ entry.draft.text }}</pre></details>
@@ -995,8 +1016,8 @@ onBeforeUnmount(() => {
               </div>
             </details>
             <div class="row-actions">
-              <button class="button" :disabled="current.uncertain" @click="commitCurrentTable() && store.useDisk(current, true)">Продолжить с моими правками</button>
-              <button class="ghost" :disabled="current.uncertain" @click="commitCurrentTable() && store.useDisk(current, false)">Открыть версию с диска</button>
+              <button class="button" :disabled="current.uncertain" @click="resolveConflict(current, true)">Продолжить с моими правками</button>
+              <button class="ghost" :disabled="current.uncertain" @click="resolveConflict(current, false)">Открыть версию с диска</button>
               <button class="ghost" @click="store.copy(content)">Сохранить копию</button>
             </div>
           </div>

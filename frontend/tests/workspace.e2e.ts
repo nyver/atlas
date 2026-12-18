@@ -14,6 +14,8 @@ type MockWindow = Window & {
     links: string[]
     holdLink: boolean
     recoverDraft?: boolean
+    holdLayout?: boolean
+    layoutStarted?: boolean
   }
 }
 
@@ -41,7 +43,9 @@ async function setup(page: Page, initialText = '# Учебная база\n\nЛ�
         vaultId: 'vault', name: 'Учебная база', lastOpened: '2026-12-16T00:00:00Z', forgetPending: cleanup === 1,
       }]),
       CloseVault: () => ok({}),
-      SaveLayout: request => {
+      SaveLayout: async request => {
+        browser.atlas.layoutStarted = true
+        while (browser.atlas.holdLayout) await new Promise(resolve => setTimeout(resolve, 20))
         Object.assign(session.layout, request?.layout)
         return ok({})
       },
@@ -72,6 +76,10 @@ async function setup(page: Page, initialText = '# Учебная база\n\nЛ�
           disk: readFile().value, status: 'ready',
         }] : [],
         uncertain: [], unreadable: 0,
+      }),
+      RestoreDraft: () => ok({
+        draft: { id: 'draft', path: '00 Главная.md', text: '# Учебная база\n\nТекст из черновика', editSeq: 2, baseRevision: revision },
+        disk: readFile().value, status: browser.atlas.external ? 'conflict' : 'restore',
       }),
       ListDir: () => ok({ items: [
         { id: 'note', path: '00 Главная.md', name: '00 Главная.md', kind: 'note', readOnly: false },
@@ -550,6 +558,38 @@ test('restoring a draft keeps the active live preview mode', async ({ page }) =>
   await page.getByRole('button', { name: 'Восстановить в редакторе' }).click()
   await expect(page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })).toContainText('Текст из черновика')
   await expect(page.getByText('Есть правки', { exact: true })).toBeVisible()
+})
+
+test('restoring a draft checks changes made after the recovery list was loaded', async ({ page }) => {
+  await setup(page)
+  await page.evaluate(() => { (window as unknown as MockWindow).atlas.recoverDraft = true })
+  await page.getByRole('button', { name: 'Восстановление' }).click()
+  const restore = page.getByRole('button', { name: 'Восстановить в редакторе' })
+  await expect(restore).toBeVisible()
+  await page.evaluate(() => {
+    (window as unknown as MockWindow).atlas.external = 'Внешняя версия'
+    window.dispatchEvent(new Event('focus'))
+  })
+  await expect(page.getByText('Версия на диске изменилась. Заметка обновлена.')).toBeVisible()
+  await restore.click()
+  await expect(page.getByRole('region', { name: 'Конфликт версий' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Сохранить', exact: true })).toBeDisabled()
+  await page.keyboard.press('Control+s')
+  expect(await page.evaluate(() => (window as unknown as MockWindow).atlas.saves)).toEqual([])
+})
+
+test('closing a workspace blocks edits after the confirmation check', async ({ page }) => {
+  await setup(page)
+  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await page.evaluate(() => { (window as unknown as MockWindow).atlas.holdLayout = true })
+  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await page.waitForFunction(() => (window as unknown as MockWindow).atlas.layoutStarted)
+  await expect(page.locator('.workspace')).toHaveAttribute('inert', '')
+  await page.locator('.cm-content').evaluate(element => (element as HTMLElement).focus())
+  await page.keyboard.insertText('Правки во время закрытия')
+  await expect(page.locator('.cm-content')).not.toContainText('Правки во время закрытия')
+  await page.evaluate(() => { (window as unknown as MockWindow).atlas.holdLayout = false })
+  await expect(page.getByRole('button', { name: 'Выбрать папку' })).toBeVisible()
 })
 
 test('diagnostic report hides paths by default and supports keyboard cancellation', async ({ page }) => {

@@ -2,7 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ClipboardSetText } from '../../../wailsjs/runtime/runtime'
-import { bindings, call, explanation, type assistant, type app } from '../../bridge'
+import { app as modelsDTO } from '../../../wailsjs/go/models'
+import { bindings, BridgeError, call, explanation, type assistant, type app } from '../../bridge'
 import { useWorkspace } from '../workspace/store'
 import AssistantExchange from './AssistantExchange.vue'
 import type { AnswerCopyBlock } from './answerMarkdown'
@@ -222,7 +223,17 @@ async function showCitation(requestId: string, sourceId: string, navigate = fals
     citation.value = result
     if (navigate) emit('navigate', result)
   } catch (reason) {
-    if (sequence === citationVersion && ref.sessionId === sessionId.value) citationError.value = explanation(reason)
+    if (sequence !== citationVersion || ref.sessionId !== sessionId.value) return
+    // The backend retains only the recent session answers. Older chat
+    // exchanges still own the exact source snapshot, but cannot navigate it.
+    const source = reason instanceof BridgeError && reason.code === 'ANSWER_UNAVAILABLE'
+      ? store.citationSnapshot(requestId, sourceId) : undefined
+    if (source) {
+      citationRequestId.value = requestId
+      citation.value = new modelsDTO.CitationResponse({ source, state: 'snapshot', fileId: '', currentRevision: '', line: 0, column: 0, endLine: 0, endColumn: 0 })
+    } else {
+      citationError.value = explanation(reason)
+    }
   } finally {
     if (sequence === citationVersion) citationLoading.value = false
   }
@@ -333,6 +344,7 @@ async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
         <p class="assistant-muted">Строки {{ citation.source.firstLine }}–{{ citation.source.lastLine }}</p>
         <p v-if="citation.state === 'changed'" role="status">Источник изменился. Показан снимок на момент ответа.</p>
         <p v-if="citation.state === 'missing' || citation.state === 'unavailable'" role="status">Исходный файл недоступен. Показан снимок.</p>
+        <p v-if="citation.state === 'snapshot'" role="status">Ответ вышел из истории сервера. Показан сохранённый снимок источника; переход к файлу недоступен.</p>
         <p v-if="citation.source.draft" role="status">Черновик</p>
         <pre>{{ citation.source.text }}</pre>
         <button v-if="citation.fileId" class="button" type="button" :disabled="citationLoading" @click="showCitation(citationRequestId, citation.source.id, true)">

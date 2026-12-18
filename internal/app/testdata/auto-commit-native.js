@@ -4,6 +4,13 @@
   let settings
   let saved
   let history
+  let session
+  const chooseVault = bridge.ChooseVault
+  bridge.ChooseVault = async request => {
+    const response = await chooseVault(request)
+    if (response.ok && response.value.session) session = response.value.session
+    return response
+  }
   const configure = bridge.SetGitAutoCommit
   bridge.SetGitAutoCommit = async request => {
     settings = await configure(request)
@@ -32,7 +39,7 @@
 
   function button(label) {
     return until(() => [...document.querySelectorAll('button')].find(node =>
-      !node.disabled && node.getClientRects().length > 0 && (node.getAttribute('aria-label') || node.textContent.trim()) === label),
+      !node.disabled && !node.closest('[inert]') && node.getClientRects().length > 0 && (node.getAttribute('aria-label') || node.textContent.trim()) === label),
     'Недоступна кнопка ' + label)
   }
 
@@ -81,6 +88,20 @@
     await until(() => document.body.textContent.includes('Автокоммит пропущен'), 'Подготовленные изменения не заблокировали автокоммит')
     await click('Открыть Git')
     await until(() => document.querySelector('.git-dialog[open]')?.textContent.includes('A · Другая.md'), 'Подготовленный файл отсутствует в Git-панели')
+    await click('Закрыть Git')
+    const draft = await bridge.PutDraft({
+      sessionId: session.sessionId, fileId: saved.value.fileId, baseRevision: saved.value.revision,
+      editSeq: 100, text: '# Восстановленный черновик\n',
+    })
+    if (!draft.ok) throw new Error('Создание черновика: ' + draft.error.code)
+    await click('Закрыть базу')
+    await click('Выбрать папку')
+    await click('Восстановить в редакторе')
+    await until(() => document.querySelector('.cm-content')?.textContent.includes('Восстановленный черновик'),
+      'Черновик предыдущей сессии не восстановлен через Wails')
+    await click('Закрыть 00 Проект.md')
+    await click('Отбросить выбранные')
+    await until(() => !document.querySelector('.cm-content'), 'Восстановленная вкладка не закрыта')
   }
 
   run().then(() => audit.Finish(''), error => audit.Finish(String(error)))

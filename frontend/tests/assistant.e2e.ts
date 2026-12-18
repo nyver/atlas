@@ -218,6 +218,28 @@ test('A6 recovers a missing delta and opens only a recorded source', async ({ pa
   expect(externalRequests).toBe(0)
 })
 
+test('a citation remains readable after the backend evicts its answer', async ({ page }) => {
+  await setup(page)
+  await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
+  await page.evaluate(() => {
+    const app = window as unknown as MockWindow
+    app.mock.status = 'complete'
+    app.mock.text = 'Источник [S1].'
+    app.mock.seq = 1
+    app.go.app.App.OpenCitation = () => ({
+      ok: false, error: { code: 'ANSWER_UNAVAILABLE', message: 'Ответ недоступен.', retryable: false },
+    })
+  })
+  const question = page.getByRole('textbox', { name: 'Вопрос' })
+  await question.fill('Первый вопрос')
+  await question.press('Enter')
+  await page.getByRole('button', { name: '[S1]', exact: true }).click()
+  const citation = page.getByRole('region', { name: 'Цитата' })
+  await expect(citation.getByText('Точный источник.')).toBeVisible()
+  await expect(citation.getByText(/Ответ вышел из истории сервера/)).toBeVisible()
+  await expect(citation.getByRole('button', { name: 'Перейти к источнику' })).toHaveCount(0)
+})
+
 test('A6 keeps the question after refusal and drops the previous vault stream', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 720 })
   await setup(page)

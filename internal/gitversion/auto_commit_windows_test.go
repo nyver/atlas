@@ -182,9 +182,13 @@ func TestAutoCommitConcurrentExternalIndex(t *testing.T) {
 	plan := prepare("second\n")
 	autoCommitFile(t, r, "other.md", "other")
 	git("add", "--", "other.md")
+	autoCommitFile(t, r, file, "external edit after verification\n")
 	result, err := r.writeAutoCommit(ctx, plan)
 	if err != nil || result.OID == "" || git("show", "--format=", "--name-only", "HEAD") != file || git("diff", "--cached", "--name-only") != "other.md" {
 		t.Fatalf("path isolation: %+v, %v", result, err)
+	}
+	if git("show", "HEAD:"+file) != "second" || git("diff", "--", file) == "" {
+		t.Fatal("commit did not preserve the verified tree and external edit")
 	}
 	git("restore", "--staged", "--", "other.md")
 	plan = prepare("third\n")

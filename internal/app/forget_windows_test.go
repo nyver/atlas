@@ -74,7 +74,7 @@ func TestForgetPreviewRequiresCurrentConsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	preview = require(t, a.PreviewForget(profile))
-	if len(preview.Drafts) != 1 || preview.Unreadable != 1 {
+	if !slices.Equal(preview.Drafts, []string{"00 Главная.md", "00 Главная.md"}) || preview.Unreadable != 1 {
 		t.Fatalf("preview needed original catalogue: %+v", preview)
 	}
 	request.ConfirmationID = preview.ConfirmationID

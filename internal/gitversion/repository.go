@@ -341,6 +341,10 @@ func (r *Repository) command(ctx context.Context, remote bool, limit int64, inpu
 }
 
 func (r *Repository) process(ctx context.Context, gitID string, remote bool, limit int64, input []byte, args ...string) ([]byte, error) {
+	return r.processWithEnv(ctx, gitID, remote, limit, input, r.environment(), args...)
+}
+
+func (r *Repository) processWithEnv(ctx context.Context, gitID string, remote bool, limit int64, input []byte, env []string, args ...string) ([]byte, error) {
 	if r.exe == "" {
 		return nil, ErrUnavailable
 	}
@@ -371,7 +375,7 @@ func (r *Repository) process(ctx context.Context, gitID string, remote bool, lim
 	defer cancel()
 	prefix := []string{"--no-pager", "--no-optional-locks", "--literal-pathspecs", "-c", "color.ui=false",
 		"-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}
-	output, err := platform.RunProcess(ctx, r.exe, r.root, append(prefix, args...), r.environment(), input, limit, 128<<10)
+	output, err := platform.RunProcess(ctx, r.exe, r.root, append(prefix, args...), env, input, limit, 128<<10)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return nil, ErrTimeout

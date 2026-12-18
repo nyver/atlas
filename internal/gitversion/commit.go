@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -258,6 +260,39 @@ func (r *Repository) verifyCommit(ctx context.Context, plan *commitPlan, check D
 	return err
 }
 
+// commitVerifiedTree commits the approved tree through a private index, so
+// concurrent working directory and real index changes are excluded. Normal
+// git commit still runs repository hooks and configured signing.
+func (r *Repository) commitVerifiedTree(ctx context.Context, plan *commitPlan, options ...string) (bool, error) {
+	settings, err := r.Settings()
+	if err != nil {
+		return false, err
+	}
+	if !settings.Trusted {
+		return false, ErrUntrusted
+	}
+	dir, err := os.MkdirTemp(r.home, "commit-")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(dir)
+	env := append(r.environment(), "GIT_INDEX_FILE="+filepath.Join(dir, "index"))
+	run := func(input []byte, args ...string) ([]byte, error) {
+		return r.processWithEnv(ctx, settings.gitID, false, MaxDiff, input, env, args...)
+	}
+	if _, err := run(nil, "read-tree", plan.tree); err != nil {
+		return false, err
+	}
+	state, err := r.readStatus(ctx)
+	if err != nil || state.Branch != plan.Branch || state.Head != plan.Head || state.Busy {
+		return false, ErrUncertain
+	}
+	args := append([]string{"commit"}, options...)
+	args = append(args, "-F", "-")
+	_, err = run([]byte(plan.Message), args...)
+	return true, err
+}
+
 func (r *Repository) ConfirmCommit(ctx context.Context, id string, check DraftCheck) (CommitResult, error) {
 	if err := r.requireTrusted(ctx); err != nil {
 		return CommitResult{}, err
@@ -270,7 +305,10 @@ func (r *Repository) ConfirmCommit(ctx context.Context, id string, check DraftCh
 	if err := r.verifyCommit(ctx, plan, check); err != nil {
 		return CommitResult{}, err
 	}
-	_, commitErr := r.command(ctx, false, MaxDiff, []byte(plan.Message), "commit", "-F", "-")
+	attempted, commitErr := r.commitVerifiedTree(ctx, plan)
+	if !attempted {
+		return CommitResult{}, commitErr
+	}
 	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	state, err := r.Status(verifyCtx)

@@ -525,6 +525,12 @@ func (a *App) ResolveDraft(req ResolveDraftRequest) Result[Done] {
 	return within(a, req.SessionRef, func(s *active) (Done, error) { return Done{}, s.vault.RemoveDraft(req.DraftID, req.Checksum) })
 }
 
+func (a *App) RestoreDraft(req ResolveDraftRequest) Result[vault.DraftEntry] {
+	return within(a, req.SessionRef, func(s *active) (vault.DraftEntry, error) {
+		return s.vault.RestoreDraft(req.DraftID, req.Checksum)
+	})
+}
+
 func (a *App) DiscardBuffer(req DiscardRequest) Result[Done] {
 	return within(a, req.SessionRef, func(s *active) (Done, error) { return Done{}, s.vault.DiscardBuffer(req.FileID, req.EditSeq) })
 }

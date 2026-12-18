@@ -272,6 +272,12 @@ export const useAssistant = defineStore('assistant', () => {
     return undefined
   }
 
+  function citationSnapshot(requestId: string, sourceId: string) {
+    const exchange = findExchange(requestId)
+    if (!exchange?.answer.citedIds.includes(sourceId)) return
+    return exchange.plan.sources.find(source => source.id === sourceId)
+  }
+
   async function snapshot(id: string) {
     if (snapshotting.has(id)) return
     const ref = { sessionId: sessionId.value, requestId: id }
@@ -328,6 +334,6 @@ export const useAssistant = defineStore('assistant', () => {
   return {
     sessionId, question, scope, overview, settings, models, chats, activeChatId, activeChat, running, preparing, stopping, busy, error, settingsError,
     review, refining, bind, loadSettings, saveSettings, setSecret, probe, ask, receive, snapshot, stop, newChat, selectChat,
-    validateReview, dismissReview, excludeSource, confirmReview,
+    validateReview, dismissReview, excludeSource, confirmReview, citationSnapshot,
   }
 })

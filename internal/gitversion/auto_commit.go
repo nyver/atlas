@@ -106,8 +106,12 @@ func (r *Repository) commitAutoPath(ctx context.Context, plan *commitPlan) (Auto
 }
 
 func (r *Repository) writeAutoCommit(ctx context.Context, plan *commitPlan) (AutoCommitResult, error) {
-	_, err := r.command(ctx, false, MaxDiff, []byte(plan.Message), "commit", "--only", "--cleanup=verbatim", "-F", "-", "--", plan.Paths[0])
-	return r.reconcileAutoCommit(ctx, plan, err, true)
+	attempted, err := r.commitVerifiedTree(ctx, plan, "--cleanup=verbatim")
+	if !attempted && errors.Is(err, ErrUncertain) {
+		r.autoCommitUncertain = true
+		return AutoCommitResult{}, ErrUncertain
+	}
+	return r.reconcileAutoCommit(ctx, plan, err, attempted)
 }
 
 func (r *Repository) reconcileAutoCommit(ctx context.Context, plan *commitPlan, cause error, attempted bool) (AutoCommitResult, error) {

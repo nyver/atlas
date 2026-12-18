@@ -33,6 +33,7 @@ type Draft struct {
 	UpdatedAt        time.Time `json:"updatedAt"`
 	Checksum         string    `json:"checksum"`
 	IntendedRevision string    `json:"intendedRevision,omitempty"`
+	Generation       string    `json:"generation,omitempty"`
 }
 
 type DraftEntry struct {
@@ -42,14 +43,16 @@ type DraftEntry struct {
 }
 
 type Recovery struct {
-	ID       string `json:"id"`
-	Path     string `json:"path"`
-	ParentID string `json:"parentId"`
-	Before   string `json:"before"`
-	After    string `json:"after"`
-	Stage    string `json:"stage"`
-	Backup   string `json:"backup"`
-	EditSeq  int    `json:"editSeq"`
+	ID        string `json:"id"`
+	Path      string `json:"path"`
+	ParentID  string `json:"parentId"`
+	Before    string `json:"before"`
+	After     string `json:"after"`
+	Stage     string `json:"stage"`
+	Backup    string `json:"backup"`
+	EditSeq   int    `json:"editSeq"`
+	DraftID   string `json:"draftId,omitempty"`
+	Completed bool   `json:"completed,omitempty"`
 }
 
 type RecoveryEntry struct {
@@ -79,6 +82,24 @@ func draftID(relative string) string {
 	return revision([]byte(strings.ToLower(relative)))[7:]
 }
 
+func generationDraftID(relative, generation string) string {
+	if generation == "" {
+		return draftID(relative)
+	}
+	return fingerprint(strings.ToLower(relative), generation)[7:]
+}
+
+func (w *Workspace) draftGeneration(relative string) string {
+	if generation, ok := w.draftGenerations[draftID(relative)]; ok {
+		return generation
+	}
+	return w.RootID
+}
+
+func (w *Workspace) currentDraftID(relative string) string {
+	return generationDraftID(relative, w.draftGeneration(relative))
+}
+
 func (w *Workspace) PutDraft(input DraftInput) error {
 	node, err := w.node(input.FileID)
 	if err != nil {
@@ -95,7 +116,11 @@ func (w *Workspace) putDraft(node Node, input DraftInput, intended string) error
 	if len(input.Text) > MaxText {
 		return ErrExceeded
 	}
-	id := draftID(node.Path)
+	generation := w.draftGeneration(node.Path)
+	id := generationDraftID(node.Path, generation)
+	if floor, ok := w.draftFloor[id]; intended == "" && ok && input.EditSeq <= floor {
+		return nil
+	}
 	filename := filepath.Join(w.DataDir, "drafts", id+".json")
 	var existing Draft
 	if err := ReadJSON(filename, &existing); err == nil {
@@ -115,12 +140,15 @@ func (w *Workspace) putDraft(node Node, input DraftInput, intended string) error
 		return err
 	}
 	draft := Draft{ID: id, VaultID: w.VaultID, Path: node.Path, BaseRevision: input.BaseRevision,
-		Text: input.Text, EditSeq: input.EditSeq, UpdatedAt: time.Now().UTC(), IntendedRevision: intended}
+		Text: input.Text, EditSeq: input.EditSeq, UpdatedAt: time.Now().UTC(), IntendedRevision: intended, Generation: generation}
 	draft.Checksum = draft.checksum()
 	return WriteJSON(filename, draft)
 }
 
 func (d Draft) checksum() string {
+	if d.Generation != "" {
+		return fingerprint(d.ID, d.VaultID, d.Path, d.BaseRevision, d.Text, d.EditSeq, d.UpdatedAt, d.IntendedRevision, d.Generation)
+	}
 	return fingerprint(d.ID, d.VaultID, d.Path, d.BaseRevision, d.Text, d.EditSeq, d.UpdatedAt, d.IntendedRevision)
 }
 
@@ -129,7 +157,8 @@ func (w *Workspace) validDraft(draft Draft, id string) bool {
 }
 
 func (d Draft) valid(vaultID, id string) bool {
-	return d.VaultID == vaultID && d.ID == id && draftID(d.Path) == id &&
+	return d.VaultID == vaultID && d.ID == id && generationDraftID(d.Path, d.Generation) == id &&
+		(d.Generation == "" || validID(d.Generation)) &&
 		validRevision(d.BaseRevision) && validSeq(d.EditSeq) && d.Checksum == d.checksum()
 }
 
@@ -155,12 +184,59 @@ func RecoveryPath(vaultID, directory, name string, data []byte) (string, bool) {
 }
 
 func (w *Workspace) clearDraft(relative string, editSeq int) {
-	id := draftID(relative)
+	id := w.currentDraftID(relative)
+	w.draftFloor[id] = max(w.draftFloor[id], editSeq)
+	w.clearDraftID(id, editSeq, "")
+}
+
+func (w *Workspace) clearDraftID(id string, editSeq int, intended string) {
 	filename := filepath.Join(w.DataDir, "drafts", id+".json")
 	var existing Draft
-	if ReadJSON(filename, &existing) == nil && w.validDraft(existing, id) && existing.EditSeq <= editSeq {
+	if ReadJSON(filename, &existing) == nil && w.validDraft(existing, id) && existing.EditSeq <= editSeq &&
+		(intended == "" || existing.IntendedRevision == intended) {
 		_ = os.Remove(filename)
 	}
+}
+
+// RestoreDraft checks the selected snapshot against disk and adopts that draft
+// for subsequent edits in this session. Other generations remain recoverable.
+func (w *Workspace) RestoreDraft(id, checksum string) (DraftEntry, error) {
+	if !validRevision("sha256:" + id) {
+		return DraftEntry{}, ErrOperation
+	}
+	var draft Draft
+	if err := ReadJSON(filepath.Join(w.DataDir, "drafts", id+".json"), &draft); err != nil {
+		return DraftEntry{}, err
+	}
+	if !w.validDraft(draft, id) || draft.Checksum != checksum {
+		return DraftEntry{}, ErrConflict
+	}
+	node, err := w.lookup(draft.Path)
+	if err != nil {
+		return DraftEntry{}, err
+	}
+	doc, err := w.readNode(node)
+	if err != nil {
+		return DraftEntry{}, err
+	}
+	if doc.ReadOnly {
+		return DraftEntry{}, ErrReadOnly
+	}
+	current := w.currentDraftID(draft.Path)
+	if current != id {
+		if _, err := os.Stat(filepath.Join(w.DataDir, "drafts", current+".json")); !errors.Is(err, fs.ErrNotExist) {
+			return DraftEntry{}, ErrConflict
+		}
+	}
+	// Delayed draft writes from the previous buffer must not overwrite the
+	// adopted generation after a successful save or discard.
+	w.draftFloor[id] = max(w.draftFloor[id], w.draftFloor[current], draft.EditSeq)
+	w.draftGenerations[draftID(draft.Path)] = draft.Generation
+	entry := DraftEntry{Draft: draft, Disk: &doc, Status: "restore"}
+	if doc.Revision != draft.BaseRevision {
+		entry.Status = "conflict"
+	}
+	return entry, nil
 }
 
 func (w *Workspace) RemoveDraft(id, checksum string) error {
@@ -183,7 +259,7 @@ func (w *Workspace) DraftID(fileID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return draftID(node.Path), nil
+	return w.currentDraftID(node.Path), nil
 }
 
 func (w *Workspace) DiscardBuffer(fileID string, seq int) error {
@@ -194,6 +270,7 @@ func (w *Workspace) DiscardBuffer(fileID string, seq int) error {
 	var old Draft
 	err = ReadJSON(filepath.Join(w.DataDir, "drafts", id+".json"), &old)
 	if errors.Is(err, fs.ErrNotExist) {
+		w.draftFloor[id] = max(w.draftFloor[id], seq)
 		return nil
 	}
 	if err != nil {
@@ -202,7 +279,11 @@ func (w *Workspace) DiscardBuffer(fileID string, seq int) error {
 	if !w.validDraft(old, id) || old.EditSeq > seq {
 		return ErrConflict
 	}
-	return w.RemoveDraft(id, old.Checksum)
+	if err := w.RemoveDraft(id, old.Checksum); err != nil {
+		return err
+	}
+	w.draftFloor[id] = max(w.draftFloor[id], seq)
+	return nil
 }
 
 func (w *Workspace) writeRecovery(record Recovery) error {
@@ -214,8 +295,12 @@ func (w *Workspace) writeRecovery(record Recovery) error {
 }
 
 func (w *Workspace) blocked(relative string) bool {
-	for _, pending := range w.recovery {
-		if strings.EqualFold(pending.Path, relative) {
+	for id, pending := range w.recovery {
+		if !strings.EqualFold(pending.Path, relative) {
+			continue
+		}
+		w.reconcile(pending)
+		if record, ok := w.recovery[id]; ok && !record.Completed {
 			return true
 		}
 	}
@@ -223,6 +308,14 @@ func (w *Workspace) blocked(relative string) bool {
 }
 
 func (w *Workspace) finishRecovery(dir *platform.Directory, record Recovery) {
+	// Record the verified outcome before removing either recovery resource.
+	// If persisting this marker fails, keep the evidence for the next recovery.
+	if !record.Completed {
+		record.Completed = true
+		if w.writeRecovery(record) != nil {
+			return
+		}
+	}
 	if ignoreAbsent(dir.Remove(record.Stage)) != nil || ignoreAbsent(dir.Remove(record.Backup)) != nil {
 		return
 	}
@@ -277,6 +370,9 @@ func (w *Workspace) CollectRecovery() (RecoverySnapshot, error) {
 		}
 		out.Drafts = append(out.Drafts, entry)
 	}
+	slices.SortStableFunc(out.Drafts, func(a, b DraftEntry) int {
+		return b.Draft.UpdatedAt.Compare(a.Draft.UpdatedAt)
+	})
 	return out, nil
 }
 
@@ -289,7 +385,8 @@ func (r Recovery) valid(id string) bool {
 	stem := strings.TrimSuffix(r.Stage, ".tmp")
 	return validID(id) && r.ID == id && validRevision(r.Before) && validRevision(r.After) && r.ParentID != "" &&
 		strings.HasPrefix(stem, tempPrefix) && validID(strings.TrimPrefix(stem, tempPrefix)) &&
-		r.Stage == stem+".tmp" && r.Backup == stem+".bak" && validSeq(r.EditSeq)
+		r.Stage == stem+".tmp" && r.Backup == stem+".bak" && validSeq(r.EditSeq) &&
+		(r.DraftID == "" || validRevision("sha256:"+r.DraftID))
 }
 
 func (w *Workspace) reconcile(record Recovery) *RecoveryEntry {
@@ -302,14 +399,26 @@ func (w *Workspace) reconcile(record Recovery) *RecoveryEntry {
 	if dir.Info.ID != record.ParentID {
 		return entry
 	}
+	if record.Completed {
+		w.finishRecovery(dir, record)
+		return nil
+	}
 	name := path.Base(record.Path)
 	disk, _, diskErr := boundedRead(dir, name, MaxText)
 	backup, _, backupErr := boundedRead(dir, record.Backup, MaxText)
 	stage, _, stageErr := boundedRead(dir, record.Stage, MaxText)
 	diskRev, backupRev, stageRev := revision(disk), revision(backup), revision(stage)
 	switch {
-	case diskErr == nil && diskRev == record.After && backupErr == nil && backupRev == record.Before:
-		w.clearDraft(record.Path, record.EditSeq)
+	case diskErr == nil && diskRev == record.After &&
+		((backupErr == nil && backupRev == record.Before) ||
+			// Older releases could remove both resources before failing to remove
+			// the journal. The intended bytes are already on disk.
+			(record.DraftID == "" && errors.Is(backupErr, fs.ErrNotExist) && errors.Is(stageErr, fs.ErrNotExist))):
+		id := record.DraftID
+		if id == "" {
+			id = draftID(record.Path)
+		}
+		w.clearDraftID(id, record.EditSeq, record.After)
 		w.finishRecovery(dir, record)
 		return nil
 	case diskErr == nil && diskRev == record.Before && errors.Is(backupErr, fs.ErrNotExist) &&

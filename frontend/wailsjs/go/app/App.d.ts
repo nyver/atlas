@@ -124,6 +124,8 @@ export function ResolveLink(arg1:app.LinkRequest):Promise<app.Result_atlas_inter
 
 export function ResolveVisual(arg1:app.VisualRequest):Promise<app.Result_atlas_internal_vault_Node_>;
 
+export function RestoreDraft(arg1:app.ResolveDraftRequest):Promise<app.Result_atlas_internal_vault_DraftEntry_>;
+
 export function SaveCopy(arg1:app.CopyRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function SaveDiagnosticReport(arg1:app.DiagnosticSaveRequest):Promise<app.Result_atlas_internal_app_Done_>;

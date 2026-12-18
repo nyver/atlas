@@ -318,6 +318,118 @@ func TestT04InterruptedReplace(t *testing.T) {
 	}
 }
 
+func TestDraftGenerationsSurviveReopen(t *testing.T) {
+	w, node := workspace(t, "base")
+	doc := readNote(t, w, node)
+	// A legacy record must remain readable after upgrading the application.
+	legacy := Draft{ID: draftID(node.Path), VaultID: w.VaultID, Path: node.Path,
+		BaseRevision: doc.Revision, Text: "old draft", EditSeq: 10, UpdatedAt: time.Now().UTC()}
+	legacy.Checksum = legacy.checksum()
+	if err := WriteJSON(filepath.Join(w.DataDir, "drafts", legacy.ID+".json"), legacy); err != nil {
+		t.Fatal(err)
+	}
+	w, err := Open(w.RootPath, w.VaultID, w.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err = w.lookup(node.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.PutDraft(DraftInput{node.ID, doc.Revision, "new draft", 1}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := w.CollectRecovery()
+	if err != nil || len(snapshot.Drafts) != 2 {
+		t.Fatalf("both generations must survive: %+v, %v", snapshot, err)
+	}
+	receipt, err := w.Save(t.Context(), SaveInput{node.ID, doc.Revision, "new draft", 1, uuid.NewString(), ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.PutDraft(DraftInput{node.ID, doc.Revision, "new draft", 1}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = w.CollectRecovery()
+	if err != nil || len(snapshot.Drafts) != 1 || snapshot.Drafts[0].Draft.ID != legacy.ID {
+		t.Fatalf("save removed a different generation: %+v, %v", snapshot, err)
+	}
+	restored, err := w.RestoreDraft(legacy.ID, legacy.Checksum)
+	if err != nil || restored.Status != "conflict" || restored.Disk.Revision != receipt.Revision {
+		t.Fatalf("restore used stale disk state: %+v, %v", restored, err)
+	}
+	if _, err := w.Save(t.Context(), SaveInput{node.ID, receipt.Revision, "resolved draft", 11, uuid.NewString(), ""}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = w.CollectRecovery()
+	if err != nil || len(snapshot.Drafts) != 0 {
+		t.Fatalf("restored draft was not cleared: %+v, %v", snapshot, err)
+	}
+}
+
+func TestLegacyPartiallyCleanedRecovery(t *testing.T) {
+	w, node := workspace(t, "after")
+	dir, err := w.directory(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stem := tempPrefix + uuid.NewString()
+	record := Recovery{ID: uuid.NewString(), Path: node.Path, ParentID: dir.Info.ID,
+		Before: revision([]byte("before")), After: revision([]byte("after")), Stage: stem + ".tmp", Backup: stem + ".bak", EditSeq: 1}
+	dir.Close()
+	if err := w.writeRecovery(record); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := w.CollectRecovery()
+	if err != nil || len(snapshot.Uncertain) != 0 {
+		t.Fatalf("legacy cleanup was not recognized: %+v, %v", snapshot, err)
+	}
+	if _, err := w.Save(t.Context(), SaveInput{node.ID, record.After, "later", 2, uuid.NewString(), ""}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecoveryCleanupAfterLockedJournal(t *testing.T) {
+	w, node := workspace(t, "before")
+	id := uuid.NewString()
+	var handle windows.Handle
+	w.replace = func(dir *platform.Directory, target, stage, backup string) error {
+		name, err := windows.UTF16PtrFromString(filepath.Join(w.DataDir, "recovery", id+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		handle, err = windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dir.Replace(target, stage, backup)
+	}
+	receipt, err := w.Save(t.Context(), SaveInput{node.ID, readNote(t, w, node).Revision, "after", 1, id, ""})
+	if handle != 0 {
+		if closeErr := windows.CloseHandle(handle); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err = Open(w.RootPath, w.VaultID, w.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := w.CollectRecovery()
+	if err != nil || len(snapshot.Uncertain) != 0 {
+		t.Fatalf("confirmed save is blocked: %+v, %v", snapshot, err)
+	}
+	node, err = w.lookup(node.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Save(t.Context(), SaveInput{node.ID, receipt.Revision, "later", 2, uuid.NewString(), ""}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAttachmentAndExclusiveCreate(t *testing.T) {
 	w, node := workspace(t, "# Note")
 	req := CreateInput{w.RootID, "Новая", uuid.NewString()}
