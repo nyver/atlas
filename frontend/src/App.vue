@@ -944,6 +944,8 @@ onBeforeUnmount(() => {
             <SourceEditor
               v-if="documentMode !== 'read'" :key="current.key" ref="editor"
               :state="editorState" :scroll="current.editorScroll" :tab-key="current.key" :live="documentMode === 'live'"
+              :session-id="active.sessionId" :file-id="current.fileId" :revision="current.base.revision"
+              :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
               @update="(state, changed) => current && store.updateEditor(current, state, changed)"
               @position="(key, scroll) => store.rememberScroll(key, 'editorScroll', scroll)"
               @paste-image="importImage" @link="follow"

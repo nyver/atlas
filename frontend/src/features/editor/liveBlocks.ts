@@ -1,12 +1,36 @@
 import { StateField, type EditorState, type Range } from '@codemirror/state'
 import { syntaxTree } from '@codemirror/language'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
-import { markdownLinkTarget } from '../preview/markdown'
+import { markdownDocument, markdownLinkTarget } from '../preview/markdown'
 import { readLiveProperties } from './liveProperties'
 
 type SyntaxNode = ReturnType<typeof syntaxTree>['topNode']
 type Cell = { at: number; text: string }
 type Table = { from: number; to: number; rows: Cell[][] }
+export type LiveMermaid = { from: number; to: number; firstLine: number; source: string }
+
+// The DOM belongs to the view. EditorState keeps only immutable block descriptors.
+export const mermaidTargets = new WeakMap<HTMLElement, LiveMermaid>()
+
+class MermaidWidget extends WidgetType {
+  constructor(readonly block: LiveMermaid) { super() }
+
+  eq(other: MermaidWidget) {
+    return this.block.from === other.block.from && this.block.to === other.block.to &&
+      this.block.firstLine === other.block.firstLine && this.block.source === other.block.source
+  }
+
+  toDOM(view: EditorView) {
+    const holder = view.dom.ownerDocument.createElement('div')
+    holder.className = 'live-mermaid'
+    mermaidTargets.set(holder, this.block)
+    return holder
+  }
+
+  destroy(dom: HTMLElement) { mermaidTargets.delete(dom) }
+
+  ignoreEvent(event: Event) { return event.type !== 'mousedown' || !(event as MouseEvent).shiftKey }
+}
 
 export function referenceKey(label: string) {
   return label.trim().replace(/\s+/gu, ' ').toLowerCase()
@@ -26,6 +50,8 @@ function readTable(node: SyntaxNode, state: EditorState): Table {
 
 function readBlocks(state: EditorState) {
   const tables: Table[] = []
+  const mermaid: LiveMermaid[] = []
+  let diagrams: Map<number, string> | undefined
   const references = new Map<string, string>()
   const properties = state.field(liveProperties)
   syntaxTree(state).iterate({
@@ -39,6 +65,22 @@ function readBlocks(state: EditorState) {
             tables.push(readTable(ref.node, state))
           }
           break
+        case 'FencedCode': {
+          const info = ref.node.getChild('CodeInfo')
+          if (!info || !/^mermaid(?:\s|$)/iu.test(state.sliceDoc(info.from, info.to)) ||
+              ref.node.getChildren('CodeMark').length !== 2) break
+          const firstLine = state.doc.lineAt(ref.from).number + 1
+          // Use the same Markdown fence extraction as reading mode, including
+          // indentation and container prefixes in nested quotes and lists.
+          diagrams ??= new Map(markdownDocument(state.doc.toString()).diagrams
+            .filter(diagram => diagram.engine === 'mermaid')
+            .map(diagram => [diagram.firstLine, diagram.source]))
+          const source = diagrams.get(firstLine)
+          if (source?.trim()) mermaid.push({
+            from: state.doc.lineAt(ref.from).from, to: state.doc.lineAt(ref.to).to, firstLine, source,
+          })
+          break
+        }
         case 'LinkReference': {
           const label = ref.node.getChild('LinkLabel')
           const url = ref.node.getChild('URL')
@@ -52,7 +94,7 @@ function readBlocks(state: EditorState) {
       return false
     },
   })
-  return { tables, references }
+  return { tables, references, mermaid }
 }
 
 function goTo(view: EditorView, from: number) {
@@ -140,7 +182,7 @@ class PropertiesIssue extends WidgetType {
   }
 }
 
-function blockDecorations(state: EditorState, tables: Table[]): DecorationSet {
+function blockDecorations(state: EditorState, tables: Table[], mermaid: LiveMermaid[]): DecorationSet {
   const selection = state.selection.ranges
   const active = (from: number, to: number) => selection.some(range => range.from <= to && range.to >= from)
   const properties = state.field(liveProperties)
@@ -158,19 +200,25 @@ function blockDecorations(state: EditorState, tables: Table[]): DecorationSet {
       widget: new TableWidget(table), block: true, inclusive: false,
     }).range(table.from, table.to))
   }
+  for (const block of mermaid) {
+    if ((properties?.closed && block.from < properties.to) || active(block.from, block.to)) continue
+    ranges.push(Decoration.replace({
+      widget: new MermaidWidget(block), block: true, inclusive: false,
+    }).range(block.from, block.to))
+  }
   return Decoration.set(ranges, true)
 }
 
 function blocks(state: EditorState) {
   const data = readBlocks(state)
-  return { ...data, decorations: blockDecorations(state, data.tables) }
+  return { ...data, decorations: blockDecorations(state, data.tables, data.mermaid) }
 }
 
 export const liveBlocks = StateField.define({
   create: blocks,
   update(value, transaction) {
     if (syntaxTree(transaction.startState) !== syntaxTree(transaction.state) || transaction.docChanged) return blocks(transaction.state)
-    if (transaction.selection) return { ...value, decorations: blockDecorations(transaction.state, value.tables) }
+    if (transaction.selection) return { ...value, decorations: blockDecorations(transaction.state, value.tables, value.mermaid) }
     return value
   },
   provide: field => EditorView.decorations.from(field, value => value.decorations),

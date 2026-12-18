@@ -15,8 +15,9 @@ const props = defineProps<{
   dirty?: boolean
   width?: number
   epoch?: number
+  compact?: boolean
 }>()
-const emit = defineEmits<{ source: [line: number]; settings: [] }>()
+const emit = defineEmits<{ source: [line: number]; settings: []; resize: [] }>()
 const root = useTemplateRef('root')
 const visible = ref(false)
 const mode = ref<'picture' | 'code'>('picture')
@@ -27,6 +28,7 @@ const loading = ref(false)
 const stale = ref(false)
 let timer: ReturnType<typeof setTimeout> | undefined
 let observer: IntersectionObserver | undefined
+let sizeObserver: ResizeObserver | undefined
 let job: { sessionId: string; jobId: string } | undefined
 let version = 0
 
@@ -55,6 +57,7 @@ function cancel() {
 }
 
 function failure(cause: unknown, line = 0) {
+  if (props.compact) picture.value = undefined
   const bridgeError = cause instanceof BridgeError ? cause : undefined
   issue.value = { text: explanation(cause), line, retryable: bridgeError?.retryable ?? false,
     settings: ['JAVA_UNAVAILABLE', 'PLANTUML_UNAVAILABLE', 'GRAPHVIZ_UNAVAILABLE', 'RENDER_CONFIG'].includes(bridgeError?.code ?? '') }
@@ -118,26 +121,36 @@ watch(() => [props.revision, props.source, props.editSeq, props.firstLine, props
 watch(() => [visible.value, mode.value, props.sessionId, props.fileId, props.engine, props.revision,
   props.source, props.firstLine, props.editSeq, props.dirty, props.width, props.epoch], () => schedule())
 onMounted(() => {
+  if (props.compact && root.value && typeof ResizeObserver !== 'undefined') {
+    sizeObserver = new ResizeObserver(() => emit('resize'))
+    sizeObserver.observe(root.value)
+  }
   if (!root.value || typeof IntersectionObserver === 'undefined') {
     visible.value = true
     return
   }
   observer = new IntersectionObserver(([entry]) => { visible.value = entry.isIntersecting },
-    { root: root.value.closest('.preview-scroll'), rootMargin: '360px' })
+    { root: root.value.closest('.preview-scroll, .cm-scroller'), rootMargin: '360px' })
   observer.observe(root.value)
 })
-onBeforeUnmount(() => { observer?.disconnect(); cancel() })
+onBeforeUnmount(() => { observer?.disconnect(); sizeObserver?.disconnect(); cancel() })
 </script>
 
 <template>
   <span ref="root" class="visual-preview" :aria-label="label">
-    <span v-if="diagram" class="row-actions visual-controls">
+    <span v-if="compact" class="row-actions visual-controls">
+      <button type="button" class="link-button" @click="emit('source', firstLine || 1)">Править Mermaid</button>
+    </span>
+    <span v-else-if="diagram" class="row-actions visual-controls">
       <button type="button" class="ghost" :aria-pressed="mode === 'code'" @click="mode = 'code'">Код</button>
       <button type="button" class="ghost" :aria-pressed="mode === 'picture'" @click="mode = 'picture'">Схема</button>
       <button type="button" class="link-button" @click="emit('source', issue?.line || firstLine || 1)">К исходнику</button>
     </span>
     <code v-if="diagram && (mode === 'code' || (issue && !picture))" class="diagram-code">{{ source }}</code>
-    <img v-if="mode === 'picture' && picture" :src="picture.url" :alt="label" :width="picture.width" :height="picture.height">
+    <img
+      v-if="mode === 'picture' && picture" :src="picture.url" :alt="label" :width="picture.width" :height="picture.height"
+      @click="compact && emit('source', firstLine || 1)"
+    >
     <span v-if="mode === 'picture' && stale && picture" class="visual-status" role="status">Предпросмотр устарел</span>
     <span v-if="loading" class="visual-status" role="status">Построение предпросмотра…</span>
     <span v-if="issue" class="visual-status" role="status">

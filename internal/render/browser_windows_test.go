@@ -43,6 +43,10 @@ func TestWebView2Worker(t *testing.T) {
 	if png, err := get("mermaid", "flowchart LR\n A[Начало] --> B[Конец]"); err != nil || png.Width == 0 {
 		t.Fatalf("Mermaid render: %v", err)
 	}
+	sequence := "sequenceDiagram\n participant A as Учёт\n participant D as БД учёта\n participant R as Отправитель\n participant B as Брокер\n participant H as История\n A->>D: Запись события\n R->>D: Прочитать событие\n R->>B: Передать снимок\n B-->>R: Подтвердить приём\n B->>H: Доставить снимок\n H-->>B: Подтвердить фиксацию"
+	if png, err := get("mermaid", sequence); err != nil || png.Width == 0 || png.Height == 0 {
+		t.Fatalf("Mermaid sequence render: %v", err)
+	}
 	if _, err := get("svg", `<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="20000"/>`); !errors.Is(err, ErrLimit) {
 		t.Fatalf("Oversized SVG: %v", err)
 	}

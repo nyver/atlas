@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, useTemplateRef, watch } from 'vue'
+import { onMounted, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import type { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { ensureSyntaxTree } from '@codemirror/language'
@@ -7,8 +7,13 @@ import { isolateHistory } from '@codemirror/commands'
 import { slug } from '../preview/markdown'
 import { livePreviewMode, sourcePresentation } from './editorState'
 import { livePreview } from './livePreview'
+import { liveBlocks, mermaidTargets, type LiveMermaid } from './liveBlocks'
+import VisualPreview from '../preview/VisualPreview.vue'
 
-const props = defineProps<{ state: EditorState; scroll: number; tabKey: string; live?: boolean }>()
+const props = defineProps<{
+  state: EditorState; scroll: number; tabKey: string; live?: boolean
+  sessionId: string; fileId: string; revision: string; dirty: boolean; editSeq: number; epoch: number
+}>()
 const emit = defineEmits<{
   update: [state: EditorState, changed: boolean]
   position: [key: string, scroll: number]
@@ -17,6 +22,33 @@ const emit = defineEmits<{
 }>()
 const root = useTemplateRef('root')
 let view: EditorView | undefined
+let observer: MutationObserver | undefined
+type DiagramTarget = { element: HTMLElement; block: LiveMermaid; key: number }
+const diagrams = shallowRef<DiagramTarget[]>([])
+let nextTarget = 0
+
+function syncDiagrams() {
+  if (!view) return
+  const previous = new Map(diagrams.value.map(entry => [entry.element, entry]))
+  const next = Array.from(view.contentDOM.querySelectorAll<HTMLElement>('.live-mermaid')).flatMap(element => {
+    const block = mermaidTargets.get(element)
+    if (!block) return []
+    return [previous.get(element) ?? { element, block, key: ++nextTarget }]
+  })
+  if (next.length !== diagrams.value.length || next.some((entry, index) => entry !== diagrams.value[index])) {
+    diagrams.value = next
+  }
+}
+
+function editDiagram(entry: DiagramTarget, line: number) {
+  if (!view || !props.live || !view.contentDOM.contains(entry.element)) return
+  const block = mermaidTargets.get(entry.element)
+  if (!block || !view.state.field(liveBlocks, false)?.mermaid.some(candidate =>
+    candidate.from === block.from && candidate.to === block.to && candidate.source === block.source)) return
+  const first = view.state.doc.lineAt(block.from).number
+  const last = view.state.doc.lineAt(block.to).number
+  reveal(Math.min(last, Math.max(first, line)))
+}
 
 function configurePreview(editor: EditorView, preservePosition: boolean) {
   const extension = props.live && !editor.state.readOnly ? livePreview : sourcePresentation
@@ -39,6 +71,9 @@ onMounted(() => {
   const editor = view
   editor.dom.addEventListener('atlas-live-link', followLink)
   configurePreview(editor, false)
+  observer = new MutationObserver(syncDiagrams)
+  observer.observe(editor.contentDOM, { childList: true, subtree: true })
+  syncDiagrams()
   editor.requestMeasure({
     read: () => props.scroll,
     write: position => { editor.scrollDOM.scrollTop = position },
@@ -56,6 +91,7 @@ watch([() => props.state, () => props.live], ([next]) => {
 })
 
 onBeforeUnmount(() => {
+  observer?.disconnect()
   if (!view) return
   emit('position', props.tabKey, view.scrollDOM.scrollTop)
   view.dom.removeEventListener('atlas-live-link', followLink)
@@ -126,4 +162,12 @@ defineExpose({ insert, reveal, revealRange, heading, focus: () => view?.focus() 
 
 <template>
   <div ref="root" class="source-editor" @paste="paste" @scroll.capture.passive="emit('position', tabKey, view?.scrollDOM.scrollTop ?? 0)" />
+  <Teleport v-for="entry in diagrams" :key="entry.key" :to="entry.element">
+    <VisualPreview
+      compact engine="mermaid" label="Mermaid" :source="entry.block.source"
+      :first-line="entry.block.firstLine" :session-id="sessionId" :file-id="fileId"
+      :revision="revision" :dirty="dirty" :edit-seq="editSeq" :epoch="epoch"
+      @source="line => editDiagram(entry, line)" @resize="view?.requestMeasure()"
+    />
+  </Teleport>
 </template>

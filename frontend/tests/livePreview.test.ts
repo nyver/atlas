@@ -1,15 +1,69 @@
-import { EditorState, Text } from '@codemirror/state'
+import { EditorSelection, EditorState, Text } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
 import { liveBlocks, liveProperties } from '../src/features/editor/liveBlocks'
 import { liveFormatting, liveLinkAt } from '../src/features/editor/liveFormatting'
 import { liveMarkdown } from '../src/features/editor/livePreview'
 import { readLiveProperties } from '../src/features/editor/liveProperties'
+import { markdownDocument } from '../src/features/preview/markdown'
 
 function documentState(doc: string, anchor = doc.length) {
   return EditorState.create({ doc, selection: { anchor }, extensions: [liveMarkdown, liveProperties, liveBlocks] })
 }
 
 describe('Live Markdown formatting', () => {
+  it('replaces a closed Mermaid sequence diagram only outside the selection', () => {
+    const doc = '# Учёт\n\n```mermaid\nsequenceDiagram\n  participant A as Учёт\n  A->>B: Операция\n```\n\nКонец'
+    const state = documentState(doc)
+    expect(state.field(liveBlocks).decorations.size).toBe(1)
+    const editing = state.update({ selection: { anchor: doc.indexOf('sequenceDiagram') } }).state
+    expect(editing.field(liveBlocks).decorations.size).toBe(0)
+    expect(editing.doc.toString()).toBe(doc)
+  })
+
+  it('extracts Mermaid bodies and source lines consistently with reading mode', () => {
+    for (const fence of [
+      '```mermaid\nflowchart LR\n  A --> B\n```',
+      '~~~MERMAID extra\nflowchart LR\n  A --> B\n~~~',
+      '> ```mermaid\n> flowchart LR\n>   A --> B\n> ```',
+      '- item\n  ```mermaid\n  flowchart LR\n    A --> B\n  ```',
+      '  ```mermaid\n  flowchart LR\n    A --> B\n  ```',
+    ]) {
+      const doc = '---\ntitle: Учёт\n---\n\n' + fence + '\n\nКонец'
+      const blocks = documentState(doc).field(liveBlocks).mermaid
+      expect(blocks.map(({ source, firstLine }) => ({ engine: 'mermaid', source, firstLine })))
+        .toEqual(markdownDocument(doc).diagrams)
+      expect(blocks).toHaveLength(1)
+    }
+    for (const fence of [
+      '```mermaid\nflowchart LR', '```mermaid\n\n```',
+      '```puml\nA -> B\n```', '```js\nA -> B\n```',
+      '````md\n```mermaid\nA -> B\n```\n````',
+    ]) {
+      expect(documentState('Начало\n\n' + fence).field(liveBlocks).mermaid).toEqual([])
+    }
+  })
+
+  it('reveals every touched Mermaid block while preserving the original document', () => {
+    const fence = '```mermaid\nflowchart LR\nA --> B\n```'
+    const doc = 'Начало\n\n' + fence + '\n\n' + fence + '\n\nКонец'
+    const state = documentState(doc)
+    const [first, second] = state.field(liveBlocks).mermaid
+    expect(state.field(liveBlocks).decorations.size).toBe(2)
+    for (const anchor of [first.from, first.to, second.from, second.to]) {
+      expect(state.update({ selection: { anchor } }).state.field(liveBlocks).decorations.size).toBe(1)
+    }
+    const selected = state.update({ selection: EditorSelection.range(first.from, second.to) }).state
+    expect(selected.field(liveBlocks).decorations.size).toBe(0)
+    const multiple = EditorState.create({
+      doc, extensions: [liveMarkdown, liveProperties, liveBlocks, EditorState.allowMultipleSelections.of(true)],
+      selection: EditorSelection.create([EditorSelection.cursor(first.from), EditorSelection.cursor(second.to)]),
+    })
+    expect(multiple.field(liveBlocks).decorations.size).toBe(0)
+    const collapsed = selected.update({ selection: { anchor: doc.length } }).state
+    expect(collapsed.field(liveBlocks).decorations.size).toBe(2)
+    expect(collapsed.doc).toBe(state.doc)
+  })
+
   it('only hides parsed markers off the current line', () => {
     const doc = '# Заголовок **жирный**\n\n> [!note] Пример\n> *курсив* и `code`\n\n\\*буквально* и **незакрыто\n\nВвод 🌿'
     const state = documentState(doc)

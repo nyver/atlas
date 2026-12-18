@@ -2,15 +2,17 @@ import { expect, test, type Page } from '@playwright/test'
 
 type VisualWindow = Window & {
   go: { app: { App: Record<string, (request?: Record<string, unknown>) => unknown> } }
-  visual: { jobs: string[]; stopped: string[]; opened: string[]; release: boolean; sessions: number }
+  visual: { jobs: string[]; stopped: string[]; opened: string[]; release: boolean; sessions: number
+    requests: Record<string, unknown>[]; saves: string[] }
 }
 
-async function open(page: Page) {
-  await page.addInitScript(() => {
+async function open(page: Page, initial?: string) {
+  await page.addInitScript(initial => {
     const w = window as unknown as VisualWindow
-    w.visual = { jobs: [], stopped: [], opened: [], release: false, sessions: 0 }
+    w.visual = { jobs: [], stopped: [], opened: [], release: false, sessions: 0, requests: [], saves: [] }
     const ok = (value: unknown) => ({ ok: true, value })
-    const text = '# Визуализация\n\n![Контур](Контур.svg)\n\n![[Большой.svg|96]]\n\n![Пропал](Нет.svg)\n\n![[Поток.mmd]]\n\n```mermaid\nflowchart LR\nA-->B\n```\n\n```puml\nA -> B\n```\n'
+    let text = initial ?? '# Визуализация\n\n![Контур](Контур.svg)\n\n![[Большой.svg|96]]\n\n![Пропал](Нет.svg)\n\n![[Поток.mmd]]\n\n```mermaid\nflowchart LR\nA-->B\n```\n\n```puml\nA -> B\n```\n'
+    let revision = 'r1'
     const items = [
       { id: 'note', kind: 'note', name: 'Главная.md', path: 'Главная.md' },
       { id: 'svg', kind: 'image', name: 'Контур.svg', path: 'Контур.svg' },
@@ -23,18 +25,26 @@ async function open(page: Page) {
     const read = (req?: Record<string, unknown>) => {
       const node = items.find(item => item.id === req?.fileId)
       return ok({ fileId: node?.id, path: node?.path, text: node?.kind === 'source' ? 'flowchart LR\nA-->B\n' : text,
-        revision: 'r1', bom: false, eol: 'LF', readOnly: false, finalNewline: true })
+        revision, bom: false, eol: 'LF', readOnly: false, finalNewline: true })
     }
     w.go = { app: { App: {
       ChooseVault: pick, RecentProfiles: () => ok([]), ListDir: () => ok({ items, nextCursor: '', skipped: 0 }),
       ReadFile: req => { w.visual.opened.push(String(req?.fileId)); return read(req) },
       RefreshFile: read, PutDraft: () => ok({}), DiscardBuffer: () => ok({}), SaveLayout: () => ok({}),
+      CloseVault: () => ok({}),
+      SaveFile: req => {
+        text = String(req?.text)
+        w.visual.saves.push(text)
+        revision += '-saved'
+        return ok({ fileId: req?.fileId, revision, editSeq: req?.editSeq, indexState: 'pendingRescan' })
+      },
       ListDrafts: () => ok({ drafts: [], uncertain: [], unreadable: 0 }),
       ResolveVisual: req => {
         const node = items.find(item => item.path === decodeURIComponent(String(req?.target)))
         return node ? ok(node) : { ok: false, error: { code: 'FILE_MISSING', message: 'Файл или папка больше недоступны.', retryable: true } }
       },
       RenderDiagram: async req => {
+        w.visual.requests.push({ ...req })
         const source = String(req?.source)
         w.visual.jobs.push(`${req?.sessionId}:${req?.engine}:${req?.fileId}:${source}`)
         if (source.includes('Задержка') && !source.includes('Ошибка')) {
@@ -42,13 +52,15 @@ async function open(page: Page) {
         }
         const response = { jobId: req?.jobId, editSeq: req?.editSeq, sourceHash: req?.sourceHash, line: 0 }
         if (req?.fileId === 'large') return ok({ ...response, diagnostic: { code: 'LIMIT', message: 'Превышен допустимый размер или лимит предпросмотра.', retryable: false } })
-        if (source.includes('Ошибка')) return ok({ ...response, line: 3, diagnostic: { code: 'RENDER_SYNTAX', message: 'Проверьте синтаксис схемы.', retryable: false } })
-        return ok({ ...response, asset: { mime: 'image/png', base64: png, width: 1, height: 1, revision: 'r1' } })
+        if (source.includes('Ошибка')) return ok({ ...response, line: Number(req?.firstLine || 1) + 2, diagnostic: { code: 'RENDER_SYNTAX', message: 'Проверьте синтаксис схемы.', retryable: false } })
+        if (source.includes('Таймаут') && !w.visual.release) return ok({ ...response, diagnostic: { code: 'TIMEOUT', message: 'Таймаут схемы.', retryable: true } })
+        if (source.includes('Лимит')) return ok({ ...response, diagnostic: { code: 'LIMIT', message: 'Лимит схемы.', retryable: false } })
+        return ok({ ...response, asset: { mime: 'image/png', base64: png, width: 180, height: 80, revision } })
       },
       CancelPreview: req => { w.visual.stopped.push(String(req?.jobId)); return ok({}) },
       RendererSettings: () => ok({ java: '', jar: '', graphviz: '', version: '', unavailable: false }),
     } } }
-  })
+  }, initial)
   await page.goto('/')
   await page.getByRole('button', { name: 'Выбрать папку' }).click()
   await expect(page.getByRole('heading', { name: 'Визуализация' })).toBeVisible()
@@ -115,4 +127,198 @@ test('T08 drops a pending preview on profile switch', async ({ page }) => {
   await page.evaluate(() => { (window as unknown as VisualWindow).visual.release = true })
   await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped.length)).toBeGreaterThan(0)
   await expect(page.getByRole('textbox', { name: 'Исходник заметки' })).toHaveCount(0)
+})
+
+const sequence = [
+  '# Визуализация', '', '```mermaid', 'sequenceDiagram', '  participant A as Учёт',
+  '  participant B as Брокер', '  A->>B: Операция', '```', '', 'Конец',
+].join('\n')
+
+async function liveEditor(page: Page) {
+  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  return page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
+}
+
+test('live Mermaid reuses the saved and dirty render path, preserves undo and saves source', async ({ page }) => {
+  await open(page, sequence)
+  const editor = await liveEditor(page)
+  const diagram = editor.getByRole('img', { name: 'Mermaid', exact: true })
+  await expect(diagram).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.at(-1)))
+    .toMatchObject({ fileId: 'note', revision: 'r1', dirty: false, firstLine: 4, source: expect.stringContaining('Учёт') })
+  await diagram.click()
+  await expect(editor).toBeFocused()
+  await expect(editor).toContainText('sequenceDiagram')
+  await expect(editor).toContainText('```mermaid')
+  await editor.press('ArrowDown')
+  await editor.press('End')
+  for (let i = 0; i < 4; i++) await editor.press('Backspace')
+  await page.keyboard.insertText('Заказы')
+  await editor.press('Control+End')
+  await expect(diagram).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.at(-1)))
+    .toMatchObject({ dirty: true, revision: '', source: expect.stringContaining('Заказы') })
+  expect(await page.evaluate(() => (window as unknown as VisualWindow).visual.saves)).toEqual([])
+  await editor.press('Control+z')
+  await expect(editor).not.toContainText('Заказы')
+  await editor.press('Control+y')
+  await expect(editor).toContainText('Заказы')
+  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: 'Исходник заметки' })).toContainText('Заказы')
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.saves))
+    .toEqual([sequence.replace('Учёт', 'Заказы')])
+  await page.getByRole('button', { name: 'Закрыть базу', exact: true }).click()
+  await page.getByRole('button', { name: 'Выбрать папку' }).click()
+  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: 'Исходник заметки' })).toContainText('Заказы')
+})
+
+test('live Mermaid supports keyboard entry from both directions and source selection', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await open(page, sequence)
+  const editor = await liveEditor(page)
+  await expect(editor.getByRole('img')).toBeVisible()
+  await editor.getByRole('button', { name: 'Править Mermaid' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(editor).toBeFocused()
+  await expect(editor).toContainText('sequenceDiagram')
+  await page.getByRole('button', { name: 'Рендереры' }).focus()
+  await expect(editor).toContainText('```mermaid')
+  await editor.press('Control+Home')
+  await editor.press('ArrowDown')
+  await editor.press('ArrowDown')
+  await expect(editor).toContainText('sequenceDiagram')
+  await editor.press('Control+End')
+  await expect(editor.getByRole('img')).toBeVisible()
+  await editor.press('ArrowUp')
+  await editor.press('ArrowUp')
+  await expect(editor).toContainText('sequenceDiagram')
+  await editor.press('Control+Home')
+  await editor.press('ArrowDown')
+  await editor.press('Shift+ArrowDown')
+  await expect(editor).toContainText('```mermaid')
+  await editor.press('Control+a')
+  await editor.press('Control+c')
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(sequence)
+})
+
+test('live Mermaid renders distant blocks only near the viewport', async ({ page }) => {
+  const text = sequence + '\n\n' + Array.from({ length: 250 }, (_, i) => 'Абзац ' + i + '\n').join('\n') +
+    '\n```mermaid\nflowchart LR\nFar --> Block\n```\n\nХвост'
+  await open(page, text)
+  await page.evaluate(() => { (window as unknown as VisualWindow).visual.requests = [] })
+  const editor = await liveEditor(page)
+  await expect(editor.getByRole('img', { name: 'Mermaid' }).first()).toBeVisible()
+  expect(await page.evaluate(() => (window as unknown as VisualWindow).visual.requests.some(
+    request => String(request.source).includes('Far --> Block')))).toBe(false)
+  await editor.press('Control+End')
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.some(
+    request => String(request.source).includes('Far --> Block')))).toBe(true)
+})
+
+test('live Mermaid maps diagnostics after YAML and keeps other diagrams usable', async ({ page }) => {
+  const text = '---\ntitle: Учёт\n---\n\n' + sequence.replace('Операция', 'Ошибка') +
+    '\n\n```mermaid\nflowchart LR\nТаймаут\n```\n\n```mermaid\nflowchart LR\nЛимит\n```\n\n' +
+    '```mermaid\nflowchart LR\nGood --> Node\n```\n\nКонец'
+  await open(page, text)
+  const editor = await liveEditor(page)
+  const errorBlock = editor.locator('.live-mermaid').first()
+  await expect(errorBlock).toContainText('Проверьте синтаксис схемы.')
+  await expect(errorBlock).toContainText('Ошибка')
+  await expect(errorBlock.getByRole('button', { name: 'Строка 10' })).toBeVisible()
+  await editor.press('Control+Home')
+  for (let i = 0; i < 4; i++) await editor.press('ArrowDown')
+  await editor.press('Home')
+  await page.keyboard.insertText('Новый абзац\n\n')
+  await editor.press('Control+End')
+  await errorBlock.getByRole('button', { name: 'Строка 12' }).click()
+  await expect(editor).toBeFocused()
+  await expect(editor).toContainText('```mermaid')
+  const selectionLine = await page.evaluate(() => window.getSelection()?.anchorNode?.parentElement?.closest('.cm-line')?.textContent)
+  expect(selectionLine).toContain('participant B')
+  await editor.press('ArrowDown')
+  await editor.press('End')
+  for (let i = 0; i < 6; i++) await editor.press('Backspace')
+  await page.keyboard.insertText('Готово')
+  await editor.press('Control+End')
+  await expect(editor.locator('.live-mermaid').first().getByRole('img')).toBeVisible()
+  await expect(editor.getByText('Таймаут схемы.')).toBeVisible()
+  await expect(editor.getByText('Лимит схемы.')).toBeVisible()
+  await expect(editor.locator('.live-mermaid').last().getByRole('img')).toBeVisible()
+  await page.evaluate(() => { (window as unknown as VisualWindow).visual.release = true })
+  await editor.getByRole('button', { name: 'Повторить' }).click()
+  await expect(editor.getByText('Таймаут схемы.')).toHaveCount(0)
+  await expect(editor.locator('.live-mermaid').nth(1).getByRole('img')).toBeVisible()
+})
+
+test('live Mermaid cancels obsolete requests on reveal, delete and mode switch', async ({ page }) => {
+  await open(page, sequence.replace('Операция', 'Задержка'))
+  const pending = () => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.at(-1)?.jobId)
+  await expect.poll(pending).toBeTruthy()
+  const editor = await liveEditor(page)
+  await expect(editor.getByText('Построение предпросмотра…')).toBeVisible()
+  // Wait for the live widget's request (the reading mode also had a delayed job).
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.length)).toBeGreaterThan(1)
+  const first = await pending()
+  await editor.getByRole('button', { name: 'Править Mermaid' }).click()
+  await expect(editor).toContainText('Задержка')
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped)).toContain(first)
+  await editor.press('Control+End')
+  await expect.poll(pending).not.toBe(first)
+  const second = await pending()
+  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped)).toContain(second)
+  await liveEditor(page)
+  await expect.poll(pending).not.toBe(second)
+  const third = await pending()
+  await editor.press('Control+a')
+  await page.keyboard.insertText('Новый текст')
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped)).toContain(third)
+  await page.evaluate(() => { (window as unknown as VisualWindow).visual.release = true })
+  await expect(editor).toHaveText('Новый текст')
+  await expect(editor.getByRole('img')).toHaveCount(0)
+})
+
+test('live Mermaid keeps unchanged widgets and cancels pending work on tab and profile switch', async ({ page }) => {
+  await open(page, sequence.replace('Операция', 'Задержка'))
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.length)).toBeGreaterThan(0)
+  const editor = await liveEditor(page)
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.length)).toBeGreaterThan(1)
+  const job = await page.evaluate(() => (window as unknown as VisualWindow).visual.requests.at(-1)?.jobId)
+  await editor.press('Control+Home')
+  await editor.press('ArrowRight')
+  await editor.press('ArrowRight')
+  await expect(editor.getByText('Построение предпросмотра…')).toBeVisible()
+  await page.getByRole('button', { name: 'Поток.mmd', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped)).toContain(job)
+  // The pending Mermaid request was kept during cursor motion.
+  expect(await page.evaluate(() => (window as unknown as VisualWindow).visual.requests.filter(
+    request => request.fileId === 'note').length)).toBe(2)
+  await page.getByRole('button', { name: 'Главная.md', exact: true }).last().click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.requests.filter(
+    request => request.fileId === 'note').length)).toBe(3)
+  const next = await page.evaluate(() => (window as unknown as VisualWindow).visual.requests.filter(
+    request => request.fileId === 'note').at(-1)?.jobId)
+  await page.getByRole('button', { name: 'Открыть папку', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped)).toContain(next)
+  await page.evaluate(() => { (window as unknown as VisualWindow).visual.release = true })
+  await expect(page.getByRole('heading', { name: 'Визуализация' })).toBeVisible()
+  await expect(page.locator('.live-mermaid')).toHaveCount(0)
+})
+
+test('live Mermaid displays inert source and never loads external resources', async ({ page }) => {
+  const external: string[] = []
+  await page.route('https://example.test/**', route => {
+    external.push(route.request().url())
+    return route.abort()
+  })
+  const text = '# Визуализация\n\n```mermaid\nflowchart LR\nA["<img src=https://example.test/x>"]\n' +
+    'click A "https://example.test/link"\n```\n\nКонец'
+  await open(page, text)
+  const editor = await liveEditor(page)
+  await editor.getByRole('img', { name: 'Mermaid' }).click()
+  await expect(editor).toContainText('https://example.test/link')
+  await expect(editor.locator('a, img:not(.cm-widgetBuffer)')).toHaveCount(0)
+  expect(external).toEqual([])
 })

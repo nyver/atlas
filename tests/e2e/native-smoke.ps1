@@ -1,5 +1,5 @@
 param(
-    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly,
+    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly,
     [int]$Width = 0, [int]$Height = 0,
     [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion,
     [string]$PreviousInstaller, [string]$UpgradeInstaller, [string]$CleanInstaller, [switch]$RequireCleanEnvironment
@@ -142,14 +142,14 @@ public static class AtlasSmokeCredential {
 }
 
 function Wait-For([scriptblock]$Probe, [string]$Message) {
-    $seconds = if ($VisualOnly) { 24 } else { 12 }
+    $seconds = if ($VisualOnly -or $MermaidOnly) { 24 } else { 12 }
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
         $result = & $Probe
         if ($result) { return $result }
         Start-Sleep -Milliseconds 100
     }
-    if (($VisualOnly -or $GitOnly -or $AssistantOnly) -and $window) {
+    if (($VisualOnly -or $MermaidOnly -or $GitOnly -or $AssistantOnly) -and $window) {
         $snapshot = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
             ForEach-Object { if ($_.Current.Name) { "$($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" } }
         Write-Host ($snapshot -join "`n")
@@ -322,6 +322,19 @@ $testCredentials = @()
 try {
     New-Item -ItemType Directory -Path $root, $profilePath | Out-Null
     Copy-Item -LiteralPath (Resolve-Path -LiteralPath 'tests/fixtures/training').Path -Destination $vaultPath -Recurse
+    if ($MermaidOnly) {
+        $mermaidNote = Join-Path $vaultPath '01 Mermaid.md'
+        $mermaidFixture = @(
+            '# Диаграмма', '', '```mermaid', 'sequenceDiagram',
+            '  participant A as Учёт', '  participant D as БД учёта',
+            '  participant R as Отправитель', '  participant B as Брокер',
+            '  participant H as История', '  A->>D: Запись события',
+            '  R->>D: Прочитать событие', '  R->>B: Передать снимок',
+            '  B-->>R: Подтвердить приём', '  B->>H: Доставить снимок',
+            '  H-->>B: Подтвердить фиксацию', '```', '', 'Конец.'
+        ) -join "`n"
+        [IO.File]::WriteAllText($mermaidNote, $mermaidFixture, [Text.UTF8Encoding]::new($false))
+    }
     if ($LivePreviewOnly) {
         $liveNote = Join-Path $vaultPath '01 Live Preview.md'
         $fixture = @(
@@ -427,6 +440,34 @@ invalid declaration xx
     Wait-For { Find-UI 'Решение о периоде' ([System.Windows.Automation.ControlType]::Button) } 'The selected Markdown fixture did not appear in WebView2' | Out-Null
     if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'Viewing changed the fixture' }
     'PASS native WebView2 -> Wails -> Go -> NTFS read and T01 hashes'
+
+    if ($MermaidOnly) {
+        $image = [System.Windows.Automation.ControlType]::Image
+        $edit = [System.Windows.Automation.ControlType]::Edit
+        Click-UI '01 Mermaid.md'
+        Click-UI 'Живой предпросмотр'
+        $editor = Wait-For { Find-UI 'Живой предпросмотр заметки' $edit } 'The Mermaid editor did not appear'
+        Send-EditorKeys $editor @('^{END}')
+        Wait-For { Find-UI 'Mermaid' $image } 'The native sequence diagram did not render' | Out-Null
+        Click-UI 'Править Mermaid'
+        Wait-For { (Read-EditorText $editor).Contains('participant A as Учёт') } 'The Mermaid source did not open' | Out-Null
+        if (-not [AtlasSmokeWindow]::Focus($mainHandle)) { throw 'The Mermaid editor could not receive input' }
+        # Navigate from the document start with ordinary editor commands.
+        # Do not reset focus between keystrokes via UI Automation.
+        foreach ($key in @('^{HOME}', '{DOWN}', '{DOWN}', '{DOWN}', '{DOWN}', '{END}', '{BACKSPACE 4}', 'Orders')) {
+            [System.Windows.Forms.SendKeys]::SendWait($key)
+            Start-Sleep -Milliseconds 100
+        }
+        Wait-For { (Read-EditorText $editor).Contains('participant A as Orders') } 'The Mermaid participant was not edited' | Out-Null
+        Send-EditorKeys $editor @('^{END}')
+        Wait-For { Find-UI 'Mermaid' $image } 'The edited diagram did not render' | Out-Null
+        if ([IO.File]::ReadAllText($mermaidNote) -cne $mermaidFixture) { throw 'Preview changed the note on disk' }
+        Click-UI 'Сохранить'
+        $expected = $mermaidFixture.Replace('participant A as Учёт', 'participant A as Orders')
+        Wait-For { [IO.File]::ReadAllText($mermaidNote) -ceq $expected } 'Mermaid save did not preserve the Markdown source' | Out-Null
+        'PASS native Mermaid sequence diagram, source edit, updated rendering and Markdown save'
+        return
+    }
 
     if ($LivePreviewOnly) {
         $edit = [System.Windows.Automation.ControlType]::Edit

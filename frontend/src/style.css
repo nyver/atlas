@@ -166,6 +166,8 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .live-preview .live-external-reference { color: var(--muted); }
 .live-table, .live-properties, .live-properties-error { margin-inline: clamp(16px, 4vw, 52px); }
 .live-table { overflow-x: auto; }
+.live-mermaid { margin-inline: clamp(16px, 4vw, 52px); overflow-x: auto; white-space: normal; }
+.live-mermaid .visual-preview img { cursor: pointer; }
 .live-table table { border-collapse: collapse; width: 100%; }
 .live-table th, .live-table td { border: 1px solid var(--border); padding: 4px 10px; text-align: start; white-space: pre-wrap; }
 .live-table th { background: var(--nav); }
