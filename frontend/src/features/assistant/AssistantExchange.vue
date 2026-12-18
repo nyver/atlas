@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
-import { renderAnswer } from './answerMarkdown'
+import { renderAnswer, type AnswerCopyBlock } from './answerMarkdown'
 import AnswerDiagram from './AnswerDiagram.vue'
 import type { Exchange } from './store'
 
@@ -8,21 +8,25 @@ const props = defineProps<{ exchange: Exchange; sessionId: string }>()
 const emit = defineEmits<{
   cite: [sourceId: string]
   repeat: []
-  copy: [text: string]
+  copy: [text: string, kind?: AnswerCopyBlock['kind']]
 }>()
 
 const rendered = computed(() => {
   const answer = props.exchange.answer
-  return answer.status !== 'running' ? renderAnswer(answer.text, answer.citedIds) : { html: '', diagrams: [] }
+  return answer.status !== 'running' ? renderAnswer(answer.text, answer.citedIds) : { html: '', diagrams: [], copyBlocks: [] }
 })
 type DiagramBlock = { element: HTMLElement; key: number; source: string }
 const answerBody = useTemplateRef('answerBody')
 const answerDiagrams = shallowRef<DiagramBlock[]>([])
 let diagramGeneration = 0
-watch(() => rendered.value.html, async () => {
+watch(rendered, async () => {
   const stamp = ++diagramGeneration
   await nextTick()
-  if (!answerBody.value || stamp !== diagramGeneration) return
+  if (stamp !== diagramGeneration) return
+  if (!answerBody.value) {
+    answerDiagrams.value = []
+    return
+  }
   const points = Array.from(answerBody.value.querySelectorAll<HTMLElement>('[data-diagram]'))
   answerDiagrams.value = points.flatMap((element, index) => {
     const descriptor = rendered.value.diagrams[Number(element.dataset.diagram)]
@@ -30,9 +34,16 @@ watch(() => rendered.value.html, async () => {
   })
 }, { immediate: true, flush: 'post' })
 
-function readCitation(event: MouseEvent) {
-  if (event.target instanceof HTMLButtonElement && event.target.dataset.source) {
-    emit('cite', event.target.dataset.source)
+function answerAction(event: MouseEvent) {
+  const button = event.target
+  if (!(button instanceof HTMLButtonElement) || !answerBody.value?.contains(button)) return
+  const blockIndex = button.dataset.copyBlock
+  if (blockIndex !== undefined && /^(?:0|[1-9]\d*)$/u.test(blockIndex)) {
+    const index = Number(blockIndex)
+    const block = Number.isSafeInteger(index) ? rendered.value.copyBlocks[index] : undefined
+    if (block) emit('copy', block.markdown, block.kind)
+  } else if (button.dataset.source) {
+    emit('cite', button.dataset.source)
   }
 }
 
@@ -88,7 +99,7 @@ const providerMessages: Record<string, string> = {
       <p v-if="exchange.answer.finishReason === 'length' || exchange.answer.finishReason === 'limit'">Достигнут лимит ответа.</p>
       <pre v-if="exchange.answer.status === 'running'" class="assistant-stream">{{ exchange.answer.text }}</pre>
       <!-- eslint-disable-next-line vue/no-v-html -->
-      <div v-else ref="answerBody" class="assistant-answer-body" @click="readCitation" v-html="rendered.html" />
+      <div v-else ref="answerBody" class="assistant-answer-body" @click="answerAction" v-html="rendered.html" />
       <Teleport v-for="block in answerDiagrams" :key="block.key" :to="block.element">
         <AnswerDiagram :session-id="sessionId" :source="block.source" :label="'Схема ' + (block.key + 1)" />
       </Teleport>

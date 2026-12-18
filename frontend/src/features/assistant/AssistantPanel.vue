@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import { storeToRefs } from 'pinia'
+import { ClipboardSetText } from '../../../wailsjs/runtime/runtime'
 import { bindings, call, explanation, type assistant, type app } from '../../bridge'
 import { useWorkspace } from '../workspace/store'
 import AssistantExchange from './AssistantExchange.vue'
+import type { AnswerCopyBlock } from './answerMarkdown'
 import { useAssistant, type QuestionInput, type Scope } from './store'
 
 defineProps<{ fullscreen: boolean }>()
@@ -31,6 +33,8 @@ const citationLoading = ref(false)
 const citationError = ref('')
 const citationRequestId = ref('')
 let citationVersion = 0
+const copyFeedback = ref<{ message: string; failed: boolean }>()
+let copyVersion = 0
 
 const selection = computed(() => {
   const tab = workspace.current
@@ -68,6 +72,10 @@ watch(activeChatId, () => {
   citationLoading.value = false
   citationRequestId.value = ''
 })
+watch([sessionId, activeChatId], () => {
+  copyVersion++
+  copyFeedback.value = undefined
+}, { flush: 'sync' })
 watch(() => {
   const exchanges = activeChat.value?.exchanges ?? []
   const last = exchanges.at(-1)
@@ -83,7 +91,10 @@ watch(() => !!review.value, async (open, wasOpen) => {
   if (open && review.value && !reviewDialog.value?.open) reviewDialog.value?.showModal()
   if (!open && wasOpen && !review.value) focus()
 })
-onBeforeUnmount(() => { void store.dismissReview() })
+onBeforeUnmount(() => {
+  copyVersion++
+  void store.dismissReview()
+})
 
 function command(questionText: string, summarize = false, requestScope: Scope = 'document') {
   scope.value = requestScope
@@ -217,12 +228,26 @@ async function showCitation(requestId: string, sourceId: string, navigate = fals
   }
 }
 
-async function copyMessage(text: string) {
+async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
   if (!text) return
+  const version = ++copyVersion
+  copyFeedback.value = undefined
   try {
-    await navigator.clipboard.writeText(text)
+    const runtime: unknown = (window as Window & { runtime?: unknown }).runtime
+    if (runtime && typeof runtime === 'object' && 'ClipboardSetText' in runtime && typeof runtime.ClipboardSetText === 'function') {
+      if (await ClipboardSetText(text) !== true) throw new Error('Clipboard write failed')
+    } else {
+      await navigator.clipboard.writeText(text)
+    }
+    if (version === copyVersion) {
+      const message = kind === 'table' ? 'Таблица скопирована.' : kind === 'diagram' ? 'Диаграмма скопирована.' : 'Сообщение скопировано.'
+      copyFeedback.value = { message, failed: false }
+    }
   } catch {
-    error.value = 'Не удалось скопировать сообщение.'
+    if (version === copyVersion) {
+      const target = kind === 'table' ? 'таблицу' : kind === 'diagram' ? 'диаграмму' : 'сообщение'
+      copyFeedback.value = { message: `Не удалось скопировать ${target}.`, failed: true }
+    }
   }
 }
 </script>
@@ -317,6 +342,10 @@ async function copyMessage(text: string) {
       <p v-if="citationError" class="message error" role="alert">{{ citationError }}</p>
     </div>
 
+    <p
+      v-if="copyFeedback" class="assistant-copy-feedback" :class="{ 'message error': copyFeedback.failed }"
+      :role="copyFeedback.failed ? 'alert' : 'status'"
+    >{{ copyFeedback.message }}</p>
     <form class="assistant-composer" @submit.prevent="submit">
       <p v-if="!ready" class="assistant-muted">
         {{ settings?.mode === 'OFF' ? 'Ассистент выключен для этой базы.' :

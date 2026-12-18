@@ -19,6 +19,9 @@ interface AssistantMock {
   finishConfirmation?: () => void
   clipboard: string[]
   clipboardFailure: boolean
+  holdClipboard: boolean
+  finishClipboard?: () => void
+  finishRender?: () => void
   requests: number
   requestId: string
   publish: (topic: string, sessionId: string, seq: number, text: string) => void
@@ -45,7 +48,7 @@ async function setup(page: Page, external = false) {
     app.mock = {
       failure: false, seq: 0, status: 'running', text: '', questions: [], navigation: [], probes: 0,
       revision: 'r1', confirmations: [], cancellations: [], keys: [], refinements: [], holdRefine: false, holdConfirmation: false,
-      clipboard: [], clipboardFailure: false, requests: 0, requestId: 'request',
+      clipboard: [], clipboardFailure: false, holdClipboard: false, requests: 0, requestId: 'request',
       publish: (topic, sessionId, seq, text) => {
         events.get(topic)?.forEach(listener => listener({ sessionId, jobId: app.mock.requestId, topic, seq, data: { text } }))
       },
@@ -54,7 +57,9 @@ async function setup(page: Page, external = false) {
       configurable: true,
       value: {
         writeText: async (text: string) => {
-          if (app.mock.clipboardFailure) throw new Error('clipboard unavailable')
+          const failure = app.mock.clipboardFailure
+          if (app.mock.holdClipboard) await new Promise<void>(resolve => { app.mock.finishClipboard = resolve })
+          if (failure) throw new Error('clipboard unavailable')
           app.mock.clipboard.push(text)
         },
       },
@@ -97,6 +102,7 @@ async function setup(page: Page, external = false) {
       ReadFile: () => ok(document),
       RefreshFile: () => ok({ ...document, revision: app.mock.revision }),
       SaveLayout: () => ok({}),
+      PutDraft: () => ok({}),
       ModelSettings: () => ok(settings()),
       SaveProfile: request => {
         const next = request?.settings as ReturnType<typeof settings>
@@ -151,6 +157,18 @@ async function setup(page: Page, external = false) {
       AnswerSnapshot: request => ok({ requestId: request?.requestId, seq: app.mock.seq, text: app.mock.text, status: app.mock.status,
         citedIds: app.mock.status === 'complete' ? ['S1'] : [], unknownIds: app.mock.status === 'complete' ? ['S99'] : [],
         code: '', retryAfter: '', finishReason: '' }),
+      RenderSnippet: async request => {
+        const source = String(request?.source)
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source))
+        const sourceHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+        const response = { jobId: request?.jobId, sourceHash, line: 0 }
+        if (source.includes('Задержка')) await new Promise<void>(resolve => { app.mock.finishRender = resolve })
+        if (source.includes('Ошибка')) return ok({ ...response, diagnostic: { code: 'RENDER_SYNTAX', message: 'Ошибка синтаксиса схемы', retryable: false } })
+        return ok({ ...response, asset: { mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/r1sAAAAASUVORK5CYII=', width: 180, height: 80 } })
+      },
+      CancelPreview: () => ok({}),
+      RenderDiagram: request => ok({ jobId: request?.jobId, sourceHash: request?.sourceHash, editSeq: request?.editSeq, line: 0,
+        asset: { mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/r1sAAAAASUVORK5CYII=', width: 180, height: 80 } }),
       OpenCitation: () => ok({ source, state: 'current', currentRevision: 'r1', line: 3, column: 1, endLine: 3, endColumn: 17, fileId: node.id }),
       OpenIndexed: request => {
         app.mock.navigation.push(Number(request?.line))
@@ -443,4 +461,231 @@ test('A10 toggles fullscreen without losing the draft, scope or history', async 
   await expect(question).toHaveValue('Черновик перед раскрытием')
   await expect(panel.getByLabel('Область')).toHaveValue('document')
   await expect(panel.locator('.assistant-message')).toHaveCount(2)
+})
+
+const firstTable = '| Критерий | A | B | C | D | E |\n| :--- | --- | --- | --- | --- | ---: |\n| [S1] | 1 | 2 | 3 | 4 | 5 |'
+const secondTable = '| Имя | Значение |\n| --- | :---: |\n| **Учёт** | `a\\|b` |'
+const firstDiagram = '```mermaid\nflowchart LR\n  A[Задержка] --> B\n```'
+const brokenDiagram = '```mermaid\nОшибка\n```'
+const plantuml = '```puml\nAlice -> Bob: Привет\n```'
+const blockAnswer = ['Таблицы и диаграммы', '', firstTable, '', firstDiagram, '', secondTable, '', brokenDiagram, '', plantuml, '', 'Конец ответа.'].join('\n')
+
+test('copies individual Markdown blocks, including pending and failed previews', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 720 })
+  await setup(page)
+  await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: 'Ассистент' })
+  const question = panel.getByRole('textbox', { name: 'Вопрос' })
+  await question.fill('Таблицы и схемы')
+  await question.press('Enter')
+  await expect(panel.getByRole('button', { name: 'Остановить' })).toBeVisible()
+  await page.evaluate(text => {
+    const { mock } = window as unknown as MockWindow
+    mock.seq = 1
+    mock.text = text
+    mock.publish('answer.delta', 'session1', 1, text)
+  }, blockAnswer)
+  await expect(panel.locator('.assistant-stream')).toContainText('Критерий')
+  const tables = panel.getByRole('button', { name: 'Копировать таблицу', exact: true })
+  const diagrams = panel.getByRole('button', { name: 'Копировать диаграмму', exact: true })
+  await expect(tables).toHaveCount(0)
+  await expect(diagrams).toHaveCount(0)
+  await page.evaluate(() => {
+    const { mock } = window as unknown as MockWindow
+    mock.seq = 2
+    mock.status = 'complete'
+    mock.publish('answer.done', 'session1', 2, '')
+  })
+  await expect(tables).toHaveCount(2)
+  await expect(diagrams).toHaveCount(3)
+  await expect(panel.getByText('Построение предпросмотра…')).toBeVisible()
+  await expect(panel.getByText('Ошибка синтаксиса схемы')).toBeVisible()
+  const firstScroll = panel.locator('.assistant-table-scroll').first()
+  expect(await firstScroll.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true)
+  await tables.first().focus()
+  await page.keyboard.press('Enter')
+  await expect(panel.getByText('Таблица скопирована.', { exact: true })).toBeVisible()
+  await expect(tables.first()).toBeFocused()
+  await page.keyboard.press('Tab')
+  const citation = panel.getByRole('button', { name: '[S1]', exact: true })
+  await expect(citation).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(panel.getByRole('region', { name: 'Цитата' })).toBeVisible()
+  await panel.getByRole('button', { name: 'Закрыть цитату' }).click()
+  await diagrams.nth(0).click()
+  await tables.nth(1).click()
+  await diagrams.nth(1).click()
+  await panel.getByRole('button', { name: 'Развернуть' }).click()
+  await diagrams.nth(2).click()
+  await panel.getByRole('button', { name: 'Копировать ответ' }).click()
+  expect(await page.evaluate(() => (window as unknown as MockWindow).mock.clipboard)).toEqual([
+    firstTable, firstDiagram, secondTable, brokenDiagram, plantuml, blockAnswer,
+  ])
+  await page.evaluate(() => (window as unknown as MockWindow).mock.finishRender?.())
+  await expect(panel.getByRole('img', { name: 'Схема 1', exact: true })).toBeVisible()
+  await panel.getByRole('button', { name: 'Новый чат' }).click()
+  await expect(tables).toHaveCount(0)
+  await panel.getByLabel('Чат').selectOption({ label: 'Таблицы и схемы' })
+  await tables.nth(1).click()
+  expect(await page.evaluate(() => (window as unknown as MockWindow).mock.clipboard.at(-1))).toBe(secondTable)
+  await expect(question).toHaveValue('Таблицы и схемы')
+  expect(await page.evaluate(() => (window as unknown as MockWindow).mock.requests)).toBe(1)
+})
+
+test('copies partial and stopped answers and retries clipboard errors without stale feedback', async ({ page }) => {
+  await setup(page)
+  await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: 'Ассистент' })
+  const question = panel.getByRole('textbox', { name: 'Вопрос' })
+  await question.fill('Неполный ответ')
+  await question.press('Enter')
+  await expect(panel.getByRole('button', { name: 'Остановить' })).toBeVisible()
+  await page.evaluate(text => {
+    const { mock } = window as unknown as MockWindow
+    mock.seq = 1
+    mock.status = 'partial'
+    mock.text = text
+    mock.publish('answer.done', 'session1', 1, '')
+    mock.clipboardFailure = true
+  }, secondTable)
+  const table = panel.getByRole('button', { name: 'Копировать таблицу' })
+  await expect(panel.getByText('Ответ неполный.')).toBeVisible()
+  await table.click()
+  await expect(panel.getByRole('alert')).toHaveText('Не удалось скопировать таблицу.')
+  await page.evaluate(() => { (window as unknown as MockWindow).mock.clipboardFailure = false })
+  await table.click()
+  await expect(panel.getByText('Таблица скопирована.')).toBeVisible()
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  // The desktop runtime reports a boolean result. Browser clipboard failures
+  // remain isolated from a successful native write.
+  await page.evaluate(() => {
+    const { mock, runtime } = window as unknown as MockWindow
+    mock.clipboardFailure = true
+    runtime.ClipboardSetText = () => Promise.resolve(false)
+  })
+  await table.click()
+  await expect(panel.getByRole('alert')).toHaveText('Не удалось скопировать таблицу.')
+  await page.evaluate(() => {
+    const { mock, runtime } = window as unknown as MockWindow
+    runtime.ClipboardSetText = async (text: string) => {
+      mock.clipboard.push(text)
+      return true
+    }
+  })
+  await table.click()
+  await expect(panel.getByText('Таблица скопирована.')).toBeVisible()
+  await page.evaluate(() => { delete (window as unknown as MockWindow).runtime.ClipboardSetText })
+  await expect(question).toHaveValue('Неполный ответ')
+  await expect(page.getByRole('heading', { name: 'Учебная база' })).toBeVisible()
+  await page.evaluate(() => {
+    const { mock } = window as unknown as MockWindow
+    mock.holdClipboard = true
+    mock.clipboardFailure = true
+  })
+  await table.click()
+  await expect.poll(() => page.evaluate(() => !!(window as unknown as MockWindow).mock.finishClipboard)).toBe(true)
+  await panel.getByRole('button', { name: 'Новый чат' }).click()
+  await page.evaluate(() => {
+    const { mock } = window as unknown as MockWindow
+    mock.finishClipboard?.()
+    mock.holdClipboard = false
+    mock.clipboardFailure = false
+    mock.seq = 0
+    mock.status = 'running'
+    mock.text = ''
+  })
+  await expect(panel.locator('.assistant-copy-feedback')).toHaveCount(0)
+  await question.fill('Остановленный ответ')
+  await question.press('Enter')
+  await expect(panel.getByRole('button', { name: 'Остановить' })).toBeVisible()
+  await page.evaluate(() => {
+    const { mock } = window as unknown as MockWindow
+    mock.seq = 1
+    mock.status = 'cancelled'
+    mock.text = '```mermaid\nflowchart LR\nA --> B'
+    mock.publish('answer.done', 'session1', 1, '')
+  })
+  await expect(panel.getByText('Генерация остановлена.')).toBeVisible()
+  await panel.getByRole('button', { name: 'Копировать диаграмму' }).click()
+  await expect(panel.getByText('Диаграмма скопирована.')).toBeVisible()
+  expect(await page.evaluate(() => (window as unknown as MockWindow).mock.clipboard)).toEqual([secondTable, secondTable, '```mermaid\nflowchart LR\nA --> B\n```'])
+  await expect(question).toHaveValue('Остановленный ответ')
+  expect(await page.evaluate(() => (window as unknown as MockWindow).mock.requests)).toBe(2)
+  await page.evaluate(() => {
+    const { mock } = window as unknown as MockWindow
+    mock.holdClipboard = true
+    mock.finishClipboard = undefined
+    mock.clipboardFailure = true
+  })
+  await panel.getByRole('button', { name: 'Копировать диаграмму' }).click()
+  await expect.poll(() => page.evaluate(() => !!(window as unknown as MockWindow).mock.finishClipboard)).toBe(true)
+  await page.getByRole('button', { name: 'Открыть папку', exact: true }).click()
+  await expect(panel).toHaveCount(0)
+  await page.evaluate(() => (window as unknown as MockWindow).mock.finishClipboard?.())
+  await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
+  await expect(panel.locator('.assistant-copy-feedback')).toHaveCount(0)
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+})
+
+test('pastes separately copied Markdown from the clipboard into the live editor', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.setViewportSize({ width: 1440, height: 940 })
+  await setup(page)
+  await page.evaluate(() => { Reflect.deleteProperty(navigator, 'clipboard') })
+  await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: 'Ассистент' })
+  const question = panel.getByRole('textbox', { name: 'Вопрос' })
+  await question.fill('Перенос блоков')
+  await question.press('Enter')
+  await expect(panel.getByRole('button', { name: 'Остановить' })).toBeVisible()
+  const diagram = '```mermaid\nflowchart LR\nA --> B\n```'
+  await page.evaluate(text => {
+    const { mock } = window as unknown as MockWindow
+    mock.seq = 1
+    mock.status = 'complete'
+    mock.text = text
+    mock.publish('answer.done', 'session1', 1, '')
+  }, [secondTable, diagram, plantuml].join('\n\n'))
+  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  const editor = page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
+  await editor.press('Control+End')
+  await editor.press('Enter')
+  const tableButton = panel.getByRole('button', { name: 'Копировать таблицу', exact: true })
+  const diagramButtons = panel.getByRole('button', { name: 'Копировать диаграмму', exact: true })
+  for (const [button, source] of [[tableButton, secondTable], [diagramButtons.nth(0), diagram], [diagramButtons.nth(1), plantuml]] as const) {
+    await button.click()
+    await expect.poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/gu, '\n'))).toBe(source)
+    await editor.press('Control+End')
+    await editor.press('Control+v')
+    if (source === secondTable) {
+      const header = editor.getByRole('button', { name: 'Имя', exact: true })
+      await expect(header).toBeVisible()
+      await editor.press('Control+z')
+      await expect(header).toHaveCount(0)
+      await editor.press('Control+y')
+      await expect(header).toBeVisible()
+    }
+    await editor.press('End')
+    await editor.press('Enter')
+    await editor.press('Enter')
+  }
+  await expect(editor.getByRole('button', { name: 'Учёт', exact: false })).toBeVisible()
+  await expect(editor.getByRole('img', { name: 'Mermaid', exact: true })).toBeVisible()
+  await expect(editor.getByRole('img', { name: 'PlantUML', exact: true })).toBeVisible()
+  await editor.getByRole('button', { name: 'Учёт', exact: false }).click()
+  const cell = page.getByRole('textbox', { name: 'Правка ячейки 2, 1' })
+  await cell.fill('Учёт 1')
+  await cell.press('Enter')
+  await expect(editor.getByRole('button', { name: 'Учёт 1', exact: true })).toBeVisible()
+  await editor.press('Control+z')
+  await editor.press('Control+End')
+  await expect(editor.getByRole('button', { name: 'Учёт', exact: false })).toBeVisible()
+  await editor.getByRole('img', { name: 'Mermaid', exact: true }).click()
+  await expect(editor).toContainText('flowchart LR')
+  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  const sourceEditor = page.getByRole('textbox', { name: 'Исходник заметки' })
+  const text = (await sourceEditor.locator('.cm-line').allTextContents()).join('\n')
+  for (const source of [secondTable, diagram, plantuml]) expect(text).toContain(source)
+  await expect(page.getByText('Есть правки', { exact: true })).toBeVisible()
+  expect(await page.evaluate(() => (window as unknown as MockWindow).mock.requests)).toBe(1)
 })

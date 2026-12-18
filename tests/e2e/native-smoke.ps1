@@ -1,5 +1,5 @@
 param(
-    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly, [switch]$EditorToolsOnly,
+    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly, [switch]$EditorToolsOnly, [switch]$AssistantCopyOnly,
     [int]$Width = 0, [int]$Height = 0,
     [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion,
     [string]$PreviousInstaller, [string]$UpgradeInstaller, [string]$CleanInstaller, [switch]$RequireCleanEnvironment, [switch]$RepairOnly
@@ -152,14 +152,14 @@ public static class AtlasSmokeCredential {
 }
 
 function Wait-For([scriptblock]$Probe, [string]$Message) {
-    $seconds = if ($VisualOnly -or $MermaidOnly -or $EditorToolsOnly) { 24 } else { 12 }
+    $seconds = if ($VisualOnly -or $MermaidOnly -or $EditorToolsOnly -or $AssistantCopyOnly) { 24 } else { 12 }
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
         $result = & $Probe
         if ($result) { return $result }
         Start-Sleep -Milliseconds 100
     }
-    if (($VisualOnly -or $MermaidOnly -or $GitOnly -or $AssistantOnly -or $EditorToolsOnly) -and $window) {
+    if (($VisualOnly -or $MermaidOnly -or $GitOnly -or $AssistantOnly -or $EditorToolsOnly -or $AssistantCopyOnly) -and $window) {
         $snapshot = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
             ForEach-Object { if ($_.Current.Name) { "$($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" } }
         Write-Host ($snapshot -join "`n")
@@ -835,7 +835,7 @@ invalid declaration xx
         return
     }
 
-    if ($AssistantOnly) {
+    if ($AssistantOnly -or $AssistantCopyOnly) {
         if (-not ('AtlasAssistantServer' -as [type])) {
             Add-Type -TypeDefinition (Get-Content -Raw -Encoding utf8 -LiteralPath 'tests/e2e/assistant-server.cs')
         }
@@ -851,6 +851,47 @@ invalid declaration xx
         Wait-For { Find-UI 'Модели получены. Выберите или введите ID.' $text } 'The local model probe did not complete' | Out-Null
         if ($assistantServer.Requests -ne 1 -or $assistantServer.LastQuestion) { throw 'Probe included documents or sent multiple requests' }
         Click-UI 'Настройки модели'
+
+        if ($AssistantCopyOnly) {
+            $image = [System.Windows.Automation.ControlType]::Image
+            $originalClipboard = [System.Windows.Forms.Clipboard]::GetDataObject()
+            $clipboardChanged = $false
+            try {
+                Set-UIValue 'Вопрос' 'event_id таблица и диаграммы'
+                Click-UI 'Задать вопрос'
+                $tableCopy = Wait-For { Find-UI 'Копировать таблицу' $button } 'The table copy action did not appear'
+                $diagramCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Копировать диаграмму')
+                $diagramCopies = @(Wait-For {
+                    $elements = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $diagramCondition))
+                    if ($elements.Count -eq 2) { $elements }
+                } 'Both diagram copy actions did not appear')
+                Wait-For { Find-UI 'Схема 1' $image } 'The assistant Mermaid preview did not render' | Out-Null
+                $answerCopy = Wait-For { Find-UI 'Копировать ответ' $button } 'The full answer copy action was missing'
+                $blocks = @(
+                    @{ Button = $tableCopy; Expected = [AtlasAssistantServer]::CopyTable; Status = 'Таблица скопирована.' },
+                    @{ Button = $diagramCopies[0]; Expected = [AtlasAssistantServer]::CopyMermaid; Status = 'Диаграмма скопирована.' },
+                    @{ Button = $diagramCopies[1]; Expected = [AtlasAssistantServer]::CopyPlantUML; Status = 'Диаграмма скопирована.' },
+                    @{ Button = $answerCopy; Expected = [AtlasAssistantServer]::CopyAnswer; Status = 'Сообщение скопировано.' },
+                    @{ Button = $tableCopy; Expected = [AtlasAssistantServer]::CopyTable; Status = 'Таблица скопирована.' }
+                )
+                foreach ($block in $blocks) {
+                    $block.Button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    Wait-For { Find-UI $block.Status $text } 'The WebView2 clipboard write was not confirmed' | Out-Null
+                    $clipboardChanged = $true
+                    Wait-For { [System.Windows.Forms.Clipboard]::GetText().Replace("`r`n", "`n") -ceq $block.Expected } 'The clipboard did not contain the selected Markdown block' | Out-Null
+                }
+                if ($assistantServer.Requests -ne 2 -or (Compare-Object $before (Read-TreeHashes $vaultPath))) { throw 'Copying or unsaved editing changed the fixture or sent another request' }
+                'PASS native individual Markdown copy, system clipboard, repeat, full answer copy and unchanged files'
+            } finally {
+                if ($clipboardChanged) {
+                    try {
+                        if ($originalClipboard) { [System.Windows.Forms.Clipboard]::SetDataObject($originalClipboard, $true) }
+                        else { [System.Windows.Forms.Clipboard]::Clear() }
+                    } catch { Write-Warning 'The original clipboard content could not be restored.' }
+                }
+            }
+            return
+        }
 
         Set-UIValue 'Вопрос' 'Где вычисляются экземпляры?'
         Click-UI 'Задать вопрос'

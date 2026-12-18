@@ -7,6 +7,10 @@ using System.Threading;
 
 public sealed class AtlasAssistantServer : IDisposable
 {
+    public const string CopyTable = "| Вход | Результат |\n| :--- | ---: |\n| Учёт | Запись |";
+    public const string CopyMermaid = "```mermaid\nflowchart LR\n  A[Учет] --> B[Брокер]\n```";
+    public const string CopyPlantUML = "```puml\nAlice -> Bob: Пример\n```";
+    public const string CopyAnswer = "Таблица и диаграммы. [S1]\n\n" + CopyTable + "\n\n" + CopyMermaid + "\n\n" + CopyPlantUML;
     private static readonly Encoding Utf8 = new UTF8Encoding(false);
     private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
     private readonly Thread worker;
@@ -96,6 +100,10 @@ public sealed class AtlasAssistantServer : IDisposable
             {
                 Write(stream, "data: {\"choices\":[\r\n");
                 Write(stream, "data: {\"delta\":{\"content\":\"Сервис pfin-events [S1]. [S99]\"}}]}\r\n\r\ndata: [DONE]\n\n");
+            }
+            else if (LastQuestion.Contains("Вопрос: event_id таблица и диаграммы"))
+            {
+                Write(stream, "data: {\"choices\":[{\"delta\":{\"content\":\"" + CopyAnswer.Replace("\n", "\\n") + "\"}}]}\n\ndata: [DONE]\n\n");
             }
             else if (LastQuestion.Contains("Вопрос: event_id"))
             {

@@ -86,9 +86,17 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .assistant-budgets { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .assistant-muted { font-size: 12px; color: var(--muted); }
 .assistant-stream { font: inherit; }
-.assistant-answer-body { overflow-wrap: anywhere; }
+.assistant-answer-body { min-width: 0; overflow-wrap: anywhere; }
 .assistant-answer-body > :is(p, pre, blockquote, ul, ol) { margin: 0 0 8px; }
 .assistant-answer-body pre, .assistant-context pre, .assistant-citation pre { padding: 8px; background: var(--nav); border-radius: 5px; }
+.assistant-block-actions { display: flex; justify-content: flex-end; margin: 4px 0; }
+.assistant-block-actions .ghost { padding: 2px 8px; font-size: 12px; color: var(--accent); border-color: var(--border); }
+.assistant-block-actions .ghost:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.assistant-table-scroll { max-width: 100%; overflow-x: auto; margin-bottom: 8px; }
+.assistant-table-scroll table { width: 100%; border-collapse: collapse; }
+.assistant-table-scroll :is(th, td) { min-width: 64px; padding: 4px 8px; border: 1px solid var(--border); text-align: start; }
+.assistant-table-scroll th { background: var(--nav); }
+.assistant-copy-feedback { flex: none; padding: 5px 14px; font-size: 12px; color: var(--muted); }
 .assistant-context { margin-top: 6px; }
 .assistant-citation pre { background: white; }
 .assistant-commands { gap: 0 8px; }
