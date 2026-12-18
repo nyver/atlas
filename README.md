@@ -35,6 +35,8 @@ The repository includes a [sample knowledge base](tests/fixtures/training) for e
 | `Ctrl+P` | Search by filename |
 | `Ctrl+Shift+F` | Search with filters |
 | `Ctrl+N` | Create a note |
+| `F2` | Rename the selected tree item |
+| `Delete` | Delete the selected tree item |
 | `Ctrl+E` | Toggle reading and source editing |
 | `Ctrl+S` | Save the active document |
 | `Ctrl+W` | Close the active tab |
@@ -155,6 +157,7 @@ Reading, editing, search, and bundled diagram rendering work offline. The AI ass
 
 The extended project documentation is currently in Russian.
 
+- [File and folder operations in the tree](docs/file-operations.md)
 - [Windows installation and release engineering](docs/windows-release.md)
 - [Diagram rendering and external renderer configuration](docs/renderers.md)
 - [Local AI assistant and OpenRouter setup](docs/local-assistant.md)

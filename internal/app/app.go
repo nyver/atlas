@@ -241,6 +241,12 @@ func failureFor(err error) Failure {
 		return Failure{"INVALID_NAME", "Укажите допустимое имя файла или папки.", false}
 	case errors.Is(err, vault.ErrCursor):
 		return Failure{"CURSOR_STALE", "Состав папки изменился. Обновите список.", true}
+	case errors.Is(err, vault.ErrBusy):
+		return Failure{"NODE_BUSY", "Сохраните или отмените несохранённые правки в затронутых файлах и повторите.", false}
+	case errors.Is(err, vault.ErrTarget):
+		return Failure{"TARGET_CONFLICT", "Имя занято, либо целевая папка находится внутри перемещаемой.", false}
+	case errors.Is(err, vault.ErrTargetLimit):
+		return Failure{"TARGET_LIMIT", "В папке слишком много объектов для этой операции. Удалите её внешними средствами.", false}
 	case errors.Is(err, vault.ErrExceeded):
 		return Failure{"LIMIT", "Превышен допустимый размер или лимит операции.", false}
 	case errors.Is(err, vault.ErrUnsupported):
@@ -354,6 +360,11 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 				publish(event)
 			}
 		})
+	}
+	if svc := a.current.index; svc != nil {
+		w.Incoming = func(relative string) ([]vault.IncomingLink, error) {
+			return svc.IncomingForRewrite(ctx, relative)
+		}
 	}
 	publishAnswer := a.publishAnswer
 	a.current.assistant = newAssistant(a.current, func(event assistant.Event) {

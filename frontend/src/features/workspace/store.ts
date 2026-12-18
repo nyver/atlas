@@ -470,9 +470,151 @@ export const useWorkspace = defineStore('workspace', () => {
     }
   }
 
+  function operationBlockers(node: vault.Node): Tab[] {
+    const prefix = node.path.toLowerCase()
+    return tabs.value.filter(tab => {
+      const path = tab.path.toLowerCase()
+      return (path === prefix || path.startsWith(prefix + '/')) &&
+        (tab.dirty || tab.saving || tab.uncertain || !!tab.pendingCell)
+    })
+  }
+
+  function blockerMessage(blockers: Tab[]): string {
+    return 'Сохраните или отмените несохранённые правки: ' + blockers.map(tab => tab.path).join(', ')
+  }
+
+  async function previewDelete(node: vault.Node): Promise<vault.DeletePreview> {
+    const blockers = operationBlockers(node)
+    if (blockers.length) throw new BridgeError('NODE_BUSY', blockerMessage(blockers))
+    return call(() => bindings.DeletePreview({ ...sessionRef(), nodeId: node.id }))
+  }
+
+  function folderIdFor(path: string): string {
+    if (path === '.') return active.value?.rootId ?? ''
+    const key = path.toLowerCase()
+    for (const folder of Object.values(folders)) {
+      const found = folder.items.find(item => item.kind === 'directory' && item.path.toLowerCase() === key)
+      if (found) return found.id
+    }
+    return ''
+  }
+
+  function parentPath(path: string): string {
+    return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.'
+  }
+
+  async function reloadFolders(paths: string[]) {
+    const ids = new Set<string>()
+    const rootId = active.value?.rootId
+    if (rootId) ids.add(rootId)
+    for (const path of paths) {
+      const id = folderIdFor(parentPath(path))
+      if (id) ids.add(id)
+    }
+    await Promise.all([...ids].map(id => loadFolder(id)))
+  }
+
+  // adoptMovedNode keeps open tabs attached to their files: the moved root gets
+  // a new session ID, rebased descendants keep theirs but change path.
+  function adoptMovedNode(oldNode: vault.Node, fresh: vault.Node) {
+    const prefix = oldNode.path.toLowerCase()
+    for (const tab of tabs.value) {
+      const path = tab.path.toLowerCase()
+      if (tab.fileId === oldNode.id) {
+        tab.fileId = fresh.id
+        tab.path = fresh.path
+        tab.base = { ...tab.base, fileId: fresh.id, path: fresh.path }
+      } else if (path.startsWith(prefix + '/')) {
+        const next = fresh.path + tab.path.slice(oldNode.path.length)
+        tab.path = next
+        tab.base = { ...tab.base, path: next }
+      }
+    }
+  }
+
+  function linkNotice(links: vault.LinkReport) {
+    const updated = links.updated?.length ?? 0
+    const skipped = links.skipped ?? []
+    if (!updated && !skipped.length) return
+    let message = `Ссылки обновлены: ${updated}.`
+    if (skipped.length) {
+      message += ` Пропущено: ${skipped.length} — ` +
+        skipped.slice(0, 5).map(item => `${item.path} (${item.reason})`).join(', ')
+      if (skipped.length > 5) message += '…'
+    }
+    notice.value = message
+  }
+
+  async function renameNode(node: vault.Node, newName: string): Promise<boolean> {
+    const blockers = operationBlockers(node)
+    if (blockers.length) {
+      error.value = blockerMessage(blockers)
+      return false
+    }
+    const ref = sessionRef()
+    try {
+      const result = await call(() => bindings.RenameNode({ ...ref, nodeId: node.id, name: newName, operationId: crypto.randomUUID() }))
+      if (ref.sessionId !== active.value?.sessionId) return false
+      adoptMovedNode(node, result.node)
+      await reloadFolders([node.path, result.node.path])
+      linkNotice(result.links)
+      return true
+    } catch (reason) {
+      if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+      return false
+    }
+  }
+
+  async function moveNode(node: vault.Node, targetDirId: string): Promise<boolean> {
+    const blockers = operationBlockers(node)
+    if (blockers.length) {
+      error.value = blockerMessage(blockers)
+      return false
+    }
+    const ref = sessionRef()
+    try {
+      const result = await call(() => bindings.MoveNode({ ...ref, nodeId: node.id, targetDirId, operationId: crypto.randomUUID() }))
+      if (ref.sessionId !== active.value?.sessionId) return false
+      adoptMovedNode(node, result.node)
+      await reloadFolders([node.path, result.node.path])
+      linkNotice(result.links)
+      return true
+    } catch (reason) {
+      if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+      return false
+    }
+  }
+
+  async function deleteNode(node: vault.Node): Promise<boolean> {
+    const blockers = operationBlockers(node)
+    if (blockers.length) {
+      error.value = blockerMessage(blockers)
+      return false
+    }
+    const ref = sessionRef()
+    try {
+      await call(() => bindings.DeleteNode({ ...ref, nodeId: node.id, operationId: crypto.randomUUID() }))
+      if (ref.sessionId !== active.value?.sessionId) return false
+      const prefix = node.path.toLowerCase()
+      for (const tab of tabs.value) {
+        const path = tab.path.toLowerCase()
+        if (path === prefix || path.startsWith(prefix + '/')) tab.missing = true
+      }
+      if (selectedFolder.value === node.id) {
+        selectedFolder.value = folderIdFor(parentPath(node.path)) || active.value?.rootId || ''
+      }
+      await reloadFolders([node.path])
+      return true
+    } catch (reason) {
+      if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+      return false
+    }
+  }
+
   return {
     active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, switching, recovery,
     sessionRef, clear, loadRecent, setWorkspace, loadFolder, openFile, state, text, updateEditor,
     save, checkDisk, reconcileAfterGit, discard, resumeDrafts, closeTab, useDisk, loadRecovery, restoreDraft, copy, saveLayout, rememberScroll,
+    operationBlockers, previewDelete, renameNode, moveNode, deleteNode,
   }
 })

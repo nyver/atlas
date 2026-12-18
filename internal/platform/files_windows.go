@@ -113,6 +113,21 @@ func (d *Directory) Descend(name, expectedID string) error {
 	return nil
 }
 
+// OpenChild opens a subdirectory as an independent pinned directory. The
+// caller keeps the parent open while walking the child.
+func (d *Directory) OpenChild(name, expectedID string) (*Directory, error) {
+	handle, data, err := d.open(name, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE)
+	if err != nil {
+		return nil, err
+	}
+	if expectedID != "" && data.ID != expectedID {
+		_ = windows.CloseHandle(handle)
+		return nil, ErrBoundary
+	}
+	return &Directory{Path: filepath.Join(d.Path, name), Info: data, handles: []windows.Handle{handle}}, nil
+}
+
 // RemoveTree removes objects by handle. Holding the parent and each child
 // without delete sharing prevents a rename from changing the target.
 func (d *Directory) RemoveTree(ctx context.Context, name, expectedID string) error {
@@ -276,15 +291,26 @@ func (d *Directory) open(name string, access, share, disposition, options uint32
 }
 
 func checkName(handle windows.Handle, name string) error {
-	var path [32768]uint16
-	n, err := windows.GetFinalPathNameByHandle(handle, &path[0], uint32(len(path)), 0)
+	path, err := finalPath(handle)
 	if err != nil {
 		return err
 	}
-	if n >= uint32(len(path)) || !strings.EqualFold(filepath.Base(windows.UTF16ToString(path[:n])), name) {
+	if !strings.EqualFold(filepath.Base(path), name) {
 		return ErrBoundary
 	}
 	return nil
+}
+
+func finalPath(handle windows.Handle) (string, error) {
+	var path [32768]uint16
+	n, err := windows.GetFinalPathNameByHandle(handle, &path[0], uint32(len(path)), 0)
+	if err != nil {
+		return "", err
+	}
+	if n >= uint32(len(path)) {
+		return "", ErrBoundary
+	}
+	return windows.UTF16ToString(path[:n]), nil
 }
 
 func info(handle windows.Handle) (Info, error) {
@@ -349,6 +375,63 @@ func (d *Directory) Publish(staged, name string) error {
 		return err
 	}
 	return windows.MoveFileEx(source, target, windows.MOVEFILE_WRITE_THROUGH)
+}
+
+// MoveTo moves a child into another opened directory without replacing an
+// existing object. Paths are restored from the pinned handles immediately
+// before the call, and the moved object's identity is re-checked after it.
+func (d *Directory) MoveTo(name string, target *Directory, newName string) error {
+	if target == nil {
+		return ErrBoundary
+	}
+	source, err := d.Stat(name)
+	if err != nil {
+		return err
+	}
+	if _, err := target.Stat(newName); !errors.Is(err, fs.ErrNotExist) {
+		if err == nil {
+			return fs.ErrExist
+		}
+		return err
+	}
+	current, err := info(d.handle())
+	if err != nil {
+		return err
+	}
+	destination, err := info(target.handle())
+	if err != nil {
+		return err
+	}
+	if current.ID != d.Info.ID || destination.ID != target.Info.ID {
+		return ErrBoundary
+	}
+	from, err := finalPath(d.handle())
+	if err != nil {
+		return err
+	}
+	to, err := finalPath(target.handle())
+	if err != nil {
+		return err
+	}
+	sourcePath, err := windows.UTF16PtrFromString(from + `\` + name)
+	if err != nil {
+		return err
+	}
+	targetPath, err := windows.UTF16PtrFromString(to + `\` + newName)
+	if err != nil {
+		return err
+	}
+	if err := windows.MoveFileEx(sourcePath, targetPath, windows.MOVEFILE_WRITE_THROUGH); err != nil {
+		return err
+	}
+	moved, err := target.Stat(newName)
+	if err != nil {
+		return err
+	}
+	if moved.ID != source.ID {
+		return ErrBoundary
+	}
+	return nil
 }
 
 func (d *Directory) Remove(name string) error {

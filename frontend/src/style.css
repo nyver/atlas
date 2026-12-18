@@ -155,6 +155,11 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .file-icon { width: 11px; height: 13px; border: 1px solid #747c90; display: inline-block; flex: none; border-radius: 2px; margin-inline: 1px; }
 .tree-message { color: var(--muted); display: block; padding-block: 4px; }
 .link-button { background: transparent; color: var(--accent); border: none; text-decoration: underline; }
+.tree-menu { position: fixed; z-index: 10; list-style: none; margin: 0; padding: 4px; min-width: 200px; background: #fff; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 18px #242b3d2e; }
+.tree-menu button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; padding: 7px 10px; border: 0; background: transparent; border-radius: 5px; }
+.tree-menu button:hover, .tree-menu button:focus-visible { background: var(--selected); }
+.tree-menu .danger { color: #a02c2c; }
+.menu-key { color: var(--muted); font-size: 12px; }
 
 .work-area { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .tabs { min-height: 43px; display: flex; flex: none; overflow-x: auto; background: var(--nav); border-bottom: 1px solid var(--border); }
@@ -366,6 +371,15 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .diagnostic-report { white-space: pre-wrap; background: var(--nav); padding: 10px; }
 .dialog h2 { font-size: 19px; margin-bottom: 7px; }
 .dialog-actions { margin-top: 19px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.dialog-field { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; }
+.dialog-field input { padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; }
+.dialog .hint { color: var(--muted); font-size: 12px; margin-top: 7px; }
+.button.danger { background: #a02c2c; border-color: #a02c2c; color: #fff; }
+.button.danger:hover:not(:disabled) { background: #872424; }
+.folder-picker { border: 1px solid var(--border); border-radius: 7px; padding: 8px; margin-top: 10px; max-height: 40vh; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.folder-choice { display: flex; align-items: center; gap: 7px; padding: 4px 6px; padding-left: calc(6px + var(--depth, 0) * 14px); border-radius: 5px; }
+.folder-choice:hover { background: var(--selected); }
+.delete-list { margin: 8px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
 .git-toggle { max-width: 190px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .git-dialog { width: min(840px, 94vw); max-height: 88dvh; overflow: auto; overflow-wrap: anywhere; }
 .diagram-viewer { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; padding: 0; border: 0; border-radius: 0; }

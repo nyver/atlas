@@ -1,5 +1,5 @@
 param(
-    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly, [switch]$EditorToolsOnly, [switch]$AssistantCopyOnly,
+    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly, [switch]$EditorToolsOnly, [switch]$AssistantCopyOnly, [switch]$FileOperationsOnly,
     [int]$Width = 0, [int]$Height = 0,
     [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion,
     [string]$PreviousInstaller, [string]$UpgradeInstaller, [string]$CleanInstaller, [switch]$RequireCleanEnvironment, [switch]$RepairOnly
@@ -65,6 +65,13 @@ public static class AtlasSmokeWindow {
         keybd_event(0x53, 0x1f, 0, UIntPtr.Zero);
         keybd_event(0x53, 0x1f, 2, UIntPtr.Zero);
         keybd_event(0x11, 0x1d, 2, UIntPtr.Zero);
+        return true;
+    }
+
+    public static bool ContextMenuKey(IntPtr hwnd) {
+        if (GetForegroundWindow() != hwnd) return false;
+        keybd_event(0x5D, 0x5D, 0, UIntPtr.Zero);
+        keybd_event(0x5D, 0x5D, 2, UIntPtr.Zero);
         return true;
     }
 
@@ -258,6 +265,27 @@ function Send-EditorKeys($Editor, [string[]]$Keys) {
     }
 }
 
+# WebView2 can report UIA focus before the DOM focus settles, and tree reloads
+# invalidate cached element references; re-find the row and retry the key
+# until the expected element appears instead of trusting a single SendKeys.
+function Invoke-TreeKey([scriptblock]$Find, [scriptblock]$Key, [scriptblock]$Expected, [string]$Message) {
+    foreach ($attempt in 1..5) {
+        $row = & $Find
+        if ($row) {
+            if (-not [AtlasSmokeWindow]::Focus($mainHandle)) { throw 'Atlas is not the foreground window' }
+            try { $row.SetFocus() } catch { Start-Sleep -Milliseconds 200; continue }
+            Start-Sleep -Milliseconds 250
+            & $Key
+        }
+        $deadline = (Get-Date).AddSeconds(3)
+        while ((Get-Date) -lt $deadline) {
+            if (& $Expected) { return }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    throw $Message
+}
+
 function Install-AtlasTest([string]$Package, [string]$Directory) {
     $file = Get-Item -LiteralPath $Package
     $sumFile = Join-Path $file.DirectoryName 'SHA256SUMS.txt'
@@ -399,6 +427,14 @@ try {
             '```mermaid', 'flowchart LR', 'A --> B', '```', '', '```puml', 'A -> B', '```', '', 'Конец.'
         ) -join "`n"
         [IO.File]::WriteAllText($toolsNote, $toolsFixture, [Text.UTF8Encoding]::new($false))
+    }
+    if ($FileOperationsOnly) {
+        $utf8 = [Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllText((Join-Path $vaultPath '01 Ссылка.md'), "[[02 Цель]]`n[md](02%20Цель.md)`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $vaultPath '02 Цель.md'), "# Цель`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $vaultPath '03 Перенос.md'), "# Перенос`nСодержимое для вкладки.`n", $utf8)
+        New-Item -ItemType Directory -Path (Join-Path $vaultPath 'Операции') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $vaultPath 'Операции/Вложенная.md'), "# Вложенная`n", $utf8)
     }
     if ($VisualOnly) {
         if (($Java -or $PlantUML -or $PlantUMLVersion) -and !($Java -and $PlantUML -and $PlantUMLVersion)) { throw 'Specify all external renderer parameters together' }
@@ -577,6 +613,98 @@ invalid declaration xx
         'PASS native code labels, table edits, context commands, undo/redo, and Wails Markdown save'
         Click-UI 'Закрыть базу'
         Wait-For { Find-UI 'Папка не выбрана' $text } 'Closing the editor fixture did not finish' | Out-Null
+        [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        if (-not $atlas.WaitForExit(8000)) { throw 'Atlas did not close normally' }
+        return
+    }
+
+    if ($FileOperationsOnly) {
+        $text = [System.Windows.Automation.ControlType]::Text
+        $button = [System.Windows.Automation.ControlType]::Button
+        $edit = [System.Windows.Automation.ControlType]::Edit
+        $radio = [System.Windows.Automation.ControlType]::RadioButton
+        $menuItem = [System.Windows.Automation.ControlType]::MenuItem
+        $linkNote = Join-Path $vaultPath '01 Ссылка.md'
+        $targetNote = Join-Path $vaultPath '02 Цель.md'
+        $renamedNote = Join-Path $vaultPath '03 Итог.md'
+        $moveNote = Join-Path $vaultPath '03 Перенос.md'
+        $movedNote = Join-Path $vaultPath 'Операции/03 Перенос.md'
+        $folderPath = Join-Path $vaultPath 'Операции'
+        $linkOriginal = "[[02 Цель]]`n[md](02%20Цель.md)`n"
+        $linkRenamed = "[[03 Итог]]`n[md](03%20Итог.md)`n"
+
+        Wait-For { Find-UI 'Индекс готов' $text } 'The local index did not finish' | Out-Null
+
+        # Cancelled rename must not touch disk and must return focus to the tree.
+        Wait-For { Find-UI '02 Цель.md' $button } 'The rename target row did not appear' | Out-Null
+        Invoke-TreeKey { Find-UI '02 Цель.md' $button } { [System.Windows.Forms.SendKeys]::SendWait('{F2}') } { Find-UI 'Переименование' $text } 'The rename dialog did not open'
+        [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+        Wait-For { -not (Find-UI 'Переименование' $text) } 'The rename dialog did not cancel' | Out-Null
+        Wait-For {
+            $fresh = Find-UI '02 Цель.md' $button
+            if ($fresh -and $fresh.Current.HasKeyboardFocus) { $fresh }
+        } 'Focus did not return to the tree after cancellation' | Out-Null
+        if ([IO.File]::ReadAllText($linkNote) -cne $linkOriginal) { throw 'Cancelled rename changed the source note' }
+        if (-not (Test-Path -LiteralPath $targetNote)) { throw 'Cancelled rename removed the target' }
+        'PASS native rename dialog cancellation keeps disk and returns focus'
+
+        # Rename with incoming Markdown and wiki link rewrite.
+        Invoke-TreeKey { Find-UI '02 Цель.md' $button } { [System.Windows.Forms.SendKeys]::SendWait('{F2}') } { Find-UI 'Переименование' $text } 'The rename dialog did not reopen'
+        Set-UIValue 'Новое имя' '03 Итог.md'
+        Click-UI 'Переименовать'
+        Wait-For { Test-Path -LiteralPath $renamedNote } 'The renamed file did not appear' | Out-Null
+        Wait-For { [IO.File]::ReadAllText($linkNote) -ceq $linkRenamed } 'Incoming links were not rewritten on disk' | Out-Null
+        Wait-For { Find-UI 'Ссылки обновлены: 1.' $text } 'The link report notice did not appear' | Out-Null
+        if (Test-Path -LiteralPath $targetNote) { throw 'The old file name survived the rename' }
+        'PASS native rename with incoming Markdown and wiki link rewrite'
+
+        # Move a file with a clean open tab into another folder.
+        Click-UI 'Операции'
+        Wait-For { Find-UI 'Вложенная.md' $button } 'The destination folder did not load' | Out-Null
+        Click-UI '03 Перенос.md'
+        Wait-For { Find-UI '03 Перенос.md' $text } 'The move fixture did not open' | Out-Null
+        Wait-For { Find-UI '03 Перенос.md' $button } 'The move source row did not appear' | Out-Null
+        Invoke-TreeKey { Find-UI '03 Перенос.md' $button } { [void][AtlasSmokeWindow]::ContextMenuKey($mainHandle) } {
+            $first = Find-UI 'Переименовать F2' $menuItem
+            if ($first -and $first.Current.HasKeyboardFocus) { $first }
+        } 'The context menu did not receive keyboard focus'
+        [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        Wait-For { Find-UI 'Целевая папка' $text } 'The move dialog did not open' | Out-Null
+        Click-UI 'Операции' $radio
+        Click-UI 'Переместить'
+        Wait-For { Test-Path -LiteralPath $movedNote } 'The moved file did not appear in the destination' | Out-Null
+        Wait-For { Find-UI 'Операции/03 Перенос.md' $text } 'The open tab did not follow the moved file' | Out-Null
+        if (Test-Path -LiteralPath $moveNote) { throw 'The source file survived the move' }
+        'PASS native move keeps the clean open tab attached to the file'
+
+        # Recursive folder delete with composition preview and confirmation.
+        $composition = {
+            $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Всего объектов: 3')
+            $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        }
+        Invoke-TreeKey { Find-UI 'Операции' $button } { [System.Windows.Forms.SendKeys]::SendWait('{DELETE}') } $composition 'The delete preview did not show the folder composition'
+        Click-UI 'Удалить безвозвратно'
+        Wait-For { -not (Test-Path -LiteralPath $folderPath) } 'The folder was not removed from disk' | Out-Null
+        Wait-For { -not (Find-UI 'Операции' $button) } 'The deleted folder remained in the tree' | Out-Null
+        'PASS native recursive folder delete with composition preview'
+
+        # Refuse deletion while the file buffer is unsaved.
+        Click-UI '01 Ссылка.md'
+        Click-UI 'Правка'
+        $editor = Wait-For { Find-UI 'Исходник заметки' $edit } 'The source editor did not appear'
+        Send-EditorKeys $editor @('^{END}', 'несохранённый текст')
+        $saved = [IO.File]::ReadAllText($linkNote)
+        Invoke-TreeKey { Find-UI '01 Ссылка.md' $button } { [System.Windows.Forms.SendKeys]::SendWait('{DELETE}') } { Find-UI 'Несохранённые правки мешают удалению. Сохраните или отмените их в файлах:' $text } 'The busy refusal did not appear'
+        $confirm = Find-UI 'Удалить безвозвратно' $button
+        if ($confirm.Current.IsEnabled) { throw 'Delete confirmation stayed enabled for a dirty file' }
+        Click-UI 'Отмена'
+        if ([IO.File]::ReadAllText($linkNote) -cne $saved) { throw 'The refused delete changed the file' }
+        'PASS native delete refusal with an unsaved buffer'
+
+        Click-UI 'Закрыть базу'
+        Click-UI 'Отбросить выбранные'
+        Wait-For { Find-UI 'Папка не выбрана' $text } 'Closing the file operations fixture failed' | Out-Null
         [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
         if (-not $atlas.WaitForExit(8000)) { throw 'Atlas did not close normally' }
         return

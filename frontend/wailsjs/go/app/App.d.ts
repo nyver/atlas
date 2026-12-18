@@ -44,6 +44,10 @@ export function CreateDir(arg1:app.CreateRequest):Promise<app.Result_atlas_inter
 
 export function CreateNote(arg1:app.CreateRequest):Promise<app.Result_atlas_internal_vault_Node_>;
 
+export function DeleteNode(arg1:app.DeleteNodeRequest):Promise<app.Result_atlas_internal_vault_DeleteReport_>;
+
+export function DeletePreview(arg1:app.NodeRequest):Promise<app.Result_atlas_internal_vault_DeletePreview_>;
+
 export function Diagnostics(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_DiagnosticSnapshot_>;
 
 export function DiscardBuffer(arg1:app.DiscardRequest):Promise<app.Result_atlas_internal_app_Done_>;
@@ -79,6 +83,8 @@ export function ListDir(arg1:app.ListRequest):Promise<app.Result_atlas_internal_
 export function ListDrafts(arg1:app.SessionRef):Promise<app.Result_atlas_internal_vault_RecoverySnapshot_>;
 
 export function ModelSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_assistant_SettingsView_>;
+
+export function MoveNode(arg1:app.MoveNodeRequest):Promise<app.Result_atlas_internal_vault_MoveResult_>;
 
 export function NoteLinksPage(arg1:app.NoteLinkRequest):Promise<app.Result_atlas_internal_app_NoteLinkResponse_>;
 
@@ -119,6 +125,8 @@ export function RefinePlan(arg1:app.RefineQuestionRequest):Promise<app.Result_at
 export function RefreshFile(arg1:app.FileRequest):Promise<app.Result_atlas_internal_vault_Document_>;
 
 export function RejectEdit(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function RenameNode(arg1:app.RenameNodeRequest):Promise<app.Result_atlas_internal_vault_MoveResult_>;
 
 export function RenderDiagram(arg1:app.PreviewRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
 

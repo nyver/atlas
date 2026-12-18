@@ -772,6 +772,18 @@ func (s *Service) Resolve(ctx context.Context, source, raw string, wiki bool) (R
 	return value, s.active.checked(err)
 }
 
+// IncomingForRewrite lists indexed backlinks of a moved path so the vault can
+// rewrite their targets. The index must still describe the pre-move state.
+func (s *Service) IncomingForRewrite(ctx context.Context, relative string) ([]vault.IncomingLink, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	if s.active == nil || s.active.corrupt.Load() {
+		return nil, s.unavailable()
+	}
+	items, err := s.active.incomingForRewrite(ctx, relative)
+	return items, s.active.checked(err)
+}
+
 func (s *Service) Info(ctx context.Context, relative string) (DocumentInfo, error) {
 	return readIndex(s, func(store *store, generation uint64, partial bool) (DocumentInfo, error) {
 		info, err := store.documentInfo(ctx, relative)

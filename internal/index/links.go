@@ -103,9 +103,10 @@ type LinkPage struct {
 }
 
 const (
-	incomingLinks = "l.to_id=? AND l.state IN ('resolved','missing_anchor')"
-	outgoingLinks = "l.from_id=?"
-	linkPageLimit = 200
+	incomingLinks      = "l.to_id=? AND l.state IN ('resolved','missing_anchor')"
+	outgoingLinks      = "l.from_id=?"
+	linkPageLimit      = 200
+	rewriteSourceLimit = 200
 )
 
 type queryer interface {
@@ -263,6 +264,51 @@ func resolveEdges(ctx context.Context, tx *sql.Tx, condition string, args []any)
 		}
 	}
 	return nil
+}
+
+// incomingForRewrite lists backlinks of a moved path with source revisions.
+// Sources are capped at rewriteSourceLimit; ambiguous links are excluded.
+func (s *store) incomingForRewrite(ctx context.Context, relative string) ([]vault.IncomingLink, error) {
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	defer tx.Rollback()
+	var id int64
+	err = tx.QueryRowContext(ctx, "SELECT id FROM files WHERE path_key=? AND state='ready'", fileKey(relative)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return []vault.IncomingLink{}, nil
+	}
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT f.path,f.revision,l.raw_target,l.wiki,l.relation,l.line
+		FROM links l JOIN files f ON f.id=l.from_id
+		WHERE l.to_id=? AND l.state IN ('resolved','missing_anchor') AND f.state='ready'
+		ORDER BY f.path,l.line,l.id`, id)
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	defer rows.Close()
+	items := []vault.IncomingLink{}
+	sources := map[string]struct{}{}
+	for rows.Next() {
+		var item vault.IncomingLink
+		if err := rows.Scan(&item.SourcePath, &item.Revision, &item.Raw, &item.Wiki, &item.Relation, &item.Line); err != nil {
+			return nil, err
+		}
+		if _, ok := sources[item.SourcePath]; !ok {
+			if len(sources) >= rewriteSourceLimit {
+				break
+			}
+			sources[item.SourcePath] = struct{}{}
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, sqliteError(tx.Commit())
 }
 
 func (s *store) documentInfo(ctx context.Context, relative string) (DocumentInfo, error) {

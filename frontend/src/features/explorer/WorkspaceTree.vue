@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, useTemplateRef } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useWorkspace } from '../workspace/store'
-import type { vault } from '../../bridge'
+import { explanation, type vault } from '../../bridge'
 
 const store = useWorkspace()
 const { active, folders, selectedFolder, current } = storeToRefs(store)
@@ -39,6 +39,181 @@ function choose(row: Row) {
   selectedFolder.value = row.parent
   emit('open', row.node)
 }
+
+type Operation = { kind: 'rename' | 'move' | 'delete'; node: vault.Node; parent: string }
+const menu = ref<{ node: vault.Node; parent: string; x: number; y: number }>()
+const operation = ref<Operation>()
+const nameInput = ref('')
+const targetId = ref('')
+const preview = ref<vault.DeletePreview>()
+const dialogError = ref('')
+const busyPaths = ref<string[]>([])
+const working = ref(false)
+const renameDialog = useTemplateRef<HTMLDialogElement>('renameDialog')
+const moveDialog = useTemplateRef<HTMLDialogElement>('moveDialog')
+const deleteDialog = useTemplateRef<HTMLDialogElement>('deleteDialog')
+const menuList = useTemplateRef<HTMLUListElement>('menuList')
+let origin: HTMLElement | null = null
+
+const kindLabels: Record<string, string> = {
+  directory: 'Папки', note: 'Заметки', source: 'Исходники схем', image: 'Изображения', unsupported: 'Прочие файлы',
+}
+const previewRows = computed(() => {
+  const counts = preview.value?.counts ?? {}
+  return Object.entries(counts).filter(([, count]) => count > 0)
+    .map(([kind, count]) => ({ label: kindLabels[kind] ?? kind, count }))
+})
+
+const folderChoices = computed(() => {
+  const choices: { id: string; label: string; depth: number; disabled: boolean }[] = []
+  const root = active.value
+  const moved = operation.value?.node
+  if (!root || !moved) return choices
+  const movedKey = moved.path.toLowerCase()
+  const parentKey = (moved.path.includes('/') ? moved.path.slice(0, moved.path.lastIndexOf('/')) : '.').toLowerCase()
+  choices.push({ id: root.rootId, label: root.name, depth: 0, disabled: parentKey === '.' })
+  function walk(id: string, depth: number) {
+    const folder = folders.value[id]
+    if (!folder?.loaded) return
+    for (const item of folder.items) {
+      if (item.kind !== 'directory') continue
+      const key = item.path.toLowerCase()
+      choices.push({
+        id: item.id, label: item.name, depth,
+        disabled: key === movedKey || key.startsWith(movedKey + '/') || key === parentKey,
+      })
+      walk(item.id, depth + 1)
+    }
+  }
+  walk(root.rootId, 1)
+  return choices
+})
+
+function openMenu(row: Row, event: MouseEvent | KeyboardEvent) {
+  origin = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  const rect = origin?.getBoundingClientRect()
+  const x = event instanceof MouseEvent ? event.clientX : (rect?.left ?? 0)
+  const y = event instanceof MouseEvent ? event.clientY : (rect?.bottom ?? 0)
+  menu.value = { node: row.node, parent: row.parent, x: Math.min(x, window.innerWidth - 220), y: Math.min(y, window.innerHeight - 140) }
+  void nextTick(() => menuList.value?.querySelector<HTMLButtonElement>('button')?.focus())
+}
+
+function closeMenu(restoreFocus = true) {
+  menu.value = undefined
+  if (restoreFocus) origin?.focus()
+}
+
+function menuBlur(event: FocusEvent) {
+  if (menuList.value && event.relatedTarget instanceof Node && menuList.value.contains(event.relatedTarget)) return
+  closeMenu(false)
+}
+
+function menuKey(event: KeyboardEvent) {
+  const items = Array.from(menuList.value?.querySelectorAll<HTMLButtonElement>('button') ?? [])
+  if (!items.length) return
+  const at = items.indexOf(document.activeElement as HTMLButtonElement)
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    const next = event.key === 'ArrowDown' ? (at + 1) % items.length : (at - 1 + items.length) % items.length
+    items[next]?.focus()
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    items[0]?.focus()
+  } else if (event.key === 'End') {
+    event.preventDefault()
+    items[items.length - 1]?.focus()
+  }
+}
+
+function rowKey(row: Row, event: KeyboardEvent) {
+  if (event.key !== 'F2' && event.key !== 'Delete' && event.key !== 'ContextMenu') return
+  origin = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  event.preventDefault()
+  if (event.key === 'F2') startRename(row)
+  else if (event.key === 'Delete') void startDelete(row)
+  else openMenu(row, event)
+}
+
+function startRename(row: Row) {
+  closeMenu(false)
+  operation.value = { kind: 'rename', node: row.node, parent: row.parent }
+  nameInput.value = row.node.name
+  dialogError.value = ''
+  renameDialog.value?.showModal()
+  const input = renameDialog.value?.querySelector<HTMLInputElement>('input')
+  input?.focus()
+  input?.select()
+}
+
+function startMove(row: Row) {
+  closeMenu(false)
+  operation.value = { kind: 'move', node: row.node, parent: row.parent }
+  targetId.value = row.parent
+  dialogError.value = ''
+  moveDialog.value?.showModal()
+}
+
+async function startDelete(row: Row) {
+  closeMenu(false)
+  operation.value = { kind: 'delete', node: row.node, parent: row.parent }
+  preview.value = undefined
+  dialogError.value = ''
+  busyPaths.value = store.operationBlockers(row.node).map(tab => tab.path)
+  deleteDialog.value?.showModal()
+  if (busyPaths.value.length) return
+  try {
+    preview.value = await store.previewDelete(row.node)
+    if (preview.value.busy?.length) busyPaths.value = preview.value.busy.map(item => item.path)
+  } catch (reason) {
+    dialogError.value = explanation(reason)
+  }
+}
+
+function closeDialog() {
+  const nodeID = operation.value?.node.id ?? ''
+  renameDialog.value?.close()
+  moveDialog.value?.close()
+  deleteDialog.value?.close()
+  operation.value = undefined
+  working.value = false
+  void nextTick(() => {
+    if (origin?.isConnected) origin.focus()
+    else if (nodeID) document.querySelector<HTMLButtonElement>(`.tree-row[data-node-id="${CSS.escape(nodeID)}"]`)?.focus()
+  })
+}
+
+async function confirmRename() {
+  const op = operation.value
+  if (!op || working.value) return
+  working.value = true
+  dialogError.value = ''
+  const ok = await store.renameNode(op.node, nameInput.value.trim())
+  working.value = false
+  if (ok) closeDialog()
+  else dialogError.value = store.error
+}
+
+async function confirmMove() {
+  const op = operation.value
+  if (!op || working.value || !targetId.value) return
+  working.value = true
+  dialogError.value = ''
+  const ok = await store.moveNode(op.node, targetId.value)
+  working.value = false
+  if (ok) closeDialog()
+  else dialogError.value = store.error
+}
+
+async function confirmDelete() {
+  const op = operation.value
+  if (!op || working.value) return
+  working.value = true
+  dialogError.value = ''
+  const ok = await store.deleteNode(op.node)
+  working.value = false
+  if (ok) closeDialog()
+  else dialogError.value = store.error
+}
 </script>
 
 <template>
@@ -51,11 +226,14 @@ function choose(row: Row) {
         <button
           v-if="'node' in row"
           class="tree-row"
+          :data-node-id="row.node.id"
           :class="{ 'folder-selected': row.node.id === selectedFolder, 'file-selected': row.node.path === current?.path }"
           :title="row.node.path"
           :aria-expanded="row.node.kind === 'directory' ? !!folders[row.node.id]?.expanded : undefined"
           :aria-current="row.node.path === current?.path ? 'page' : undefined"
           @click="choose(row)"
+          @contextmenu.prevent="openMenu(row, $event)"
+          @keydown="rowKey(row, $event)"
         >
           <span v-if="row.node.kind === 'directory'" class="tree-icon" aria-hidden="true">{{ folders[row.node.id]?.expanded ? '⌄' : '›' }}</span>
           <span v-else class="file-icon" aria-hidden="true" />
@@ -69,5 +247,70 @@ function choose(row: Row) {
         <span v-else class="tree-message">{{ row.marker === 'loading' ? 'Загрузка…' : 'Папка пуста' }}</span>
       </li>
     </ul>
+
+    <ul
+      v-if="menu" ref="menuList" class="tree-menu" role="menu" aria-label="Действия с объектом"
+      :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
+      @keydown.escape="closeMenu()" @keydown="menuKey" @focusout="menuBlur"
+    >
+      <li role="none"><button role="menuitem" @click="startRename({ node: menu.node, depth: 0, parent: menu.parent })">Переименовать <span class="menu-key">F2</span></button></li>
+      <li role="none"><button role="menuitem" @click="startMove({ node: menu.node, depth: 0, parent: menu.parent })">Переместить…</button></li>
+      <li role="none"><button role="menuitem" class="danger" @click="startDelete({ node: menu.node, depth: 0, parent: menu.parent })">Удалить <span class="menu-key">Del</span></button></li>
+    </ul>
+
+    <dialog ref="renameDialog" class="dialog" aria-labelledby="rename-title" @cancel.prevent="closeDialog">
+      <h2 id="rename-title">Переименование</h2>
+      <p>{{ operation?.node.path }}</p>
+      <label class="dialog-field">
+        Новое имя
+        <input v-model="nameInput" :disabled="working" @keydown.enter.prevent="confirmRename">
+      </label>
+      <p v-if="dialogError" role="alert">{{ dialogError }}</p>
+      <div class="dialog-actions">
+        <button class="button" :disabled="working" @click="closeDialog">Отмена</button>
+        <button class="button primary" :disabled="working || !nameInput.trim()" @click="confirmRename">Переименовать</button>
+      </div>
+    </dialog>
+
+    <dialog ref="moveDialog" class="dialog" aria-labelledby="move-title" @cancel.prevent="closeDialog">
+      <h2 id="move-title">Перемещение</h2>
+      <p>{{ operation?.node.path }}</p>
+      <fieldset class="folder-picker" :disabled="working">
+        <legend>Целевая папка</legend>
+        <label v-for="choice in folderChoices" :key="choice.id" class="folder-choice" :style="{ '--depth': choice.depth }">
+          <input v-model="targetId" type="radio" name="move-target" :value="choice.id" :disabled="choice.disabled">
+          {{ choice.label }}
+        </label>
+      </fieldset>
+      <p class="hint">Показаны папки, раскрытые в дереве. Разверните нужную папку заранее.</p>
+      <p v-if="dialogError" role="alert">{{ dialogError }}</p>
+      <div class="dialog-actions">
+        <button class="button" :disabled="working" @click="closeDialog">Отмена</button>
+        <button class="button primary" :disabled="working || !targetId" @click="confirmMove">Переместить</button>
+      </div>
+    </dialog>
+
+    <dialog ref="deleteDialog" class="dialog" aria-labelledby="delete-title" @cancel.prevent="closeDialog">
+      <h2 id="delete-title">Удаление</h2>
+      <p>{{ operation?.node.path }}</p>
+      <template v-if="busyPaths.length">
+        <p role="alert">Несохранённые правки мешают удалению. Сохраните или отмените их в файлах:</p>
+        <ul class="delete-list"><li v-for="path in busyPaths" :key="path">{{ path }}</li></ul>
+      </template>
+      <template v-else-if="preview">
+        <p v-if="preview.kind === 'directory'">Папка будет удалена безвозвратно со всем содержимым:</p>
+        <p v-else>Файл будет удалён безвозвратно.</p>
+        <ul v-if="preview.kind === 'directory'" class="delete-list">
+          <li v-for="row in previewRows" :key="row.label">{{ row.label }}: {{ row.count }}</li>
+          <li>Всего объектов: {{ preview.total }}</li>
+        </ul>
+      </template>
+      <p v-else-if="!dialogError">Загрузка состава…</p>
+      <p v-if="dialogError" role="alert">{{ dialogError }}</p>
+      <div class="dialog-actions">
+        <button class="button" :disabled="working" @click="closeDialog">Отмена</button>
+        <button class="button danger" :disabled="working || busyPaths.length > 0 || !preview" @click="confirmDelete">Удалить безвозвратно</button>
+      </div>
+    </dialog>
   </nav>
 </template>

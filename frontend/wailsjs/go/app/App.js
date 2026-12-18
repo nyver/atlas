@@ -86,6 +86,14 @@ export function CreateNote(arg1) {
   return window['go']['app']['App']['CreateNote'](arg1);
 }
 
+export function DeleteNode(arg1) {
+  return window['go']['app']['App']['DeleteNode'](arg1);
+}
+
+export function DeletePreview(arg1) {
+  return window['go']['app']['App']['DeletePreview'](arg1);
+}
+
 export function Diagnostics(arg1) {
   return window['go']['app']['App']['Diagnostics'](arg1);
 }
@@ -156,6 +164,10 @@ export function ListDrafts(arg1) {
 
 export function ModelSettings(arg1) {
   return window['go']['app']['App']['ModelSettings'](arg1);
+}
+
+export function MoveNode(arg1) {
+  return window['go']['app']['App']['MoveNode'](arg1);
 }
 
 export function NoteLinksPage(arg1) {
@@ -236,6 +248,10 @@ export function RefreshFile(arg1) {
 
 export function RejectEdit(arg1) {
   return window['go']['app']['App']['RejectEdit'](arg1);
+}
+
+export function RenameNode(arg1) {
+  return window['go']['app']['App']['RenameNode'](arg1);
 }
 
 export function RenderDiagram(arg1) {
