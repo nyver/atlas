@@ -26,6 +26,10 @@ export function CancelGit(arg1) {
   return window['go']['app']['App']['CancelGit'](arg1);
 }
 
+export function CancelOverview(arg1) {
+  return window['go']['app']['App']['CancelOverview'](arg1);
+}
+
 export function CancelPreview(arg1) {
   return window['go']['app']['App']['CancelPreview'](arg1);
 }
@@ -122,6 +126,10 @@ export function JobStatus(arg1) {
   return window['go']['app']['App']['JobStatus'](arg1);
 }
 
+export function KnowledgeGraph(arg1) {
+  return window['go']['app']['App']['KnowledgeGraph'](arg1);
+}
+
 export function ListDir(arg1) {
   return window['go']['app']['App']['ListDir'](arg1);
 }
@@ -132,6 +140,10 @@ export function ListDrafts(arg1) {
 
 export function ModelSettings(arg1) {
   return window['go']['app']['App']['ModelSettings'](arg1);
+}
+
+export function NoteLinksPage(arg1) {
+  return window['go']['app']['App']['NoteLinksPage'](arg1);
 }
 
 export function OpenCitation(arg1) {
@@ -272,6 +284,10 @@ export function SetSecret(arg1) {
 
 export function Stop(arg1) {
   return window['go']['app']['App']['Stop'](arg1);
+}
+
+export function TagCloud(arg1) {
+  return window['go']['app']['App']['TagCloud'](arg1);
 }
 
 export function TrustRepository(arg1) {

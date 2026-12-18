@@ -65,9 +65,9 @@ type SearchPage struct {
 }
 
 type SearchInput struct {
-	Raw, Scope, ExactPath, Cursor string
-	Limit                         int
-	NamesOnly                     bool
+	Raw, Scope, ExactPath, Cursor, ExactTag string
+	Limit                                   int
+	NamesOnly                               bool
 }
 
 type pageCursor struct {
@@ -664,33 +664,25 @@ func (s *Service) applyEvents(ctx context.Context, catalogue *store, paths []str
 }
 
 func (s *Service) Search(ctx context.Context, input SearchInput) (SearchPage, error) {
-	query, err := search.Parse(input.Raw)
+	query, err := parseSearch(input)
 	if err != nil {
 		return SearchPage{}, err
 	}
 	if input.Limit < 1 || input.Limit > 30 {
 		return SearchPage{}, search.ErrQuery
 	}
-	if input.NamesOnly && query.Match != "" {
-		query.Match = "{title path} : (" + query.Match + ")"
-	}
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
 	if s.active == nil || s.active.corrupt.Load() {
 		return SearchPage{}, s.unavailable()
 	}
-	key := fmt.Sprintf("%t\x00%s\x00%s\x00%s", input.NamesOnly, input.Raw, input.Scope, input.ExactPath)
-	offset := 0
+	key := fmt.Sprintf("search:%t:%q:%q:%q:%q", input.NamesOnly, input.Raw, input.Scope, input.ExactPath, input.ExactTag)
+	offset, err := s.pageOffset(input.Cursor, key)
+	if err != nil {
+		return SearchPage{}, err
+	}
 	s.mu.Lock()
 	partial := s.status.Partial || s.status.Running
-	if input.Cursor != "" {
-		stored, ok := s.cursors[input.Cursor]
-		if !ok || stored.key != key || stored.generation != s.generation {
-			s.mu.Unlock()
-			return SearchPage{}, ErrCursor
-		}
-		offset = stored.offset
-	}
 	s.mu.Unlock()
 	items, err := s.active.search(ctx, query, input.Scope, input.ExactPath, input.Limit+1, offset)
 	if err != nil {
@@ -699,15 +691,34 @@ func (s *Service) Search(ctx context.Context, input SearchInput) (SearchPage, er
 	result := SearchPage{Items: items, Generation: s.generation, Partial: partial}
 	if len(items) > input.Limit {
 		result.Items = items[:input.Limit]
-		result.NextCursor = uuid.NewString()
-		s.mu.Lock()
-		if len(s.cursors) >= 1000 {
-			clear(s.cursors)
-		}
-		s.cursors[result.NextCursor] = pageCursor{key, s.generation, offset + input.Limit}
-		s.mu.Unlock()
+		result.NextCursor = s.nextPage(key, offset+input.Limit)
 	}
 	return result, nil
+}
+
+// Both cursor methods require dbMu to be held by the caller.
+func (s *Service) pageOffset(cursor, key string) (int, error) {
+	if cursor == "" {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored, ok := s.cursors[cursor]
+	if !ok || stored.key != key || stored.generation != s.generation {
+		return 0, ErrCursor
+	}
+	return stored.offset, nil
+}
+
+func (s *Service) nextPage(key string, offset int) string {
+	id := uuid.NewString()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.cursors) >= 1000 {
+		clear(s.cursors)
+	}
+	s.cursors[id] = pageCursor{key, s.generation, offset}
+	return id
 }
 
 func (s *Service) Resolve(ctx context.Context, source, raw string, wiki bool) (Resolution, error) {
@@ -721,13 +732,49 @@ func (s *Service) Resolve(ctx context.Context, source, raw string, wiki bool) (R
 }
 
 func (s *Service) Info(ctx context.Context, relative string) (DocumentInfo, error) {
-	s.dbMu.RLock()
-	defer s.dbMu.RUnlock()
-	if s.active == nil || s.active.corrupt.Load() {
-		return DocumentInfo{}, s.unavailable()
+	return readIndex(s, func(store *store, generation uint64, partial bool) (DocumentInfo, error) {
+		info, err := store.documentInfo(ctx, relative)
+		if err != nil {
+			return info, err
+		}
+		info.Generation, info.Partial = generation, partial
+		if len(info.Backlinks) > linkPageLimit {
+			info.Backlinks = info.Backlinks[:linkPageLimit]
+			info.IncomingCursor = s.nextPage(linkPageKey(relative, info.Revision, true), linkPageLimit)
+		}
+		if len(info.Outgoing) > linkPageLimit {
+			info.Outgoing = info.Outgoing[:linkPageLimit]
+			info.OutgoingCursor = s.nextPage(linkPageKey(relative, info.Revision, false), linkPageLimit)
+		}
+		return info, nil
+	})
+}
+
+func linkPageKey(relative, revision string, incoming bool) string {
+	return fmt.Sprintf("links:%q:%q:%t", fileKey(relative), revision, incoming)
+}
+
+func (s *Service) Links(ctx context.Context, relative, revision, cursor string, incoming bool) (LinkPage, error) {
+	if cursor == "" {
+		return LinkPage{}, ErrCursor
 	}
-	value, err := s.active.documentInfo(ctx, relative)
-	return value, s.active.checked(err)
+	return readIndex(s, func(store *store, generation uint64, partial bool) (LinkPage, error) {
+		key := linkPageKey(relative, revision, incoming)
+		offset, err := s.pageOffset(cursor, key)
+		if err != nil {
+			return LinkPage{}, err
+		}
+		items, err := store.documentLinkPage(ctx, relative, revision, incoming, offset)
+		if err != nil {
+			return LinkPage{}, err
+		}
+		page := LinkPage{Items: items, Revision: revision, Generation: generation, Partial: partial}
+		if len(items) > linkPageLimit {
+			page.Items = items[:linkPageLimit]
+			page.NextCursor = s.nextPage(key, offset+linkPageLimit)
+		}
+		return page, nil
+	})
 }
 
 // unavailable is called with dbMu held.

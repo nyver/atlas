@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { bindings, BridgeError, call, confirmForget, explanation, onAnswer, onClose, previewForget, type app, type vault } from './bridge'
+import { bindings, BridgeError, call, confirmForget, explanation, onAnswer, onClose, previewForget, type app, type index as indexModels, type vault } from './bridge'
 import { useWorkspace, type Tab } from './features/workspace/store'
 import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
 import SourceEditor from './features/editor/SourceEditor.vue'
@@ -13,13 +13,15 @@ import { useGit } from './features/git/store'
 import { diagramEngine, isMarkdown, visualEngine } from './features/preview/formats'
 import SearchDialog from './features/search/SearchDialog.vue'
 import NoteLinks from './features/search/NoteLinks.vue'
+import GraphView from './features/knowledge/GraphView.vue'
+import TagCloudView from './features/knowledge/TagCloudView.vue'
 import { useIndexStatus } from './features/search/indexStatus'
 import AssistantPanel from './features/assistant/AssistantPanel.vue'
 import { useAssistant } from './features/assistant/store'
 import DiagnosticsPanel from './features/diagnostics/DiagnosticsPanel.vue'
 
 const store = useWorkspace()
-const { active, recent, tabs, activeKey, current, selectedFolder, sidebarWidth, assistantWidth, error, notice, recovery, switching } = storeToRefs(store)
+const { active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, recovery, switching } = storeToRefs(store)
 const assistant = useAssistant()
 const { settings: assistantSettings } = storeToRefs(assistant)
 const assistantOpen = ref(false)
@@ -47,21 +49,35 @@ const inspectedImage = ref<vault.Node>()
 const imageEngine = computed(() => inspectedImage.value && visualEngine(inspectedImage.value.path) === 'svg' ? 'svg' : 'image')
 const rendererSettingsOpen = ref(false)
 const renderEpoch = ref(0)
-const searchMode = ref<'search' | 'names' | 'filters'>()
+const searchMode = ref<'search' | 'names' | 'filters' | 'tag'>()
+const selectedTag = ref('')
 const noteLinksOpen = ref(false)
+const noteLinksToggle = useTemplateRef('noteLinksToggle')
+const overview = ref<'graph' | 'tags'>()
+const graphToggle = useTemplateRef('graphToggle')
+const tagToggle = useTemplateRef('tagToggle')
+const graphFolders = computed(() => Object.values(folders.value)
+  .flatMap(folder => folder.items)
+  .filter(node => node.kind === 'directory')
+  .sort((left, right) => left.path.localeCompare(right.path, 'ru')))
 const choices = ref<app.LinkedTarget[]>([])
-const wikiChoice = ref<{ tabKey: string; fragment: string }>()
+const wikiChoice = ref<{ tabKey: string; fragment: string; saved?: boolean }>()
 let linkRequest = 0
+watch(overview, () => { linkRequest++ }, { flush: 'sync' })
 watch([() => active.value?.sessionId, activeKey], () => {
   linkRequest++
   choices.value = []
   wikiChoice.value = undefined
 }, { flush: 'sync' })
-const canInsertChoice = computed(() => wikiChoice.value?.tabKey === current.value?.key &&
+const canInsertChoice = computed(() => !wikiChoice.value?.saved && wikiChoice.value?.tabKey === current.value?.key &&
   current.value && !current.value.base.readOnly && new Set(choices.value.map(item => item.node.path)).size > 1)
 const { status: indexStatus, snapshot: refreshIndex } = useIndexStatus(computed(() => active.value?.sessionId ?? ''))
+const overviewIndexKey = computed(() => (indexStatus.value?.available ?? false) + ':' + (indexStatus.value?.code ?? ''))
 const previewEpoch = computed(() => renderEpoch.value + (indexStatus.value?.generation ?? 0))
 watch(() => active.value?.sessionId, id => {
+  overview.value = undefined
+  selectedTag.value = ''
+  searchMode.value = undefined
   rendererSettingsOpen.value = false
   diagnosticsOpen.value = false
   gitOpen.value = false
@@ -278,19 +294,96 @@ async function closeVault(quit = false) {
   }
 }
 
-async function openNode(node: vault.Node, line = 0) {
+async function openNode(node: vault.Node, line = 0, expectedRevision?: string) {
+  overview.value = undefined
   if (node.kind === 'image') {
     inspectedImage.value = node
   } else if (node.kind === 'note' || node.kind === 'source') {
     inspectedImage.value = undefined
     const tab = await store.openFile(node.id)
-    if (tab && line > 0 && current.value?.key === tab.key) await goToLine(line)
+    if (tab && line > 0 && current.value?.key === tab.key) {
+      if (expectedRevision !== undefined && tab.dirty) notice.value = 'Сохраните правки, чтобы перейти к строке сохранённой версии.'
+      else if (expectedRevision && tab.base.revision !== expectedRevision) notice.value = 'Файл изменился. Точная строка недоступна.'
+      else await goToLine(line)
+    }
   } else {
     notice.value = 'Для этого формата доступно только имя в дереве.'
   }
 }
 
-async function follow(target: string, wiki = false) {
+function closeGraph() {
+  overview.value = undefined
+  graphToggle.value?.focus()
+}
+
+function closeTags() {
+  overview.value = undefined
+  tagToggle.value?.focus()
+}
+
+function searchTag(key: string) {
+  selectedTag.value = key
+  searchMode.value = 'tag'
+}
+
+function openGraphNode(fileId: string) {
+  const sessionId = active.value?.sessionId
+  const request = ++linkRequest
+  void openReference(fileId, '', 0, undefined, false, () =>
+    request === linkRequest && overview.value === 'graph' && active.value?.sessionId === sessionId)
+}
+
+function closeNoteLinks() {
+  noteLinksOpen.value = false
+  if (wikiChoice.value?.saved) {
+    linkRequest++
+    choices.value = []
+    wikiChoice.value = undefined
+  }
+  noteLinksToggle.value?.focus()
+}
+
+function currentDetails() {
+  const sessionId = active.value?.sessionId
+  const tab = current.value
+  const revision = tab?.base.revision
+  return () => noteLinksOpen.value && !overview.value && !inspectedImage.value && !recoveryOpen.value &&
+    !!tab && active.value?.sessionId === sessionId &&
+    current.value?.key === tab.key && current.value.base.revision === revision
+}
+
+function openDocumentLine(line: number, revision: string) {
+  const tab = current.value
+  if (!tab || tab.dirty || tab.base.revision !== revision) return
+  const stillCurrent = currentDetails()
+  const request = ++linkRequest
+  void openReference(tab.fileId, revision, line, undefined, false, () =>
+    request === linkRequest && stillCurrent() && !current.value?.dirty)
+}
+
+function openBacklink(item: app.Backlink) {
+  const stillCurrent = currentDetails()
+  const request = ++linkRequest
+  void openReference(item.fileId, item.revision, item.line, undefined, false, () => request === linkRequest && stillCurrent())
+}
+
+async function followOutgoing(item: indexModels.LinkItem) {
+  const tab = current.value
+  if (!tab || tab.base.revision !== item.revision) return
+  const request = ++linkRequest
+  const stillCurrent = currentDetails()
+  try {
+    await call(() => bindings.OpenIndexed({
+      ...store.sessionRef(), fileId: tab.fileId, revision: item.revision,
+      line: 0, query: '', namesOnly: false, searchResult: false,
+    }))
+    if (request === linkRequest && stillCurrent()) await follow(item.target, item.wiki, true)
+  } catch (reason) {
+    if (request === linkRequest && stillCurrent()) error.value = explanation(reason)
+  }
+}
+
+async function follow(target: string, wiki = false, saved = false) {
   const from = current.value
   if (!from) return
   const request = ++linkRequest
@@ -298,7 +391,9 @@ async function follow(target: string, wiki = false) {
   wikiChoice.value = undefined
   const [file, fragment] = target.split('#', 2)
   const ref = store.sessionRef()
-  const stillCurrent = () => request === linkRequest && active.value?.sessionId === ref.sessionId && current.value?.key === from.key
+  const currentPanel = currentDetails()
+  const stillCurrent = () => request === linkRequest && active.value?.sessionId === ref.sessionId &&
+    current.value?.key === from.key && (!saved || currentPanel())
   try {
     if (!active.value?.fts5 && !wiki) {
       if (file) {
@@ -316,7 +411,7 @@ async function follow(target: string, wiki = false) {
     if (!stillCurrent()) return
     if (resolution.state === 'ambiguous') {
       choices.value = resolution.candidates
-      if (wiki) wikiChoice.value = { tabKey: from.key, fragment: fragment ? '#' + fragment : '' }
+      if (wiki) wikiChoice.value = { tabKey: from.key, fragment: fragment ? '#' + fragment : '', saved }
       return
     }
     const choice = resolution.candidates[0]
@@ -366,17 +461,17 @@ async function goToLine(line: number, saved = true) {
   if (current.value?.key === tab.key) editor.value?.reveal(line)
 }
 
-async function openReference(fileId: string, revision: string, line: number, query?: string, namesOnly = false, stillCurrent = () => true) {
+async function openReference(fileId: string, revision: string, line: number, query?: string, namesOnly = false, stillCurrent = () => true, exactTag = '') {
   const ref = store.sessionRef()
   try {
     const checked = await call(() => bindings.OpenIndexed({
-      ...ref, fileId, revision, line, query: query ?? '', namesOnly, searchResult: query !== undefined,
+      ...ref, fileId, revision, line, query: query ?? '', namesOnly, searchResult: query !== undefined, exactTag,
     }))
     if (ref.sessionId !== active.value?.sessionId || !stillCurrent()) return
     searchMode.value = undefined
     choices.value = []
     recoveryOpen.value = false
-    await openNode(checked.node, checked.line)
+    await openNode(checked.node, checked.line, checked.changed ? '' : revision)
     if (checked.changed) notice.value = 'Файл изменился. Открыто совпадение в текущей версии.'
   } catch (reason) {
     if (ref.sessionId === active.value?.sessionId && stillCurrent()) error.value = explanation(reason)
@@ -500,6 +595,7 @@ function setMode(mode: Tab['mode']) {
   const tab = current.value
   if (!tab || (mode !== 'read' && (tab.base.readOnly || gitSettings.value?.readOnly))) return
   if (mode === 'live' && !isMarkdown(tab.path)) return
+  overview.value = undefined
   inspectedImage.value = undefined
   tab.mode = mode
   if (mode !== 'read') void nextTick(() => {
@@ -576,6 +672,7 @@ async function navigateCitation(citation: app.CitationResponse) {
     }
   }
   if (!tab || ref.sessionId !== active.value?.sessionId || current.value?.key !== tab.key) return
+  overview.value = undefined
   inspectedImage.value = undefined
   if (window.matchMedia('(max-width: 1160px)').matches) assistantOpen.value = false
   if (!tab.base.readOnly && tab.mode !== 'live') tab.mode = 'edit'
@@ -660,7 +757,7 @@ onBeforeUnmount(() => {
         </button>
         <button v-if="active" ref="assistantToggle" class="ghost" title="Ctrl+Shift+A" :aria-expanded="assistantOpen" @click="toggleAssistant(!assistantOpen)">Ассистент</button>
         <button v-if="active" class="ghost" @click="rendererSettingsOpen = true">Рендереры</button>
-        <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="recoveryOpen = !recoveryOpen; if (recoveryOpen) store.loadRecovery()">
+        <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="overview = undefined; recoveryOpen = !recoveryOpen; if (recoveryOpen) store.loadRecovery()">
           Восстановление<span v-if="recoveryCount"> · {{ recoveryCount }}</span>
         </button>
         <button v-if="active" class="ghost" :disabled="switching" @click="closeVault()">Закрыть базу</button>
@@ -726,16 +823,34 @@ onBeforeUnmount(() => {
       />
 
       <main class="work-area">
+        <nav class="knowledge-nav" aria-label="Обзор базы">
+          <button ref="graphToggle" type="button" class="ghost" :aria-pressed="overview === 'graph'" @click="overview = 'graph'">
+            Граф связей
+          </button>
+          <button ref="tagToggle" type="button" class="ghost" :aria-pressed="overview === 'tags'" @click="overview = 'tags'">
+            Облако тегов
+          </button>
+        </nav>
         <div v-if="tabs.length" class="tabs" aria-label="Открытые вкладки">
-          <div v-for="tab in tabs" :key="tab.key" class="tab" :class="{ 'active-tab': activeKey === tab.key && !inspectedImage }">
-            <button :title="tab.path" :aria-current="activeKey === tab.key && !inspectedImage ? 'page' : undefined" @click="activeKey = tab.key; inspectedImage = undefined">
+          <div v-for="tab in tabs" :key="tab.key" class="tab" :class="{ 'active-tab': activeKey === tab.key && !inspectedImage && !overview }">
+            <button :title="tab.path" :aria-current="activeKey === tab.key && !inspectedImage && !overview ? 'page' : undefined" @click="activeKey = tab.key; inspectedImage = undefined; overview = undefined">
               {{ tab.path.split('/').at(-1) }}<span v-if="tab.dirty" class="dirty-dot" aria-label="Несохранённые правки" />
             </button>
             <button class="close-tab" :aria-label="'Закрыть ' + tab.path" @click="closeTab(tab)">×</button>
           </div>
         </div>
 
-        <section v-if="recoveryOpen" class="recovery">
+        <GraphView
+          v-if="overview === 'graph'" :key="active.sessionId" :session-id="active.sessionId"
+          :generation="indexStatus?.generation ?? 0" :index-key="overviewIndexKey" :updating="indexStatus?.running ?? false"
+          :folders="graphFolders" @close="closeGraph" @open="openGraphNode"
+        />
+        <TagCloudView
+          v-else-if="overview === 'tags'" :key="active.sessionId" :session-id="active.sessionId"
+          :generation="indexStatus?.generation ?? 0" :index-key="overviewIndexKey" :updating="indexStatus?.running ?? false"
+          @close="closeTags" @tag="searchTag"
+        />
+        <section v-else-if="recoveryOpen" class="recovery">
           <div class="section-title"><h2>Восстановление</h2><button class="ghost" @click="recoveryOpen = false">Закрыть</button></div>
           <p v-if="!recoveryCount">Сохранённых черновиков и незавершённых замен нет.</p>
           <p v-if="recovery?.unreadable" role="alert">Повреждённых записей: {{ recovery.unreadable }}. Они сохранены в профиле.</p>
@@ -775,7 +890,7 @@ onBeforeUnmount(() => {
           <div class="document-toolbar">
             <span class="document-path">{{ current.path }}</span>
             <div class="row-actions">
-              <button v-if="active.fts5" class="ghost" :aria-expanded="noteLinksOpen" @click="noteLinksOpen = !noteLinksOpen">Сведения</button>
+              <button v-if="isMarkdown(current.path)" ref="noteLinksToggle" class="ghost" :aria-expanded="noteLinksOpen" @click="noteLinksOpen = !noteLinksOpen">Сведения</button>
               <button v-if="askSelection" class="ghost" @click="askAboutSelection">Спросить о выделении</button>
               <div v-if="!current.base.readOnly && !gitSettings?.readOnly" class="segment" aria-label="Режим документа">
                 <button :aria-pressed="current.mode === 'read'" @click="setMode('read')">Чтение</button>
@@ -854,10 +969,10 @@ onBeforeUnmount(() => {
             />
           </div>
           <NoteLinks
-            v-if="noteLinksOpen && active.fts5" :session-id="active.sessionId" :file-id="current.fileId"
+            v-if="noteLinksOpen && isMarkdown(current.path)" :session-id="active.sessionId" :file-id="current.fileId"
             :generation="indexStatus?.generation ?? 0" :revision="current.base.revision"
-            @close="noteLinksOpen = false" @heading="goToLine"
-            @backlink="item => openReference(item.fileId, item.revision, item.line)"
+            :index-key="overviewIndexKey" :updating="indexStatus?.running ?? false" :dirty="current.dirty"
+            @close="closeNoteLinks" @heading="openDocumentLine" @backlink="openBacklink" @outgoing="followOutgoing" @tag="searchTag"
           />
           </div>
         </template>
@@ -891,10 +1006,10 @@ onBeforeUnmount(() => {
 
     <DiagnosticsPanel v-if="active && diagnosticsOpen" :key="active.sessionId" :session-id="active.sessionId" @close="diagnosticsOpen = false" />
     <SearchDialog
-      v-if="searchMode && active" :mode="searchMode" :session-id="active.sessionId"
+      v-if="searchMode && active" :mode="searchMode" :session-id="active.sessionId" :exact-tag="selectedTag"
       :scope-id="selectedFolder === active.rootId ? '' : selectedFolder"
       :generation="indexStatus?.generation ?? 0" @close="searchMode = undefined"
-      @open="(hit, query, namesOnly) => openReference(hit.fileId, hit.revision, hit.line, query, namesOnly)"
+      @open="(hit, query, namesOnly, tag) => openReference(hit.fileId, hit.revision, hit.line, query, namesOnly, undefined, tag)"
     />
     <RendererSettings
       v-if="active && rendererSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"

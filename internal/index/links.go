@@ -77,15 +77,36 @@ type LinkItem struct {
 	State    string `json:"state"`
 	Revision string `json:"revision"`
 	Snippet  string `json:"snippet"`
+	Wiki     bool   `json:"wiki"`
 }
 
 type DocumentInfo struct {
-	Properties document.Properties `json:"properties"`
-	Headings   []document.Heading  `json:"headings"`
-	Backlinks  []LinkItem          `json:"backlinks"`
-	Problems   []LinkItem          `json:"problems"`
-	Revision   string              `json:"revision"`
+	Properties     document.Properties `json:"properties"`
+	Headings       []document.Heading  `json:"headings"`
+	Backlinks      []LinkItem          `json:"backlinks"`
+	Problems       []LinkItem          `json:"problems"`
+	Outgoing       []LinkItem          `json:"outgoing"`
+	Tags           []string            `json:"tags"`
+	Revision       string              `json:"revision"`
+	IncomingCursor string              `json:"incomingCursor"`
+	OutgoingCursor string              `json:"outgoingCursor"`
+	Generation     uint64              `json:"generation"`
+	Partial        bool                `json:"partial"`
 }
+
+type LinkPage struct {
+	Items      []LinkItem `json:"items"`
+	NextCursor string     `json:"nextCursor"`
+	Revision   string     `json:"revision"`
+	Generation uint64     `json:"generation"`
+	Partial    bool       `json:"partial"`
+}
+
+const (
+	incomingLinks = "l.to_id=? AND l.state IN ('resolved','missing_anchor')"
+	outgoingLinks = "l.from_id=?"
+	linkPageLimit = 200
+)
 
 type queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -245,7 +266,9 @@ func resolveEdges(ctx context.Context, tx *sql.Tx, condition string, args []any)
 }
 
 func (s *store) documentInfo(ctx context.Context, relative string) (DocumentInfo, error) {
-	out := DocumentInfo{Headings: []document.Heading{}, Backlinks: []LinkItem{}, Problems: []LinkItem{}}
+	out := DocumentInfo{
+		Headings: []document.Heading{}, Backlinks: []LinkItem{}, Problems: []LinkItem{}, Outgoing: []LinkItem{}, Tags: []string{},
+	}
 	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return out, sqliteError(err)
@@ -279,22 +302,73 @@ func (s *store) documentInfo(ctx context.Context, relative string) (DocumentInfo
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return out, err
 	}
-	out.Backlinks, err = related(ctx, tx, "l.to_id=? AND l.state IN ('resolved','missing_anchor')", id)
-	if err == nil {
-		out.Problems, err = related(ctx, tx, "l.from_id=? AND l.state<>'resolved'", id)
+	out.Tags, err = documentTags(ctx, tx, id)
+	if err != nil {
+		return out, err
 	}
+	out.Backlinks, err = related(ctx, tx, incomingLinks, id, linkPageLimit+1, 0)
+	if err != nil {
+		return out, err
+	}
+	out.Outgoing, err = related(ctx, tx, outgoingLinks, id, linkPageLimit+1, 0)
+	if err != nil {
+		return out, err
+	}
+	out.Problems, err = related(ctx, tx, "l.from_id=? AND l.state<>'resolved'", id, linkPageLimit, 0)
 	if err != nil {
 		return out, err
 	}
 	return out, sqliteError(tx.Commit())
 }
 
-func related(ctx context.Context, tx *sql.Tx, where string, id int64) ([]LinkItem, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT f.path,l.label,l.raw_target,l.relation,l.line,l.state,f.revision,
+func documentTags(ctx context.Context, tx *sql.Tx, id int64) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT tag_key FROM tags WHERE file_id=? AND tag_key<>'' ORDER BY tag_key", id)
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	defer rows.Close()
+	tags := []string{}
+	for rows.Next() {
+		var tag string
+		if err := rows.Scan(&tag); err != nil {
+			return nil, sqliteError(err)
+		}
+		tags = append(tags, tag)
+	}
+	return tags, sqliteError(rows.Err())
+}
+
+func (s *store) documentLinkPage(ctx context.Context, relative, revision string, incoming bool, offset int) ([]LinkItem, error) {
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	defer tx.Rollback()
+	var id int64
+	err = tx.QueryRowContext(ctx, "SELECT id FROM files WHERE path_key=? AND state='ready' AND revision=?", fileKey(relative), revision).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrCursor
+	}
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	where := outgoingLinks
+	if incoming {
+		where = incomingLinks
+	}
+	items, err := related(ctx, tx, where, id, linkPageLimit+1, offset)
+	if err != nil {
+		return nil, err
+	}
+	return items, sqliteError(tx.Commit())
+}
+
+func related(ctx context.Context, tx *sql.Tx, where string, id int64, limit, offset int) ([]LinkItem, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT f.path,l.label,l.raw_target,l.relation,l.line,l.state,f.revision,l.wiki,
 		COALESCE((SELECT c.body FROM chunks c WHERE c.file_id=f.id AND c.first_line<=l.line AND c.last_line>=l.line ORDER BY c.ordinal LIMIT 1),''),
 		COALESCE((SELECT c.first_line FROM chunks c WHERE c.file_id=f.id AND c.first_line<=l.line AND c.last_line>=l.line ORDER BY c.ordinal LIMIT 1),l.line)
 		FROM links l JOIN files f ON f.id=l.from_id WHERE f.state='ready' AND `+where+
-		" ORDER BY f.path,l.line,l.id LIMIT 200", id)
+		" ORDER BY f.path,l.line,l.id LIMIT ? OFFSET ?", id, limit, offset)
 	if err != nil {
 		return nil, sqliteError(err)
 	}
@@ -304,7 +378,7 @@ func related(ctx context.Context, tx *sql.Tx, where string, id int64) ([]LinkIte
 		var item LinkItem
 		var body string
 		var first int
-		if err := rows.Scan(&item.Path, &item.Label, &item.Target, &item.Relation, &item.Line, &item.State, &item.Revision, &body, &first); err != nil {
+		if err := rows.Scan(&item.Path, &item.Label, &item.Target, &item.Relation, &item.Line, &item.State, &item.Revision, &item.Wiki, &body, &first); err != nil {
 			return nil, err
 		}
 		lines := strings.Split(body, "\n")

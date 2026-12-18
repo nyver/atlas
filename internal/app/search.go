@@ -21,6 +21,7 @@ type SearchRequest struct {
 	Cursor    string `json:"cursor"`
 	Limit     int    `json:"limit"`
 	NamesOnly bool   `json:"namesOnly"`
+	ExactTag  string `json:"exactTag,omitempty"`
 }
 
 type SearchHit struct {
@@ -73,7 +74,7 @@ func (a *App) Search(req SearchRequest) Result[SearchResponse] {
 		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 		defer cancel()
 		page, err := s.index.Search(ctx, index.SearchInput{Raw: req.Query, Scope: scope,
-			Cursor: req.Cursor, Limit: req.Limit, NamesOnly: req.NamesOnly})
+			Cursor: req.Cursor, Limit: req.Limit, NamesOnly: req.NamesOnly, ExactTag: req.ExactTag})
 		if err != nil {
 			return SearchResponse{}, err
 		}
@@ -136,6 +137,7 @@ type OpenIndexedRequest struct {
 	Line         int    `json:"line"`
 	NamesOnly    bool   `json:"namesOnly"`
 	SearchResult bool   `json:"searchResult"`
+	ExactTag     string `json:"exactTag,omitempty"`
 }
 
 type OpenIndexedResponse struct {
@@ -175,7 +177,9 @@ func (a *App) OpenIndexed(req OpenIndexedRequest) Result[OpenIndexedResponse] {
 		if !req.SearchResult {
 			return OpenIndexedResponse{}, errChanged
 		}
-		hit, found, err := index.FindCurrent(ctx, req.Query, req.NamesOnly, snapshot)
+		hit, found, err := index.FindCurrent(ctx, index.SearchInput{
+			Raw: req.Query, NamesOnly: req.NamesOnly, ExactTag: req.ExactTag,
+		}, snapshot)
 		if err != nil {
 			return OpenIndexedResponse{}, err
 		}
@@ -252,45 +256,15 @@ type Backlink struct {
 }
 
 type NoteInfo struct {
-	Properties document.Properties `json:"properties"`
-	Headings   []document.Heading  `json:"headings"`
-	Backlinks  []Backlink          `json:"backlinks"`
-	Problems   []index.LinkItem    `json:"problems"`
-	Revision   string              `json:"revision"`
-}
-
-func (a *App) Backlinks(req FileRequest) Result[NoteInfo] {
-	return within(a, req.SessionRef, func(s *active) (NoteInfo, error) {
-		if s.index == nil {
-			return NoteInfo{}, index.ErrDisabled
-		}
-		node, err := s.vault.Registered(req.FileID)
-		if err != nil {
-			return NoteInfo{}, err
-		}
-		if _, err := s.vault.Lookup(node.Path); err != nil {
-			return NoteInfo{}, err
-		}
-		info, err := s.index.Info(s.ctx, node.Path)
-		if err != nil {
-			return NoteInfo{}, err
-		}
-		out := NoteInfo{Properties: info.Properties, Headings: info.Headings, Backlinks: []Backlink{},
-			Problems: info.Problems, Revision: info.Revision}
-		registered := make(map[string]string)
-		for _, item := range info.Backlinks {
-			id, known := registered[item.Path]
-			if !known {
-				author, err := s.vault.Lookup(item.Path)
-				if err == nil {
-					id = author.ID
-				}
-				registered[item.Path] = id
-			}
-			if id != "" {
-				out.Backlinks = append(out.Backlinks, Backlink{item, id})
-			}
-		}
-		return out, nil
-	})
+	Properties     document.Properties `json:"properties"`
+	Headings       []document.Heading  `json:"headings"`
+	Backlinks      []Backlink          `json:"backlinks"`
+	Problems       []index.LinkItem    `json:"problems"`
+	Revision       string              `json:"revision"`
+	Tags           []string            `json:"tags"`
+	Outgoing       []index.LinkItem    `json:"outgoing"`
+	IncomingCursor string              `json:"incomingCursor"`
+	OutgoingCursor string              `json:"outgoingCursor"`
+	Generation     uint64              `json:"generation"`
+	Partial        bool                `json:"partial"`
 }

@@ -21,6 +21,7 @@ func (e SyntaxError) Unwrap() error { return ErrQuery }
 
 type Query struct {
 	Match, Name, Identifier      string
+	ExactTag                     string
 	Terms                        []string
 	Paths, Tags, Statuses, Types []string
 }

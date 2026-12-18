@@ -199,6 +199,45 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .note-links dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 4px 8px; margin: 6px 0; }
 .note-links dd { margin: 0; overflow-wrap: anywhere; }
 .note-links dt, .note-links small { color: var(--muted); }
+.outline-tree { padding-left: 12px; margin: 4px 0; list-style: none; }
+.outline-tree .outline-tree { border-left: 1px solid var(--border); margin-left: 5px; }
+.outline-tree button, .note-links .link-items button { text-align: left; overflow-wrap: anywhere; }
+.note-links .note-tag-list { gap: 5px; margin-top: 4px; }
+.note-links .note-tag-list .tag-chip { padding: 2px 9px; }
+.note-data-state { margin: 5px 0; color: var(--muted); }
+.note-link-line { font-size: 12px; }
+.knowledge-nav { display: flex; padding: 4px 12px; gap: 5px; background: var(--nav); border-bottom: 1px solid var(--border); }
+.knowledge-nav button[aria-pressed=true] { color: var(--accent); background: var(--selected); }
+.knowledge-view { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; padding: 16px; gap: 12px; overflow: auto; }
+.knowledge-header, .knowledge-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.knowledge-header h1 { font-size: 19px; font-weight: 650; }
+.knowledge-toolbar label { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.knowledge-toolbar select, .graph-documents input { min-width: 0; background: #fff; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.knowledge-count, .knowledge-state { color: var(--muted); }
+.graph-content { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 250px); gap: 12px; min-height: 190px; }
+.graph-map { position: relative; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: var(--nav); }
+.graph-map canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.graph-map canvas:active { cursor: grabbing; }
+.graph-map .node-hover { cursor: pointer; }
+.graph-controls { position: absolute; display: flex; gap: 4px; top: 8px; left: 8px; }
+.graph-controls button { padding: 3px 8px; }
+.graph-path { position: absolute; bottom: 8px; left: 8px; right: 8px; width: fit-content; max-width: calc(100% - 16px); overflow-wrap: anywhere; background: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; pointer-events: none; }
+.graph-documents { display: flex; flex-direction: column; gap: 5px; min-height: 0; min-width: 0; }
+.graph-documents ul { list-style: none; margin: 0; padding: 3px; overflow: auto; }
+.graph-documents li button { text-align: left; width: 100%; display: grid; gap: 2px; padding: 6px 8px; overflow-wrap: anywhere; border: 0; background: #fff; border-radius: 6px; }
+.graph-documents li button:hover, .graph-documents li button:focus-visible { background: var(--selected); }
+.graph-documents li span, .graph-documents li small { color: var(--muted); }
+.tag-cloud { display: flex; flex-wrap: wrap; align-items: baseline; gap: 9px; list-style: none; padding: 3px; margin: 0; }
+.tag-cloud li { min-width: 0; max-width: 100%; }
+.tag-chip { border: 1px solid #dcd7fa; border-radius: 999px; padding: 4px 11px; background: var(--selected); color: #42369a; overflow-wrap: anywhere; max-width: 100%; text-align: left; }
+.tag-chip:hover { background: #e4dfff; }
+.tag-chip span { font-size: .75em; margin-left: .25em; color: var(--muted); }
+.tag-more { align-self: flex-start; }
+.search-exact-tag { overflow-wrap: anywhere; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 860px) {
+  .graph-content { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(185px, 1fr) minmax(120px, 38%); min-height: 330px; }
+}
 .link-items { list-style: none; margin: 4px 0; padding: 0; }
 .link-items .link-button { text-align: left; padding: 1px 0; }
 .link-items small { display: block; overflow-wrap: anywhere; }

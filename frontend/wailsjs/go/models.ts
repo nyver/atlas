@@ -103,6 +103,7 @@ export namespace app {
 	    state: string;
 	    revision: string;
 	    snippet: string;
+	    wiki: boolean;
 	    fileId: string;
 	
 	    static createFrom(source: any = {}) {
@@ -119,6 +120,7 @@ export namespace app {
 	        this.state = source["state"];
 	        this.revision = source["revision"];
 	        this.snippet = source["snippet"];
+	        this.wiki = source["wiki"];
 	        this.fileId = source["fileId"];
 	    }
 	}
@@ -605,6 +607,90 @@ export namespace app {
 	        this.trusted = source["trusted"];
 	    }
 	}
+	export class GraphRequest {
+	    sessionId: string;
+	    requestId?: string;
+	    scopeId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GraphRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.requestId = source["requestId"];
+	        this.scopeId = source["scopeId"];
+	    }
+	}
+	export class OverviewEdge {
+	    fromId: string;
+	    toId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new OverviewEdge(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fromId = source["fromId"];
+	        this.toId = source["toId"];
+	    }
+	}
+	export class OverviewNode {
+	    fileId: string;
+	    path: string;
+	    title: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new OverviewNode(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fileId = source["fileId"];
+	        this.path = source["path"];
+	        this.title = source["title"];
+	    }
+	}
+	export class GraphResponse {
+	    nodes: OverviewNode[];
+	    edges: OverviewEdge[];
+	    limited: boolean;
+	    partial: boolean;
+	    generation: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new GraphResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.nodes = this.convertValues(source["nodes"], OverviewNode);
+	        this.edges = this.convertValues(source["edges"], OverviewEdge);
+	        this.limited = source["limited"];
+	        this.partial = source["partial"];
+	        this.generation = source["generation"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class ImportRequest {
 	    sessionId: string;
 	    fromId: string;
@@ -850,12 +936,34 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class NoteDetailsRequest {
+	    sessionId: string;
+	    requestId?: string;
+	    fileId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new NoteDetailsRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.requestId = source["requestId"];
+	        this.fileId = source["fileId"];
+	    }
+	}
 	export class NoteInfo {
 	    properties: document.Properties;
 	    headings: document.Heading[];
 	    backlinks: Backlink[];
 	    problems: index.LinkItem[];
 	    revision: string;
+	    tags: string[];
+	    outgoing: index.LinkItem[];
+	    incomingCursor: string;
+	    outgoingCursor: string;
+	    generation: number;
+	    partial: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new NoteInfo(source);
@@ -868,6 +976,72 @@ export namespace app {
 	        this.backlinks = this.convertValues(source["backlinks"], Backlink);
 	        this.problems = this.convertValues(source["problems"], index.LinkItem);
 	        this.revision = source["revision"];
+	        this.tags = source["tags"];
+	        this.outgoing = this.convertValues(source["outgoing"], index.LinkItem);
+	        this.incomingCursor = source["incomingCursor"];
+	        this.outgoingCursor = source["outgoingCursor"];
+	        this.generation = source["generation"];
+	        this.partial = source["partial"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class NoteLinkRequest {
+	    sessionId: string;
+	    requestId?: string;
+	    fileId: string;
+	    revision: string;
+	    cursor: string;
+	    incoming: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NoteLinkRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.requestId = source["requestId"];
+	        this.fileId = source["fileId"];
+	        this.revision = source["revision"];
+	        this.cursor = source["cursor"];
+	        this.incoming = source["incoming"];
+	    }
+	}
+	export class NoteLinkResponse {
+	    items: Backlink[];
+	    nextCursor: string;
+	    revision: string;
+	    generation: number;
+	    partial: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NoteLinkResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], Backlink);
+	        this.nextCursor = source["nextCursor"];
+	        this.revision = source["revision"];
+	        this.generation = source["generation"];
+	        this.partial = source["partial"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -896,6 +1070,7 @@ export namespace app {
 	    line: number;
 	    namesOnly: boolean;
 	    searchResult: boolean;
+	    exactTag?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new OpenIndexedRequest(source);
@@ -910,6 +1085,7 @@ export namespace app {
 	        this.line = source["line"];
 	        this.namesOnly = source["namesOnly"];
 	        this.searchResult = source["searchResult"];
+	        this.exactTag = source["exactTag"];
 	    }
 	}
 	export class OpenIndexedResponse {
@@ -1032,6 +1208,22 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionId = source["sessionId"];
 	        this.operationId = source["operationId"];
+	    }
+	}
+	
+	
+	export class OverviewRequest {
+	    sessionId: string;
+	    requestId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new OverviewRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.requestId = source["requestId"];
 	    }
 	}
 	export class PreviewRequest {
@@ -1540,6 +1732,40 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class Result_atlas_internal_app_GraphResponse_ {
+	    ok: boolean;
+	    value?: GraphResponse;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_GraphResponse_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], GraphResponse);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Result_atlas_internal_app_ImportResponse_ {
 	    ok: boolean;
 	    value?: ImportResponse;
@@ -1621,6 +1847,40 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.value = this.convertValues(source["value"], NoteInfo);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_NoteLinkResponse_ {
+	    ok: boolean;
+	    value?: NoteLinkResponse;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_NoteLinkResponse_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], NoteLinkResponse);
 	        this.error = this.convertValues(source["error"], Failure);
 	    }
 	
@@ -2516,6 +2776,40 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class Result_atlas_internal_index_TagPage_ {
+	    ok: boolean;
+	    value?: index.TagPage;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_index_TagPage_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], index.TagPage);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Result_atlas_internal_session_ForgetResult_ {
 	    ok: boolean;
 	    value?: session.ForgetResult;
@@ -2755,6 +3049,7 @@ export namespace app {
 	    cursor: string;
 	    limit: number;
 	    namesOnly: boolean;
+	    exactTag?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new SearchRequest(source);
@@ -2769,6 +3064,7 @@ export namespace app {
 	        this.cursor = source["cursor"];
 	        this.limit = source["limit"];
 	        this.namesOnly = source["namesOnly"];
+	        this.exactTag = source["exactTag"];
 	    }
 	}
 	
@@ -2783,6 +3079,22 @@ export namespace app {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionId = source["sessionId"];
+	    }
+	}
+	export class TagCloudRequest {
+	    sessionId: string;
+	    requestId?: string;
+	    cursor: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TagCloudRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.requestId = source["requestId"];
+	        this.cursor = source["cursor"];
 	    }
 	}
 	export class ToolRequest {
@@ -3564,6 +3876,7 @@ export namespace index {
 	    state: string;
 	    revision: string;
 	    snippet: string;
+	    wiki: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new LinkItem(source);
@@ -3579,6 +3892,7 @@ export namespace index {
 	        this.state = source["state"];
 	        this.revision = source["revision"];
 	        this.snippet = source["snippet"];
+	        this.wiki = source["wiki"];
 	    }
 	}
 	export class Status {
@@ -3614,6 +3928,56 @@ export namespace index {
 	        this.seq = source["seq"];
 	        this.code = source["code"];
 	    }
+	}
+	export class TagCount {
+	    key: string;
+	    documents: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TagCount(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.documents = source["documents"];
+	    }
+	}
+	export class TagPage {
+	    items: TagCount[];
+	    nextCursor: string;
+	    generation: number;
+	    partial: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new TagPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], TagCount);
+	        this.nextCursor = source["nextCursor"];
+	        this.generation = source["generation"];
+	        this.partial = source["partial"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

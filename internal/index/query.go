@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"strings"
+	"unicode/utf8"
 
 	"atlas/internal/document"
 	"atlas/internal/search"
@@ -11,13 +12,10 @@ import (
 
 // FindCurrent runs the same query against one freshly checked document when an
 // indexed result is opened after the file changed on disk.
-func FindCurrent(ctx context.Context, raw string, namesOnly bool, snapshot document.Snapshot) (Hit, bool, error) {
-	query, err := search.Parse(raw)
+func FindCurrent(ctx context.Context, input SearchInput, snapshot document.Snapshot) (Hit, bool, error) {
+	query, err := parseSearch(input)
 	if err != nil {
 		return Hit{}, false, err
-	}
-	if namesOnly && query.Match != "" {
-		query.Match = "{title path} : (" + query.Match + ")"
 	}
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -37,6 +35,22 @@ func FindCurrent(ctx context.Context, raw string, namesOnly bool, snapshot docum
 		return Hit{}, false, err
 	}
 	return hits[0], true, nil
+}
+
+func parseSearch(input SearchInput) (search.Query, error) {
+	// The key comes from a YAML header of at most 64 KiB, before normalization.
+	if !utf8.ValidString(input.ExactTag) || len(input.ExactTag) > 4*64*1024 {
+		return search.Query{}, search.ErrQuery
+	}
+	query, err := search.Parse(input.Raw)
+	if err != nil {
+		return query, err
+	}
+	query.ExactTag = input.ExactTag
+	if input.NamesOnly && query.Match != "" {
+		query.Match = "{title path} : (" + query.Match + ")"
+	}
+	return query, nil
 }
 
 type Hit struct {
@@ -80,6 +94,10 @@ func restrictions(query search.Query, scope, exactPath string) (string, []any) {
 		for _, tag := range query.Tags {
 			args = append(args, tag)
 		}
+	}
+	if query.ExactTag != "" {
+		parts = append(parts, "EXISTS(SELECT 1 FROM tags t WHERE t.file_id=f.id AND t.tag_key=?)")
+		args = append(args, query.ExactTag)
 	}
 	if len(query.Statuses) != 0 {
 		parts = append(parts, "f.status_key IN ("+markers(len(query.Statuses))+")")

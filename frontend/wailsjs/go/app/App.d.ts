@@ -4,7 +4,7 @@ import {app} from '../models';
 
 export function AnswerSnapshot(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_assistant_Answer_>;
 
-export function Backlinks(arg1:app.FileRequest):Promise<app.Result_atlas_internal_app_NoteInfo_>;
+export function Backlinks(arg1:app.NoteDetailsRequest):Promise<app.Result_atlas_internal_app_NoteInfo_>;
 
 export function Cancel(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
@@ -13,6 +13,8 @@ export function CancelCommit(arg1:app.GitPlanRequest):Promise<app.Result_atlas_i
 export function CancelForget(arg1:app.ForgetRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function CancelGit(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function CancelOverview(arg1:app.OverviewRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function CancelPreview(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
@@ -62,11 +64,15 @@ export function InitRepository(arg1:app.GitInitRequest):Promise<app.Result_atlas
 
 export function JobStatus(arg1:app.JobRequest):Promise<app.Result_atlas_internal_index_Status_>;
 
+export function KnowledgeGraph(arg1:app.GraphRequest):Promise<app.Result_atlas_internal_app_GraphResponse_>;
+
 export function ListDir(arg1:app.ListRequest):Promise<app.Result_atlas_internal_vault_DirectoryPage_>;
 
 export function ListDrafts(arg1:app.SessionRef):Promise<app.Result_atlas_internal_vault_RecoverySnapshot_>;
 
 export function ModelSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_assistant_SettingsView_>;
+
+export function NoteLinksPage(arg1:app.NoteLinkRequest):Promise<app.Result_atlas_internal_app_NoteLinkResponse_>;
 
 export function OpenCitation(arg1:app.CitationRequest):Promise<app.Result_atlas_internal_app_CitationResponse_>;
 
@@ -137,6 +143,8 @@ export function SetGitRemote(arg1:app.GitRemoteRequest):Promise<app.Result_atlas
 export function SetSecret(arg1:app.ModelSecretRequest):Promise<app.Result_atlas_internal_assistant_SettingsView_>;
 
 export function Stop(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function TagCloud(arg1:app.TagCloudRequest):Promise<app.Result_atlas_internal_index_TagPage_>;
 
 export function TrustRepository(arg1:app.GitTrustRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
 

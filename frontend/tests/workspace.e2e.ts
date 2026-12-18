@@ -116,8 +116,12 @@ async function setup(page: Page, initialText = '# Учебная база\n\nЛ�
       Backlinks: () => ok({
         properties: { tags: ['calendar'], status: 'Принято' }, revision,
         headings: [{ title: 'Учебная база', line: 1, level: 1 }],
-        backlinks: [{ fileId: 'note', path: '00 Главная.md', revision, line: 3, label: 'Обратная ссылка' }],
+        backlinks: [{ fileId: 'note', path: '00 Главная.md', revision, line: 3, label: 'Обратная ссылка',
+          target: 'Главная', relation: 'wiki', state: 'resolved', snippet: '', wiki: true }],
         problems: [{ path: '00 Главная.md', target: 'Пропущенная цель', line: 3, state: 'missing' }],
+        outgoing: [{ path: '00 Главная.md', target: 'Пропущенная цель', line: 3, state: 'missing',
+          label: '', revision, relation: 'wiki', snippet: '', wiki: true }],
+        tags: ['calendar'], incomingCursor: '', outgoingCursor: '', generation: 1, partial: false,
       }),
       SaveFile: async request => {
         browser.atlas.saves.push(String(request?.text))

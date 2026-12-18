@@ -6,11 +6,12 @@ const props = defineProps<{
   sessionId: string
   scopeId: string
   generation: number
-  mode: 'search' | 'names' | 'filters'
+  mode: 'search' | 'names' | 'filters' | 'tag'
+  exactTag?: string
 }>()
 const emit = defineEmits<{
   close: []
-  open: [hit: app.SearchHit, query: string, namesOnly: boolean]
+  open: [hit: app.SearchHit, query: string, namesOnly: boolean, exactTag: string]
 }>()
 const dialog = useTemplateRef('dialog')
 const input = useTemplateRef('input')
@@ -28,6 +29,7 @@ let stamp = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let returnFocus: HTMLElement | null = null
 let shownQuery = ''
+let shownTag = ''
 
 function refresh() {
   clearTimeout(timer)
@@ -39,14 +41,15 @@ function refresh() {
 async function search(cursor = '') {
   const current = ++stamp
   const text = query.value
+  const exactTag = props.mode === 'tag' ? (props.exactTag ?? '') : ''
   const requestId = crypto.randomUUID()
   pending.value = true
   failure.value = ''
   try {
     const page = await call(() => bindings.Search({
       sessionId: props.sessionId, requestId, query: text,
-      scopeId: onlyFolder.value ? props.scopeId : '', limit: 30, cursor,
-      namesOnly: props.mode === 'names',
+      scopeId: onlyFolder.value && !exactTag ? props.scopeId : '', limit: 30, cursor,
+      namesOnly: props.mode === 'names', exactTag,
     }))
     if (current !== stamp || page.requestId !== requestId) return
     if (cursor) results.value.push(...page.items)
@@ -57,6 +60,7 @@ async function search(cursor = '') {
     nextCursor.value = page.nextCursor
     partial.value = page.partial
     shownQuery = text
+    shownTag = exactTag
   } catch (reason) {
     if (current !== stamp) return
     if (cursor && reason instanceof BridgeError && reason.code === 'CURSOR_STALE') {
@@ -71,7 +75,7 @@ async function search(cursor = '') {
   }
 }
 
-watch([query, onlyFolder, () => props.scopeId, () => props.generation, () => props.mode], refresh)
+watch([query, onlyFolder, () => props.scopeId, () => props.generation, () => props.mode, () => props.exactTag], refresh)
 watch(() => props.sessionId, () => emit('close'))
 
 onMounted(() => {
@@ -94,7 +98,9 @@ function move(by: number) {
 }
 
 function open(hit = results.value[selected.value]) {
-  if (hit && shownQuery === query.value && !failure.value) emit('open', hit, shownQuery, props.mode === 'names')
+  if (hit && shownQuery === query.value && shownTag === (props.mode === 'tag' ? (props.exactTag ?? '') : '') && !failure.value) {
+    emit('open', hit, shownQuery, props.mode === 'names', shownTag)
+  }
 }
 
 function pieces(hit: app.SearchHit) {
@@ -125,14 +131,15 @@ function pieces(hit: app.SearchHit) {
       @keydown.enter.prevent="event => { if (!event.isComposing) open() }"
     >
     <div class="search-controls">
-      <label v-if="scopeId"><input v-model="onlyFolder" type="checkbox"> В выбранной папке</label>
+      <label v-if="scopeId && mode !== 'tag'"><input v-model="onlyFolder" type="checkbox"> В выбранной папке</label>
+      <span v-if="mode === 'tag'" class="search-exact-tag">Тег <strong>#{{ exactTag }}</strong></span>
       <span v-if="mode === 'filters'">Фильтры <code>path:</code> <code>tag:</code> <code>status:</code> <code>type:</code></span>
     </div>
     <p v-if="pending" class="search-message" role="status">Поиск…</p>
     <p v-else-if="failure" class="search-message" role="alert">{{ failure }}</p>
     <p v-else-if="!results.length" class="search-message" role="status">Совпадений нет.</p>
     <p v-else-if="partial" class="search-message" role="status">Частичная выдача. Индекс сверяется с диском.</p>
-    <p v-else-if="!query" class="search-message">Недавние документы</p>
+    <p v-else-if="!query && mode !== 'tag'" class="search-message">Недавние документы</p>
     <ul ref="options" class="search-results" aria-label="Результаты поиска">
       <li v-for="(hit, position) in results" :key="hit.fileId">
         <button type="button" class="search-result" :class="{ 'search-selected': position === selected }" @click="open(hit)">

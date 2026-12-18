@@ -50,20 +50,21 @@ type App struct {
 }
 
 type active struct {
-	id          string
-	ctx         context.Context
-	cancel      context.CancelFunc
-	vault       *vault.Workspace
-	index       *index.Service
-	renders     *render.Queue
-	previews    *render.Cache
-	git         *gitversion.Repository
-	gitTask     *gitTask
-	autoCommits map[string]*autoCommitAttempt
-	gitUnsafe   bool
-	assistant   *assistant.Service
-	log         *diagnosticLog
-	report      DiagnosticReport
+	id            string
+	ctx           context.Context
+	cancel        context.CancelFunc
+	vault         *vault.Workspace
+	index         *index.Service
+	overviewReads map[string]context.CancelFunc
+	renders       *render.Queue
+	previews      *render.Cache
+	git           *gitversion.Repository
+	gitTask       *gitTask
+	autoCommits   map[string]*autoCommitAttempt
+	gitUnsafe     bool
+	assistant     *assistant.Service
+	log           *diagnosticLog
+	report        DiagnosticReport
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
