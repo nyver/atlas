@@ -80,6 +80,8 @@ export function JobStatus(arg1:app.JobRequest):Promise<app.Result_atlas_internal
 
 export function KnowledgeGraph(arg1:app.GraphRequest):Promise<app.Result_atlas_internal_app_GraphResponse_>;
 
+export function ListBrokenLinks(arg1:app.SessionRef):Promise<app.Result___atlas_internal_vault_BrokenLink_>;
+
 export function ListCommands(arg1:app.SessionRef):Promise<app.Result___atlas_internal_assistant_CommandView_>;
 
 export function ListDir(arg1:app.ListRequest):Promise<app.Result_atlas_internal_vault_DirectoryPage_>;
@@ -127,6 +129,18 @@ export function ReadFile(arg1:app.FileRequest):Promise<app.Result_atlas_internal
 export function RebuildIndex(arg1:app.SessionRef):Promise<app.Result_atlas_internal_index_Status_>;
 
 export function RecentProfiles():Promise<app.Result___atlas_internal_session_Recent_>;
+
+export function RefactorApply(arg1:app.RefactorApplyRequest):Promise<app.Result_atlas_internal_vault_RefactorReport_>;
+
+export function RefactorCancel(arg1:app.RefactorPlanRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function RefactorDiff(arg1:app.RefactorDiffRequest):Promise<app.Result_atlas_internal_vault_RefactorDiffPage_>;
+
+export function RefactorPreview(arg1:app.RefactorPreviewRequest):Promise<app.Result_atlas_internal_app_RefactorPlanView_>;
+
+export function RefactorResume(arg1:app.RefactorResumeRequest):Promise<app.Result_atlas_internal_vault_RefactorReport_>;
+
+export function RefactorRollback(arg1:app.RefactorPlanRequest):Promise<app.Result_atlas_internal_vault_RefactorReport_>;
 
 export function RefinePlan(arg1:app.RefineQuestionRequest):Promise<app.Result_atlas_internal_assistant_Plan_>;
 

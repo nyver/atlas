@@ -193,6 +193,11 @@ func (a *App) scheduleUndoAutoCommit(s *active, report vault.UndoReport) {
 			roots = append(roots, report.PreviousPath)
 			primary = report.PreviousPath
 		}
+	case "refactor":
+		roots = append(roots, report.Files...)
+		if primary == "" && len(report.Files) > 0 {
+			primary = report.Files[0]
+		}
 	default:
 		if report.PreviousPath != "" {
 			roots = append(roots, report.PreviousPath)
@@ -222,6 +227,9 @@ func (a *App) notifyUndo(s *active, report vault.UndoReport, err error) {
 		s.index.Notify(report.Path)
 	}
 	for _, source := range report.Links.Updated {
+		s.index.Notify(source)
+	}
+	for _, source := range report.Files {
 		s.index.Notify(source)
 	}
 }

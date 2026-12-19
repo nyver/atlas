@@ -48,18 +48,26 @@ type MovePreview struct {
 }
 
 type JournalEntry struct {
-	ID      string    `json:"id"`
-	Kind    string    `json:"kind"`
-	Object  string    `json:"object"`
-	OldPath string    `json:"oldPath"`
-	NewPath string    `json:"newPath"`
-	At      time.Time `json:"at"`
+	ID              string            `json:"id"`
+	Kind            string            `json:"kind"`
+	Object          string            `json:"object"`
+	OldPath         string            `json:"oldPath"`
+	NewPath         string            `json:"newPath"`
+	At              time.Time         `json:"at"`
+	Operation       string            `json:"operation,omitempty"`
+	OperationID     string            `json:"operationId,omitempty"`
+	FileCount       int               `json:"fileCount,omitempty"`
+	Files           []string          `json:"files,omitempty"`
+	BeforeRevisions map[string]string `json:"beforeRevisions,omitempty"`
 
-	nodeKind  string
-	deletedAt time.Time
-	identity  string
-	revision  string
-	expected  map[string]string
+	nodeKind       string
+	deletedAt      time.Time
+	identity       string
+	revision       string
+	expected       map[string]string
+	before         map[string][]byte
+	afterRevisions map[string]string
+	linkSnapshots  map[string]appliedRefactorFile
 }
 
 type UndoInput struct {
@@ -77,13 +85,15 @@ type UndoConflict struct {
 }
 
 type UndoReport struct {
-	EntryID      string        `json:"entryId"`
-	Kind         string        `json:"kind"`
-	PreviousPath string        `json:"previousPath,omitempty"`
-	Path         string        `json:"path,omitempty"`
-	Node         *Node         `json:"node,omitempty"`
-	Links        LinkReport    `json:"links"`
-	Conflict     *UndoConflict `json:"conflict,omitempty"`
+	EntryID      string         `json:"entryId"`
+	Kind         string         `json:"kind"`
+	PreviousPath string         `json:"previousPath,omitempty"`
+	Path         string         `json:"path,omitempty"`
+	Node         *Node          `json:"node,omitempty"`
+	Links        LinkReport     `json:"links"`
+	Conflict     *UndoConflict  `json:"conflict,omitempty"`
+	Conflicts    []UndoConflict `json:"conflicts,omitempty"`
+	Files        []string       `json:"files,omitempty"`
 }
 
 func (w *Workspace) addJournal(entry JournalEntry) {
@@ -121,6 +131,15 @@ func (w *Workspace) removeJournalEntry(id string) {
 	for i := range w.journal {
 		if w.journal[i].ID == id {
 			w.journal = append(w.journal[:i], w.journal[i+1:]...)
+			return
+		}
+	}
+}
+
+func (w *Workspace) replaceJournalEntry(id string, entry JournalEntry) {
+	for i := range w.journal {
+		if w.journal[i].ID == id {
+			w.journal[i] = entry
 			return
 		}
 	}
@@ -536,9 +555,104 @@ func (w *Workspace) undoEntry(ctx context.Context, input UndoInput) (UndoReport,
 		return w.undoMove(ctx, entry, input)
 	case "copy":
 		return w.undoCopy(ctx, entry, input)
+	case "refactor":
+		return w.undoRefactor(ctx, entry, input)
 	default:
 		return UndoReport{}, fmt.Errorf("%w: unsupported journal entry", ErrUndoUnavailable)
 	}
+}
+
+func (w *Workspace) undoRefactor(ctx context.Context, entry JournalEntry, input UndoInput) (UndoReport, error) {
+	if err := ctx.Err(); err != nil {
+		return UndoReport{}, err
+	}
+	files := append([]string(nil), entry.Files...)
+	if len(files) == 0 {
+		for key := range entry.before {
+			files = append(files, key)
+		}
+		sort.Strings(files)
+	}
+	report := UndoReport{EntryID: entry.ID, Kind: entry.Kind, Links: LinkReport{Updated: []string{}, Skipped: []SkippedSource{}},
+		Files: []string{}, Conflicts: []UndoConflict{}}
+	remainingBefore := make(map[string][]byte)
+	remainingAfter := make(map[string]string)
+	remainingBeforeRev := make(map[string]string)
+	remainingFiles := []string{}
+	for _, relative := range files {
+		if err := ctx.Err(); err != nil {
+			return UndoReport{}, err
+		}
+		key := strings.ToLower(relative)
+		read, reason := w.readRefactorFile(relative)
+		if reason != "" {
+			report.Conflicts = append(report.Conflicts, undoRefactorConflict(relative, reason))
+			remainingBefore[key] = entry.before[key]
+			remainingAfter[key] = entry.afterRevisions[key]
+			remainingBeforeRev[key] = entry.BeforeRevisions[key]
+			remainingFiles = append(remainingFiles, relative)
+			continue
+		}
+		if want := entry.afterRevisions[key]; want != "" && read.doc.Revision != want {
+			report.Conflicts = append(report.Conflicts, undoRefactorConflict(relative, "conflict"))
+			remainingBefore[key] = entry.before[key]
+			remainingAfter[key] = want
+			remainingBeforeRev[key] = entry.BeforeRevisions[key]
+			remainingFiles = append(remainingFiles, relative)
+			continue
+		}
+		beforeRaw, ok := entry.before[key]
+		if !ok {
+			return UndoReport{}, fmt.Errorf("%w: missing refactor snapshot", ErrUndoUnavailable)
+		}
+		dir, err := w.directory(path.Dir(relative))
+		if err != nil {
+			report.Conflicts = append(report.Conflicts, undoRefactorConflict(relative, reasonForReadError(err)))
+			remainingBefore[key] = beforeRaw
+			remainingAfter[key] = entry.afterRevisions[key]
+			remainingBeforeRev[key] = entry.BeforeRevisions[key]
+			remainingFiles = append(remainingFiles, relative)
+			continue
+		}
+		err = w.replaceVerified(dir, read.node, path.Base(relative), read.doc.Revision, beforeRaw, read.meta.ID)
+		dir.Close()
+		if err != nil {
+			report.Conflicts = append(report.Conflicts, undoRefactorConflict(relative, reasonForReadError(err)))
+			remainingBefore[key] = beforeRaw
+			remainingAfter[key] = entry.afterRevisions[key]
+			remainingBeforeRev[key] = entry.BeforeRevisions[key]
+			remainingFiles = append(remainingFiles, relative)
+			continue
+		}
+		report.Files = append(report.Files, relative)
+	}
+	if len(report.Conflicts) > 0 {
+		report.Conflict = &report.Conflicts[0]
+		updated := entry
+		updated.Files = remainingFiles
+		updated.FileCount = len(remainingFiles)
+		updated.Object = fmt.Sprintf("%d файлов", len(remainingFiles))
+		updated.before = remainingBefore
+		updated.afterRevisions = remainingAfter
+		updated.BeforeRevisions = remainingBeforeRev
+		w.replaceJournalEntry(entry.ID, updated)
+		return report, nil
+	}
+	w.removeJournalEntry(entry.ID)
+	return report, nil
+}
+
+func undoRefactorConflict(relative, reason string) UndoConflict {
+	message := "Файл изменился после операции. Текущие правки не перезаписаны."
+	switch reason {
+	case ReasonBusy:
+		message = "Файл имеет несохранённый буфер. Сохраните или отмените правки и повторите отмену."
+	case ReasonReadOnly:
+		message = "Файл доступен только для чтения. Текущие правки не перезаписаны."
+	case ReasonMissing:
+		message = "Файл больше недоступен. Текущие правки не перезаписаны."
+	}
+	return UndoConflict{Kind: "changed_file", Path: relative, Message: message}
 }
 
 func (w *Workspace) undoDelete(ctx context.Context, entry JournalEntry, input UndoInput) (UndoReport, error) {
@@ -611,8 +725,9 @@ func (w *Workspace) undoMove(ctx context.Context, entry JournalEntry, input Undo
 	}
 	targetDirRel := path.Dir(targetRel)
 	targetName := path.Base(targetRel)
+	useSnapshots := len(entry.linkSnapshots) > 0
 	result, err := w.moveNodeWith(ctx, current.ID, uuid.NewString(), fingerprint(current.ID, targetRel),
-		entry.Kind, false, entry.expected,
+		entry.Kind, false, entry.expected, useSnapshots,
 		func(node Node, sourceDir *platform.Directory) (*platform.Directory, string, string, error) {
 			if strings.EqualFold(path.Dir(node.Path), targetDirRel) {
 				return sourceDir, targetDirRel, targetName, nil
@@ -626,10 +741,14 @@ func (w *Workspace) undoMove(ctx context.Context, entry JournalEntry, input Undo
 	if err != nil {
 		return UndoReport{}, errors.Join(ErrUndoUnavailable, err)
 	}
+	links := result.Links
+	if useSnapshots {
+		links = w.restoreMoveLinks(entry, entry.NewPath, targetRel)
+	}
 	w.removeJournalEntry(entry.ID)
 	node := result.Node
 	return UndoReport{EntryID: entry.ID, Kind: entry.Kind, PreviousPath: entry.NewPath, Path: node.Path,
-		Node: &node, Links: result.Links}, nil
+		Node: &node, Links: links}, nil
 }
 
 func (w *Workspace) undoCopy(ctx context.Context, entry JournalEntry, input UndoInput) (UndoReport, error) {

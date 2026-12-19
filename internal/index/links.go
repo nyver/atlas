@@ -103,10 +103,9 @@ type LinkPage struct {
 }
 
 const (
-	incomingLinks      = "l.to_id=? AND l.state IN ('resolved','missing_anchor')"
-	outgoingLinks      = "l.from_id=?"
-	linkPageLimit      = 200
-	rewriteSourceLimit = 200
+	incomingLinks = "l.to_id=? AND l.state IN ('resolved','missing_anchor')"
+	outgoingLinks = "l.from_id=?"
+	linkPageLimit = 200
 )
 
 type queryer interface {
@@ -266,8 +265,9 @@ func resolveEdges(ctx context.Context, tx *sql.Tx, condition string, args []any)
 	return nil
 }
 
-// incomingForRewrite lists backlinks of a moved path with source revisions.
-// Sources are capped at rewriteSourceLimit; ambiguous links are excluded.
+// incomingForRewrite lists every backlink of a moved path with source
+// revisions. Ambiguous links that could point at the moved path are returned
+// flagged so the refactoring plan can report them before applying changes.
 func (s *store) incomingForRewrite(ctx context.Context, relative string) ([]vault.IncomingLink, error) {
 	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -282,26 +282,124 @@ func (s *store) incomingForRewrite(ctx context.Context, relative string) ([]vaul
 	if err != nil {
 		return nil, sqliteError(err)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT f.path,f.revision,l.raw_target,l.wiki,l.relation,l.line
+	rows, err := tx.QueryContext(ctx, `SELECT f.path,f.revision,l.raw_target,l.wiki,l.relation,l.line,l.state
 		FROM links l JOIN files f ON f.id=l.from_id
-		WHERE l.to_id=? AND l.state IN ('resolved','missing_anchor') AND f.state='ready'
+		WHERE f.state='ready' AND (
+			(l.to_id=? AND l.state IN ('resolved','missing_anchor')) OR l.state='ambiguous')
 		ORDER BY f.path,l.line,l.id`, id)
 	if err != nil {
 		return nil, sqliteError(err)
 	}
 	defer rows.Close()
 	items := []vault.IncomingLink{}
-	sources := map[string]struct{}{}
 	for rows.Next() {
 		var item vault.IncomingLink
-		if err := rows.Scan(&item.SourcePath, &item.Revision, &item.Raw, &item.Wiki, &item.Relation, &item.Line); err != nil {
+		var state string
+		if err := rows.Scan(&item.SourcePath, &item.Revision, &item.Raw, &item.Wiki, &item.Relation, &item.Line, &state); err != nil {
 			return nil, err
 		}
-		if _, ok := sources[item.SourcePath]; !ok {
-			if len(sources) >= rewriteSourceLimit {
-				break
+		if state == "ambiguous" {
+			if !targetRefPointsAt(targetFor(item.SourcePath, item.Raw, item.Wiki), relative) {
+				continue
 			}
-			sources[item.SourcePath] = struct{}{}
+			item.Ambiguous = true
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, sqliteError(tx.Commit())
+}
+
+func targetRefPointsAt(ref targetRef, relative string) bool {
+	for _, candidate := range ref.paths {
+		if linkPathMatches(candidate, relative) {
+			return true
+		}
+	}
+	return ref.fallback && document.Kind(relative) == "md" && ref.key == baseKey(relative)
+}
+
+func linkPathMatches(candidate, target string) bool {
+	if strings.EqualFold(candidate, target) {
+		return true
+	}
+	if path.Ext(candidate) == "" {
+		return strings.EqualFold(candidate+".md", target) || strings.EqualFold(candidate+".markdown", target)
+	}
+	return false
+}
+
+// brokenLinks lists every link whose target is unresolved in the index.
+func (s *store) brokenLinks(ctx context.Context) ([]vault.BrokenLink, error) {
+	rows, err := s.reader.QueryContext(ctx, `SELECT f.path,f.revision,l.raw_target,l.anchor,l.label,l.wiki,l.relation,l.line,l.state
+		FROM links l JOIN files f ON f.id=l.from_id
+		WHERE f.state='ready' AND l.state<>'resolved'
+		ORDER BY f.path,l.line,l.id`)
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	defer rows.Close()
+	items := []vault.BrokenLink{}
+	for rows.Next() {
+		var item vault.BrokenLink
+		if err := rows.Scan(&item.SourcePath, &item.Revision, &item.Raw, &item.Anchor, &item.Label,
+			&item.Wiki, &item.Relation, &item.Line, &item.State); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, sqliteError(rows.Err())
+}
+
+// filesWithTag lists ready notes carrying the normalized tag key.
+func (s *store) filesWithTag(ctx context.Context, key string) ([]vault.TaggedFile, error) {
+	rows, err := s.reader.QueryContext(ctx, `SELECT f.path,f.revision FROM tags t JOIN files f ON f.id=t.file_id
+		WHERE f.kind='md' AND f.state='ready' AND t.tag_key=? ORDER BY f.path`, key)
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	defer rows.Close()
+	items := []vault.TaggedFile{}
+	for rows.Next() {
+		var item vault.TaggedFile
+		if err := rows.Scan(&item.Path, &item.Revision); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, sqliteError(rows.Err())
+}
+
+// anchorLinks lists links with a fragment pointing at the ready target file.
+func (s *store) anchorLinks(ctx context.Context, relative string) ([]vault.AnchorLink, error) {
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	defer tx.Rollback()
+	var id int64
+	err = tx.QueryRowContext(ctx, "SELECT id FROM files WHERE path_key=? AND state='ready'", fileKey(relative)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return []vault.AnchorLink{}, nil
+	}
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT f.path,f.revision,l.raw_target,l.anchor,l.wiki,l.relation,l.line
+		FROM links l JOIN files f ON f.id=l.from_id
+		WHERE l.to_id=? AND l.anchor<>'' AND l.state IN ('resolved','missing_anchor') AND f.state='ready'
+		ORDER BY f.path,l.line,l.id`, id)
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	defer rows.Close()
+	items := []vault.AnchorLink{}
+	for rows.Next() {
+		var item vault.AnchorLink
+		if err := rows.Scan(&item.SourcePath, &item.Revision, &item.Raw, &item.Anchor, &item.Wiki, &item.Relation, &item.Line); err != nil {
+			return nil, err
 		}
 		items = append(items, item)
 	}

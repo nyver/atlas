@@ -158,6 +158,10 @@ export function KnowledgeGraph(arg1) {
   return window['go']['app']['App']['KnowledgeGraph'](arg1);
 }
 
+export function ListBrokenLinks(arg1) {
+  return window['go']['app']['App']['ListBrokenLinks'](arg1);
+}
+
 export function ListCommands(arg1) {
   return window['go']['app']['App']['ListCommands'](arg1);
 }
@@ -252,6 +256,30 @@ export function RebuildIndex(arg1) {
 
 export function RecentProfiles() {
   return window['go']['app']['App']['RecentProfiles']();
+}
+
+export function RefactorApply(arg1) {
+  return window['go']['app']['App']['RefactorApply'](arg1);
+}
+
+export function RefactorCancel(arg1) {
+  return window['go']['app']['App']['RefactorCancel'](arg1);
+}
+
+export function RefactorDiff(arg1) {
+  return window['go']['app']['App']['RefactorDiff'](arg1);
+}
+
+export function RefactorPreview(arg1) {
+  return window['go']['app']['App']['RefactorPreview'](arg1);
+}
+
+export function RefactorResume(arg1) {
+  return window['go']['app']['App']['RefactorResume'](arg1);
+}
+
+export function RefactorRollback(arg1) {
+  return window['go']['app']['App']['RefactorRollback'](arg1);
 }
 
 export function RefinePlan(arg1) {

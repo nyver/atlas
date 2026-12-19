@@ -1626,6 +1626,222 @@ export namespace app {
 	        this.vaultId = source["vaultId"];
 	    }
 	}
+	export class RefactorApplyRequest {
+	    sessionId: string;
+	    planId: string;
+	    exclude?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new RefactorApplyRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.planId = source["planId"];
+	        this.exclude = source["exclude"];
+	    }
+	}
+	export class RefactorDiffRequest {
+	    sessionId: string;
+	    planId: string;
+	    path: string;
+	    offset: number;
+	    limit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RefactorDiffRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.planId = source["planId"];
+	        this.path = source["path"];
+	        this.offset = source["offset"];
+	        this.limit = source["limit"];
+	    }
+	}
+	export class RefactorFileView {
+	    path: string;
+	    revision: string;
+	    state: string;
+	    reason?: string;
+	    editCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RefactorFileView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.revision = source["revision"];
+	        this.state = source["state"];
+	        this.reason = source["reason"];
+	        this.editCount = source["editCount"];
+	    }
+	}
+	export class RefactorFix {
+	    sourcePath: string;
+	    line: number;
+	    raw: string;
+	    wiki?: boolean;
+	    relation?: string;
+	    newTarget: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RefactorFix(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sourcePath = source["sourcePath"];
+	        this.line = source["line"];
+	        this.raw = source["raw"];
+	        this.wiki = source["wiki"];
+	        this.relation = source["relation"];
+	        this.newTarget = source["newTarget"];
+	    }
+	}
+	export class RefactorPlanRequest {
+	    sessionId: string;
+	    planId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RefactorPlanRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.planId = source["planId"];
+	    }
+	}
+	export class RefactorPlanView {
+	    planId: string;
+	    operation: string;
+	    files: RefactorFileView[];
+	    fileCount: number;
+	    readyCount: number;
+	    unavailableCount: number;
+	    editCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RefactorPlanView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.planId = source["planId"];
+	        this.operation = source["operation"];
+	        this.files = this.convertValues(source["files"], RefactorFileView);
+	        this.fileCount = source["fileCount"];
+	        this.readyCount = source["readyCount"];
+	        this.unavailableCount = source["unavailableCount"];
+	        this.editCount = source["editCount"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RefactorPreviewRequest {
+	    sessionId: string;
+	    operation: string;
+	    pattern?: string;
+	    replacement?: string;
+	    oldTag?: string;
+	    newTag?: string;
+	    path?: string;
+	    headingLine?: number;
+	    oldHeading?: string;
+	    newHeading?: string;
+	    paths?: string[];
+	    property?: string;
+	    value?: string;
+	    remove?: boolean;
+	    fixes?: RefactorFix[];
+	    nodeId?: string;
+	    targetDirId?: string;
+	    name?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RefactorPreviewRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.operation = source["operation"];
+	        this.pattern = source["pattern"];
+	        this.replacement = source["replacement"];
+	        this.oldTag = source["oldTag"];
+	        this.newTag = source["newTag"];
+	        this.path = source["path"];
+	        this.headingLine = source["headingLine"];
+	        this.oldHeading = source["oldHeading"];
+	        this.newHeading = source["newHeading"];
+	        this.paths = source["paths"];
+	        this.property = source["property"];
+	        this.value = source["value"];
+	        this.remove = source["remove"];
+	        this.fixes = this.convertValues(source["fixes"], RefactorFix);
+	        this.nodeId = source["nodeId"];
+	        this.targetDirId = source["targetDirId"];
+	        this.name = source["name"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RefactorResumeRequest {
+	    sessionId: string;
+	    planId: string;
+	    fromPath?: string;
+	    exclude?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new RefactorResumeRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.planId = source["planId"];
+	        this.fromPath = source["fromPath"];
+	        this.exclude = source["exclude"];
+	    }
+	}
 	export class RefineQuestionRequest {
 	    sessionId: string;
 	    planId: string;
@@ -1855,6 +2071,40 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.value = this.convertValues(source["value"], session.Recent);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result___atlas_internal_vault_BrokenLink_ {
+	    ok: boolean;
+	    value?: vault.BrokenLink[];
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result___atlas_internal_vault_BrokenLink_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], vault.BrokenLink);
 	        this.error = this.convertValues(source["error"], Failure);
 	    }
 	
@@ -2433,6 +2683,40 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.value = this.convertValues(source["value"], PreviewResponse);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_RefactorPlanView_ {
+	    ok: boolean;
+	    value?: RefactorPlanView;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_RefactorPlanView_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], RefactorPlanView);
 	        this.error = this.convertValues(source["error"], Failure);
 	    }
 	
@@ -3681,6 +3965,74 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.value = this.convertValues(source["value"], vault.RecoverySnapshot);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_vault_RefactorDiffPage_ {
+	    ok: boolean;
+	    value?: vault.RefactorDiffPage;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_vault_RefactorDiffPage_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], vault.RefactorDiffPage);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_vault_RefactorReport_ {
+	    ok: boolean;
+	    value?: vault.RefactorReport;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_vault_RefactorReport_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], vault.RefactorReport);
 	        this.error = this.convertValues(source["error"], Failure);
 	    }
 	
@@ -5132,6 +5484,34 @@ export namespace vault {
 	        this.link = source["link"];
 	    }
 	}
+	export class BrokenLink {
+	    sourcePath: string;
+	    revision: string;
+	    line: number;
+	    raw: string;
+	    anchor?: string;
+	    label?: string;
+	    relation: string;
+	    wiki: boolean;
+	    state: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BrokenLink(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sourcePath = source["sourcePath"];
+	        this.revision = source["revision"];
+	        this.line = source["line"];
+	        this.raw = source["raw"];
+	        this.anchor = source["anchor"];
+	        this.label = source["label"];
+	        this.relation = source["relation"];
+	        this.wiki = source["wiki"];
+	        this.state = source["state"];
+	    }
+	}
 	export class BusyFile {
 	    path: string;
 	    draftId?: string;
@@ -5405,6 +5785,11 @@ export namespace vault {
 	    newPath: string;
 	    // Go type: time
 	    at: any;
+	    operation?: string;
+	    operationId?: string;
+	    fileCount?: number;
+	    files?: string[];
+	    beforeRevisions?: Record<string, string>;
 	
 	    static createFrom(source: any = {}) {
 	        return new JournalEntry(source);
@@ -5418,6 +5803,11 @@ export namespace vault {
 	        this.oldPath = source["oldPath"];
 	        this.newPath = source["newPath"];
 	        this.at = this.convertValues(source["at"], null);
+	        this.operation = source["operation"];
+	        this.operationId = source["operationId"];
+	        this.fileCount = source["fileCount"];
+	        this.files = source["files"];
+	        this.beforeRevisions = source["beforeRevisions"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -5674,6 +6064,72 @@ export namespace vault {
 		}
 	}
 	
+	export class RefactorDiffPage {
+	    path: string;
+	    diff: string;
+	    offset: number;
+	    limit: number;
+	    totalLines: number;
+	    nextOffset: number;
+	    more: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new RefactorDiffPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.diff = source["diff"];
+	        this.offset = source["offset"];
+	        this.limit = source["limit"];
+	        this.totalLines = source["totalLines"];
+	        this.nextOffset = source["nextOffset"];
+	        this.more = source["more"];
+	    }
+	}
+	export class RefactorReport {
+	    planId?: string;
+	    operation: string;
+	    state: string;
+	    applied: string[];
+	    skipped: SkippedSource[];
+	    failed?: SkippedSource;
+	    rolledBack: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new RefactorReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.planId = source["planId"];
+	        this.operation = source["operation"];
+	        this.state = source["state"];
+	        this.applied = source["applied"];
+	        this.skipped = this.convertValues(source["skipped"], SkippedSource);
+	        this.failed = this.convertValues(source["failed"], SkippedSource);
+	        this.rolledBack = source["rolledBack"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	
 	export class UndoConflict {
 	    kind: string;
@@ -5703,6 +6159,8 @@ export namespace vault {
 	    node?: Node;
 	    links: LinkReport;
 	    conflict?: UndoConflict;
+	    conflicts?: UndoConflict[];
+	    files?: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new UndoReport(source);
@@ -5717,6 +6175,8 @@ export namespace vault {
 	        this.node = this.convertValues(source["node"], Node);
 	        this.links = this.convertValues(source["links"], LinkReport);
 	        this.conflict = this.convertValues(source["conflict"], UndoConflict);
+	        this.conflicts = this.convertValues(source["conflicts"], UndoConflict);
+	        this.files = source["files"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

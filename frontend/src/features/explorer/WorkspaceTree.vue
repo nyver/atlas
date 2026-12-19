@@ -2,10 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useWorkspace } from '../workspace/store'
+import RefactorDialog from '../refactor/RefactorDialog.vue'
+import { useRefactor } from '../refactor/store'
 import { createDropController, dropInvalidReason, type DropState } from './treeDrag'
 import { explanation, type vault } from '../../bridge'
 
 const store = useWorkspace()
+const refactor = useRefactor()
 const { active, folders, selectedFolder, current, journal, clipboard, undoPrompt } = storeToRefs(store)
 const emit = defineEmits<{ open: [node: vault.Node] }>()
 
@@ -64,6 +67,13 @@ const dialogError = ref('')
 const busyPaths = ref<string[]>([])
 const working = ref(false)
 const undoWorking = ref(false)
+type PendingPreview = { kind: 'rename' | 'move'; node: vault.Node; name?: string; targetDirId?: string }
+const pendingPreview = ref<PendingPreview>()
+const previewOpen = ref(false)
+const previewTitle = ref('')
+const previewConfirmLabel = ref('Применить')
+const previewWorking = ref(false)
+const previewError = ref('')
 const renameDialog = useTemplateRef<HTMLDialogElement>('renameDialog')
 const moveDialog = useTemplateRef<HTMLDialogElement>('moveDialog')
 const deleteDialog = useTemplateRef<HTMLDialogElement>('deleteDialog')
@@ -72,11 +82,19 @@ const menuList = useTemplateRef<HTMLUListElement>('menuList')
 let origin: HTMLElement | null = null
 
 const kindLabels: Record<string, string> = {
-  delete: 'Удаление', rename: 'Переименование', move: 'Перемещение', copy: 'Копирование',
+  delete: 'Удаление', rename: 'Переименование', move: 'Перемещение', copy: 'Копирование', refactor: 'Рефакторинг',
+}
+const operationLabels: Record<string, string> = {
+  replace: 'Замена текста', rename_tag: 'Переименование тега', rename_heading: 'Переименование заголовка',
+  set_property: 'Установка свойства', remove_property: 'Удаление свойства', fix_links: 'Исправление ссылок',
 }
 
 function kindLabel(kind: string) {
   return kindLabels[kind] ?? kind
+}
+
+function operationLabel(operation?: string) {
+  return operation ? (operationLabels[operation] ?? operation) : ''
 }
 
 function dropTargetLabel(path: string) {
@@ -102,9 +120,24 @@ function occupiedPaths() {
   return paths
 }
 
+async function openMovePreview(source: vault.Node, targetDirId: string): Promise<boolean> {
+  if (!active.value) return false
+  const ok = await refactor.preview(active.value.sessionId, { operation: 'move', nodeId: source.id, targetDirId })
+  if (!ok) {
+    store.error = refactor.error || 'Не удалось построить предпросмотр перемещения.'
+    return false
+  }
+  pendingPreview.value = { kind: 'move', node: source, targetDirId }
+  previewTitle.value = 'Предпросмотр перемещения'
+  previewConfirmLabel.value = 'Переместить'
+  previewError.value = ''
+  previewOpen.value = true
+  return true
+}
+
 const drop = createDropController({
   preview: (source, target, signal) => store.previewMove(source, target, signal),
-  move: (source, targetDirId) => store.moveNode(source, targetDirId),
+  move: (source, targetDirId) => openMovePreview(source, targetDirId),
   invalidReason: (source, target) => dropInvalidReason(source, target, occupiedPaths()),
   describeError: explanation,
 })
@@ -301,6 +334,8 @@ function closeDialog() {
   renameDialog.value?.close()
   moveDialog.value?.close()
   deleteDialog.value?.close()
+  previewOpen.value = false
+  pendingPreview.value = undefined
   operation.value = undefined
   working.value = false
   void nextTick(() => {
@@ -309,26 +344,72 @@ function closeDialog() {
   })
 }
 
-async function confirmRename() {
+async function startRenamePreview() {
   const op = operation.value
-  if (!op || working.value) return
+  if (!op || working.value || !active.value) return
   working.value = true
   dialogError.value = ''
-  const ok = await store.renameNode(op.node, nameInput.value.trim())
+  const ok = await refactor.preview(active.value.sessionId, {
+    operation: 'rename', nodeId: op.node.id, name: nameInput.value.trim(),
+  })
   working.value = false
-  if (ok) closeDialog()
-  else dialogError.value = store.error
+  if (!ok) {
+    dialogError.value = refactor.error || 'Не удалось построить предпросмотр ссылок.'
+    return
+  }
+  renameDialog.value?.close()
+  pendingPreview.value = { kind: 'rename', node: op.node, name: nameInput.value.trim() }
+  previewTitle.value = 'Предпросмотр переименования'
+  previewConfirmLabel.value = 'Переименовать'
+  previewError.value = ''
+  previewOpen.value = true
+}
+
+async function confirmRename() {
+  await startRenamePreview()
 }
 
 async function confirmMove() {
   const op = operation.value
-  if (!op || working.value || !targetId.value) return
+  if (!op || working.value || !targetId.value || !active.value) return
   working.value = true
   dialogError.value = ''
-  const ok = await store.moveNode(op.node, targetId.value)
+  const ok = await refactor.preview(active.value.sessionId, {
+    operation: 'move', nodeId: op.node.id, targetDirId: targetId.value,
+  })
   working.value = false
-  if (ok) closeDialog()
-  else dialogError.value = store.error
+  if (!ok) {
+    dialogError.value = refactor.error || 'Не удалось построить предпросмотр ссылок.'
+    return
+  }
+  moveDialog.value?.close()
+  pendingPreview.value = { kind: 'move', node: op.node, targetDirId: targetId.value }
+  previewTitle.value = 'Предпросмотр перемещения'
+  previewConfirmLabel.value = 'Переместить'
+  previewError.value = ''
+  previewOpen.value = true
+}
+
+function closeRefactorPreview() {
+  if (!previewWorking.value) closeDialog()
+}
+
+async function confirmRefactorPreview(exclude: string[]) {
+  void exclude
+  const pending = pendingPreview.value
+  if (!pending || previewWorking.value) return
+  previewWorking.value = true
+  previewError.value = ''
+  const job = pending.kind === 'rename' && pending.name !== undefined
+    ? store.renameNode(pending.node, pending.name)
+    : pending.targetDirId !== undefined ? store.moveNode(pending.node, pending.targetDirId) : Promise.resolve(false)
+  const ok = await job
+  previewWorking.value = false
+  if (ok) {
+    closeDialog()
+  } else {
+    previewError.value = store.error
+  }
 }
 
 async function confirmDelete() {
@@ -434,9 +515,10 @@ async function confirmUndoPrompt() {
         <li v-for="entry in journal" :key="entry.id" class="journal-entry">
           <div class="journal-summary">
             <span class="journal-kind">{{ kindLabel(entry.kind) }}</span>
-            <span class="tree-name" :title="entry.newPath || entry.oldPath">{{ entry.object }}</span>
+            <span v-if="entry.kind === 'refactor'" class="tree-name">{{ operationLabel(entry.operation) }} · {{ entry.fileCount }} файлов</span>
+            <span v-else class="tree-name" :title="entry.newPath || entry.oldPath">{{ entry.object }}</span>
           </div>
-          <div class="journal-paths">
+          <div v-if="entry.kind !== 'refactor'" class="journal-paths">
             {{ entry.oldPath }}<template v-if="entry.newPath && entry.newPath !== entry.oldPath"> → {{ entry.newPath }}</template>
           </div>
           <button class="link-button" :aria-label="'Отменить: ' + entry.object" @click="undoFromEntry(entry)">Отменить</button>
@@ -521,7 +603,7 @@ async function confirmUndoPrompt() {
     </dialog>
 
     <dialog ref="undoDialog" class="dialog" aria-labelledby="undo-title" @cancel.prevent="declineUndoPrompt">
-      <h2 id="undo-title">{{ undoPrompt?.conflict.kind === 'name' ? 'Исходный путь занят' : 'Копия изменилась' }}</h2>
+      <h2 id="undo-title">{{ undoPrompt?.conflict.kind === 'name' ? 'Исходный путь занят' : undoPrompt?.conflict.kind === 'changed_file' ? 'Файл изменился' : 'Копия изменилась' }}</h2>
       <template v-if="undoPrompt?.conflict.kind === 'name'">
         <p>Исходный путь {{ undoPrompt.conflict.path }} уже занят. Восстановить объект под свободным именем?</p>
         <p><strong>{{ undoPrompt.conflict.proposedName }}</strong></p>
@@ -530,11 +612,17 @@ async function confirmUndoPrompt() {
       <p v-if="undoPrompt?.conflict.path" class="hint">{{ undoPrompt.conflict.path }}</p>
       <p v-if="store.error" role="alert">{{ store.error }}</p>
       <div class="dialog-actions">
-        <button class="button" :disabled="undoWorking" @click="declineUndoPrompt">Отмена</button>
-        <button class="button primary" :disabled="undoWorking" @click="confirmUndoPrompt">
+        <button class="button" :disabled="undoWorking" @click="declineUndoPrompt">{{ undoPrompt?.conflict.kind === 'changed_file' ? 'Закрыть' : 'Отмена' }}</button>
+        <button v-if="undoPrompt?.conflict.kind !== 'changed_file'" class="button primary" :disabled="undoWorking" @click="confirmUndoPrompt">
           {{ undoPrompt?.conflict.kind === 'name' ? 'Восстановить под свободным именем' : 'Удалить копию' }}
         </button>
       </div>
     </dialog>
+
+    <RefactorDialog
+      v-if="previewOpen && active" :open="previewOpen" :session-id="active.sessionId" delegate
+      :title="previewTitle" :confirm-label="previewConfirmLabel" :working="previewWorking" :error="previewError"
+      @close="closeRefactorPreview" @confirm="confirmRefactorPreview"
+    />
   </nav>
 </template>

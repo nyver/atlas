@@ -56,6 +56,7 @@ type active struct {
 	cancel            context.CancelFunc
 	vault             *vault.Workspace
 	index             *index.Service
+	refactorPlans     map[string]*refactorPlanEntry
 	overviewReads     map[string]context.CancelFunc
 	renders           *render.Queue
 	previews          *render.Cache
@@ -92,6 +93,10 @@ func Shutdown(a *App) {
 }
 
 func (s *active) stop() {
+	for id, entry := range s.refactorPlans {
+		entry.cancel()
+		delete(s.refactorPlans, id)
+	}
 	s.cancel()
 	s.assistant.Close()
 	if s.gitTask != nil {
@@ -272,6 +277,18 @@ func failureFor(err error) Failure {
 		return Failure{"NORMALIZATION_REQUIRED", "Выберите окончания строк LF или CRLF.", false}
 	case errors.Is(err, vault.ErrUncertain):
 		return Failure{"SAVE_UNCERTAIN", "Откройте восстановление и сравните сохранённые версии.", false}
+	case errors.Is(err, vault.ErrPattern):
+		return Failure{"INVALID_PATTERN", "Проверьте выражение регулярного поиска.", false}
+	case errors.Is(err, vault.ErrProperty):
+		return Failure{"INVALID_PROPERTY", "Проверьте имя и значение свойства.", false}
+	case errors.Is(err, vault.ErrLinkTarget):
+		return Failure{"INVALID_LINK_TARGET", "Укажите допустимую новую цель ссылки.", false}
+	case errors.Is(err, vault.ErrRefactorBusy):
+		return Failure{"REFACTOR_BUSY", "Дождитесь завершения текущего рефакторинга.", true}
+	case errors.Is(err, vault.ErrRefactorPlan):
+		return Failure{"REFACTOR_PLAN_UNAVAILABLE", "План рефакторинга устарел или недоступен. Постройте его заново.", true}
+	case errors.Is(err, vault.ErrRefactorFailed):
+		return Failure{"REFACTOR_FAILED", "Операция рефакторинга не завершена. Проверьте файлы и повторите.", true}
 	case errors.Is(err, vault.ErrOperation):
 		return Failure{"INVALID_OPERATION", "Параметры операции недействительны.", false}
 	default:
@@ -381,6 +398,7 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 		w.Incoming = func(relative string) ([]vault.IncomingLink, error) {
 			return svc.IncomingForRewrite(ctx, relative)
 		}
+		w.RefactorIndex = svc
 	}
 	publishAnswer := a.publishAnswer
 	a.current.assistant = newAssistant(a.current, func(event assistant.Event) {

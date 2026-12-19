@@ -70,12 +70,17 @@ func Key(value string) string {
 
 func Anchor(value string) string {
 	var out strings.Builder
+	pendingSpace := false
 	for _, letter := range Key(value) {
 		switch {
+		case unicode.IsSpace(letter):
+			if !pendingSpace {
+				out.WriteByte('-')
+				pendingSpace = true
+			}
 		case unicode.IsLetter(letter) || unicode.IsNumber(letter) || letter == '_' || letter == '-':
 			out.WriteRune(letter)
-		case unicode.IsSpace(letter):
-			out.WriteByte('-')
+			pendingSpace = false
 		}
 	}
 	return out.String()

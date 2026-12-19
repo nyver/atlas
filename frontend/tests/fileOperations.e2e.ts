@@ -202,6 +202,41 @@ async function setup(page: Page) {
             record('MovePreview', request ?? {})
             return ok({ nodeId: String(request?.nodeId), targetDirId: String(request?.targetDirId), linkCount: 2 })
           },
+          RefactorPreview: request => {
+            record('RefactorPreview', request ?? {})
+            const operation = String(request?.operation ?? 'replace')
+            return ok({
+              planId: 'plan-' + ++sequence, operation, fileCount: 1, readyCount: 1, unavailableCount: 0, editCount: 1,
+              files: [{ path: 'Источник.md', revision: 'r1', state: 'ready', editCount: 1 }],
+            })
+          },
+          RefactorDiff: request => {
+            record('RefactorDiff', request ?? {})
+            return ok({
+              path: String(request?.path ?? 'Источник.md'),
+              diff: 'diff --git a/Источник.md b/Источник.md\n--- a/Источник.md\n+++ b/Источник.md\n@@ -1,1 +1,1 @@\n-old\n+new',
+              offset: Number(request?.offset ?? 0), limit: Number(request?.limit ?? 2000), totalLines: 6, nextOffset: 6, more: false,
+            })
+          },
+          RefactorApply: request => {
+            record('RefactorApply', request ?? {})
+            return ok({ planId: String(request?.planId ?? ''), operation: 'replace', state: 'applied', applied: ['Источник.md'], skipped: [], rolledBack: [] })
+          },
+          RefactorResume: request => {
+            record('RefactorResume', request ?? {})
+            return ok({ planId: String(request?.planId ?? ''), operation: 'replace', state: 'applied', applied: ['Источник.md'], skipped: [], rolledBack: [] })
+          },
+          RefactorRollback: request => {
+            record('RefactorRollback', request ?? {})
+            return ok({ planId: String(request?.planId ?? ''), operation: 'replace', state: 'rolled_back', applied: [], skipped: [], rolledBack: ['Источник.md'] })
+          },
+          RefactorCancel: request => {
+            record('RefactorCancel', request ?? {})
+            return ok({})
+          },
+          ListBrokenLinks: () => ok([
+            { sourcePath: 'Источник.md', revision: 'r1', line: 2, raw: 'Нет', relation: 'wiki', wiki: true, state: 'missing' },
+          ]),
           OperationsJournal: () => ok(journal.map(entry => ({ ...entry }))),
           UndoLastOperation: request => {
             const entry = journal[0]
@@ -245,9 +280,26 @@ test('удаление папки в корзину, Ctrl+Z и отмена пе
   const note = page.locator('[data-node-id="note"]')
   await note.click({ button: 'right' })
   await page.getByRole('menuitem', { name: /Переименовать/ }).click()
-  const renameDialog = page.getByRole('dialog')
+  let renameDialog = page.getByRole('dialog')
   await renameDialog.locator('input').fill('Новое.md')
   await renameDialog.getByRole('button', { name: 'Переименовать' }).click()
+  let previewDialog = page.getByRole('dialog')
+  await expect(previewDialog.getByRole('heading', { name: 'Предпросмотр переименования' })).toBeVisible()
+  await expect(previewDialog).toContainText('Источник.md')
+  await previewDialog.getByRole('button', { name: 'Отмена' }).click()
+  await expect(note).toContainText('Цель.md')
+  const renameBeforeConfirm = (await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
+    .filter(call => call.method === 'RenameNode').length
+  expect(renameBeforeConfirm).toBe(0)
+  await note.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /Переименовать/ }).click()
+  renameDialog = page.getByRole('dialog')
+  await renameDialog.locator('input').fill('Новое.md')
+  await renameDialog.getByRole('button', { name: 'Переименовать' }).click()
+  previewDialog = page.getByRole('dialog')
+  await expect(previewDialog.getByRole('heading', { name: 'Предпросмотр переименования' })).toBeVisible()
+  await expect(previewDialog).toContainText('+new')
+  await previewDialog.getByRole('button', { name: 'Переименовать' }).click()
   await expect(page.locator('[data-node-id="note"]')).toContainText('Новое.md')
   await expect(page.locator('.message.global-message[role="status"]')).toContainText('Ссылки обновлены: 1')
   await expect(journal).toContainText('Переименование')
@@ -325,10 +377,54 @@ test('копирование, дублирование и перетаскива
     const drag = (window as unknown as { drag: { target: Element; transfer: DataTransfer } }).drag
     drag.target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: drag.transfer }))
   })
+  let movePreview = page.getByRole('dialog')
+  await expect(movePreview.getByRole('heading', { name: 'Предпросмотр перемещения' })).toBeVisible()
+  await movePreview.getByRole('button', { name: 'Отмена' }).click()
+  await expect(page.locator('[data-node-id="folder"]')).toBeVisible()
+
+  await dragStart()
+  await expect(page.locator('.tree-drop-status')).toContainText('2')
+  await page.evaluate(() => {
+    const drag = (window as unknown as { drag: { target: Element; transfer: DataTransfer } }).drag
+    drag.target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: drag.transfer }))
+  })
+  movePreview = page.getByRole('dialog')
+  await expect(movePreview.getByRole('heading', { name: 'Предпросмотр перемещения' })).toBeVisible()
+  await expect(movePreview).toContainText('+new')
+  await movePreview.getByRole('button', { name: 'Переместить' }).click()
   await expect(page.locator('.message.global-message[role="status"]')).toContainText('Ссылки обновлены: 1')
-  const moveCall = (await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
-    .find(call => call.method === 'MoveNode')
+  const moves = (await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
+    .filter(call => call.method === 'MoveNode')
+  expect(moves).toHaveLength(1)
+  const moveCall = moves[0]
   expect(moveCall?.request.nodeId).toBe('folder')
   expect(moveCall?.request.targetDirId).toBe('archive')
   await expect(page.locator('.tree-journal')).toContainText('Папка → Архив/Папка')
+})
+
+test('операции через диалог: глобальная замена по regex и переименование тега', async ({ page }) => {
+  await setup(page)
+  await page.getByRole('button', { name: 'Операции' }).click()
+  let dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: 'Операции с базой' })).toBeVisible()
+  await dialog.getByLabel('Регулярное выражение').fill('(\\w+)-(\\d+)')
+  await dialog.getByLabel('Замена').fill('$2:$1')
+  await dialog.getByRole('button', { name: 'Предпросмотр' }).click()
+  let previewDialog = page.getByRole('dialog')
+  await expect(previewDialog.getByRole('heading', { name: 'Глобальная замена текста' })).toBeVisible()
+  await expect(previewDialog).toContainText('Файлов: 1')
+  await previewDialog.getByRole('button', { name: 'Заменить' }).click()
+  await expect(previewDialog).toContainText('Операция применена.')
+  await previewDialog.getByRole('button', { name: 'Закрыть' }).click()
+
+  await page.getByRole('button', { name: 'Операции' }).click()
+  dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Операция').selectOption('rename_tag')
+  await dialog.getByLabel('Старый тег').fill('old')
+  await dialog.getByLabel('Новый тег').fill('new')
+  await dialog.getByRole('button', { name: 'Предпросмотр' }).click()
+  previewDialog = page.getByRole('dialog')
+  await expect(previewDialog.getByRole('heading', { name: 'Переименование тега' })).toBeVisible()
+  await expect(previewDialog).toContainText('+new')
+  await previewDialog.getByRole('button', { name: 'Отмена' }).click()
 })

@@ -24,8 +24,7 @@ var (
 )
 
 const (
-	deleteWalkLimit    = 10000
-	rewriteSourceLimit = 200
+	deleteWalkLimit = 10000
 )
 
 type DeleteInput struct {
@@ -89,6 +88,7 @@ type IncomingLink struct {
 	Wiki       bool   `json:"wiki"`
 	Relation   string `json:"relation"`
 	Line       int    `json:"line"`
+	Ambiguous  bool   `json:"ambiguous,omitempty"`
 }
 
 type pathPair struct{ old, new string }
@@ -359,11 +359,12 @@ func (w *Workspace) Move(ctx context.Context, input MoveInput) (MoveResult, erro
 
 func (w *Workspace) moveNode(ctx context.Context, kind, nodeID, operationID, fp string,
 	target func(Node, *platform.Directory) (*platform.Directory, string, string, error)) (MoveResult, error) {
-	return w.moveNodeWith(ctx, nodeID, operationID, fp, kind, true, nil, target)
+	return w.moveNodeWith(ctx, nodeID, operationID, fp, kind, true, nil, false, target)
 }
 
 func (w *Workspace) moveNodeWith(ctx context.Context, nodeID, operationID, fp, kind string, record bool,
-	expected map[string]string, target func(Node, *platform.Directory) (*platform.Directory, string, string, error)) (MoveResult, error) {
+	expected map[string]string, skipLinks bool,
+	target func(Node, *platform.Directory) (*platform.Directory, string, string, error)) (MoveResult, error) {
 	var result MoveResult
 	receipt, err := w.runOperation(operationID, fp, func() (Receipt, error) {
 		node, sourceDir, info, err := w.operationRoot(nodeID)
@@ -420,11 +421,20 @@ func (w *Workspace) moveNodeWith(ctx context.Context, nodeID, operationID, fp, k
 		w.rebaseSubtree(node, newPath)
 		fresh := w.register(newPath, moved)
 		pairs := movedPairs(node, newPath, files)
-		result.Links = w.rewriteLinksWith(pairs, expected)
+		linkOperationID := uuid.NewString()
+		var linkSnapshots map[string]appliedRefactorFile
+		if skipLinks {
+			result.Links = LinkReport{Updated: []string{}, Skipped: []SkippedSource{}}
+		} else {
+			result.Links, linkSnapshots = w.rewriteLinksWith(ctx, pairs, expected, linkOperationID)
+		}
 		if record {
 			entry := newJournalEntry(kind, path.Base(newPath), node.Path, newPath, node.Kind)
+			entry.ID = linkOperationID
+			entry.OperationID = linkOperationID
 			entry.identity = moved.ID
 			entry.expected = w.captureLinkSources(result.Links.Updated, pairs)
+			entry.linkSnapshots = linkSnapshots
 			w.addJournal(entry)
 		}
 		return Receipt{FileID: fresh.ID}, nil
@@ -480,132 +490,213 @@ func movedPairs(root Node, newPath string, files []string) []pathPair {
 	return pairs
 }
 
-// rewriteLinks updates incoming link targets in saved sources after a move.
-// Each source is processed once per operation within a shared budget.
-func (w *Workspace) rewriteLinks(pairs []pathPair) LinkReport {
-	return w.rewriteLinksWith(pairs, nil)
+func (w *Workspace) incomingForRewrite(ctx context.Context, old string) ([]IncomingLink, error) {
+	if w.Incoming != nil {
+		return w.Incoming(old)
+	}
+	if w.RefactorIndex != nil {
+		return w.RefactorIndex.IncomingForRewrite(ctx, old)
+	}
+	return nil, nil
 }
 
-func (w *Workspace) rewriteLinksWith(pairs []pathPair, expected map[string]string) LinkReport {
-	report := LinkReport{Updated: []string{}, Skipped: []SkippedSource{}}
-	if w.Incoming == nil || len(pairs) == 0 {
-		return report
+// buildLinkRewritePlan collects every incoming link source and computes compact
+// edits. afterMove selects whether paths are read from the post-move tree or
+// describe a preview before the file operation runs.
+func (w *Workspace) buildLinkRewritePlan(ctx context.Context, pairs []pathPair, expected map[string]string, operationID string, afterMove bool) *RefactorPlan {
+	if len(pairs) == 0 {
+		return &RefactorPlan{ID: operationID, Operation: "rename_links", applied: make(map[string]appliedRefactorFile)}
 	}
-	bySource := map[string][]IncomingLink{}
+	byPhysical := map[string]int{}
+	candidates := []refactorCandidate{}
 	for _, pair := range pairs {
-		incoming, err := w.Incoming(pair.old)
+		incoming, err := w.incomingForRewrite(ctx, pair.old)
 		if err != nil {
 			continue
 		}
 		for _, link := range incoming {
-			bySource[link.SourcePath] = append(bySource[link.SourcePath], link)
+			physical := link.SourcePath
+			if afterMove {
+				for _, candidatePair := range pairs {
+					if strings.EqualFold(candidatePair.old, physical) {
+						physical = candidatePair.new
+						break
+					}
+				}
+			}
+			want := expected[strings.ToLower(link.SourcePath)]
+			if want == "" {
+				want = expected[strings.ToLower(physical)]
+			}
+			if want == "" {
+				want = link.Revision
+			}
+			key := strings.ToLower(physical)
+			if index, ok := byPhysical[key]; ok {
+				if link.Ambiguous {
+					candidates[index].ambiguous = true
+				}
+				continue
+			}
+			byPhysical[key] = len(candidates)
+			candidates = append(candidates, refactorCandidate{path: physical, expected: want, ambiguous: link.Ambiguous})
 		}
 	}
-	order := make([]string, 0, len(bySource))
-	for source := range bySource {
-		order = append(order, source)
-	}
-	slices.Sort(order)
-	processed := 0
-	for _, source := range order {
-		if processed >= rewriteSourceLimit {
-			report.Skipped = append(report.Skipped, SkippedSource{Path: source, Reason: "limit"})
-			continue
+	replan := func(physical string, raw []byte, doc Document) ([]RefactorEdit, error) {
+		if documents.Kind(physical) != "md" {
+			return nil, ErrUnsupported
 		}
-		processed++
-		updated, reason := w.rewriteSource(source, bySource[source], pairs, expected)
-		switch {
-		case reason != "":
-			report.Skipped = append(report.Skipped, SkippedSource{Path: source, Reason: reason})
-		case updated:
-			report.Updated = append(report.Updated, source)
+		sourceOld, sourceNew := physical, physical
+		if afterMove {
+			for _, pair := range pairs {
+				if strings.EqualFold(pair.new, physical) {
+					sourceOld = pair.old
+					break
+				}
+			}
+		} else {
+			for _, pair := range pairs {
+				if strings.EqualFold(pair.old, physical) {
+					sourceNew = pair.new
+					break
+				}
+			}
 		}
+		if expected != nil {
+			want := expected[strings.ToLower(sourceOld)]
+			if want == "" {
+				want = expected[strings.ToLower(physical)]
+			}
+			if want != "" && doc.Revision != want {
+				return nil, ErrConflict
+			}
+		}
+		snapshot := documents.Parse(sourceOld, "md", raw)
+		oldLines := strings.Split(doc.Text, "\n")
+		lines := append([]string(nil), oldLines...)
+		changed := false
+		for _, link := range snapshot.Links {
+			pair, ok := matchedPair(sourceOld, link, pairs)
+			if !ok {
+				continue
+			}
+			newRaw := newRawFor(link, sourceNew, pair)
+			if newRaw == "" || newRaw == link.Raw {
+				continue
+			}
+			index := link.Line - 1
+			if index < 0 || index >= len(lines) {
+				return nil, ErrConflict
+			}
+			replaced, ok := replaceInLine(lines[index], link, newRaw)
+			if !ok {
+				return nil, ErrConflict
+			}
+			if replaced != lines[index] {
+				lines[index] = replaced
+				changed = true
+			}
+		}
+		if !changed {
+			return nil, nil
+		}
+		return changedLineEdits(doc.Text, oldLines, lines), nil
 	}
-	return report
+	plan := w.buildRefactorPlan("rename_links", candidates, replan)
+	plan.ID = operationID
+	return plan
 }
 
-// rewriteSource reports whether the source was rewritten; a non-empty reason
-// means the source was skipped.
-func (w *Workspace) rewriteSource(sourceOld string, links []IncomingLink, pairs []pathPair, expected map[string]string) (bool, string) {
-	source := sourceOld
-	for _, pair := range pairs {
-		if strings.EqualFold(pair.old, sourceOld) {
-			source = pair.new
-			break
+// rewriteLinksWith builds an engine plan for every incoming link after a move
+// and applies it. Unavailable sources are reported with reasons instead of
+// being silently skipped or capped.
+func (w *Workspace) rewriteLinksWith(ctx context.Context, pairs []pathPair, expected map[string]string, operationID string) (LinkReport, map[string]appliedRefactorFile) {
+	report := LinkReport{Updated: []string{}, Skipped: []SkippedSource{}}
+	if len(pairs) == 0 {
+		return report, nil
+	}
+	plan := w.buildLinkRewritePlan(ctx, pairs, expected, operationID, true)
+	if len(plan.Files) == 0 {
+		return report, nil
+	}
+	result, err := w.ApplyPlan(ctx, plan, RefactorOptions{Operation: "rename_links"})
+	if err == nil || result.State == "applied" {
+		report.Updated = append(report.Updated, result.Applied...)
+	}
+	for _, skipped := range result.Skipped {
+		report.Skipped = append(report.Skipped, skipped)
+	}
+	if result.Failed != nil && (len(report.Skipped) == 0 || report.Skipped[len(report.Skipped)-1].Path != result.Failed.Path ||
+		report.Skipped[len(report.Skipped)-1].Reason != result.Failed.Reason) {
+		report.Skipped = append(report.Skipped, *result.Failed)
+	}
+	slices.Sort(report.Updated)
+	slices.SortFunc(report.Skipped, func(a, b SkippedSource) int {
+		if a.Path != b.Path {
+			return strings.Compare(a.Path, b.Path)
+		}
+		return strings.Compare(a.Reason, b.Reason)
+	})
+	var snapshots map[string]appliedRefactorFile
+	if len(plan.applied) > 0 {
+		snapshots = make(map[string]appliedRefactorFile, len(plan.applied))
+		for key, applied := range plan.applied {
+			copied := applied
+			copied.beforeRaw = append([]byte(nil), applied.beforeRaw...)
+			snapshots[key] = copied
 		}
 	}
-	node, err := w.lookup(source)
-	if err != nil {
-		return false, "missing"
+	return report, snapshots
+}
+
+func (w *Workspace) restoreMoveLinks(entry JournalEntry, newPath, targetPath string) LinkReport {
+	report := LinkReport{Updated: []string{}, Skipped: []SkippedSource{}}
+	keys := make([]string, 0, len(entry.linkSnapshots))
+	for key := range entry.linkSnapshots {
+		keys = append(keys, key)
 	}
-	if documents.Kind(source) != "md" {
-		return false, "unsupported"
-	}
-	if !editable(node) || node.ReadOnly {
-		return false, "read_only"
-	}
-	if draftID, blocked := w.busyReason(source); draftID != "" || blocked {
-		return false, "busy"
-	}
-	dir, err := w.directory(path.Dir(source))
-	if err != nil {
-		return false, "missing"
-	}
-	defer dir.Close()
-	name := path.Base(source)
-	raw, meta, err := boundedRead(dir, name, MaxText)
-	if err != nil {
-		return false, "missing"
-	}
-	doc := document(node, raw)
-	if doc.Revision != links[0].Revision || meta.ID != node.identity {
-		return false, "conflict"
-	}
-	if expected != nil {
-		if want := expected[strings.ToLower(sourceOld)]; want != "" && doc.Revision != want {
-			return false, "conflict"
+	slices.Sort(keys)
+	newPrefix := strings.ToLower(strings.TrimRight(newPath, "/"))
+	for _, key := range keys {
+		applied := entry.linkSnapshots[key]
+		source := applied.path
+		lower := strings.ToLower(source)
+		if lower == newPrefix || strings.HasPrefix(lower, newPrefix+"/") {
+			source = targetPath + source[len(newPath):]
 		}
-	}
-	if doc.ReadOnly {
-		return false, "read_only"
-	}
-	snap := documents.Parse(source, "md", raw)
-	lines := strings.Split(doc.Text, "\n")
-	changed := false
-	for _, link := range snap.Links {
-		pair, ok := matchedPair(sourceOld, link, pairs)
-		if !ok {
+		read, reason := w.readRefactorFile(source)
+		if reason != "" {
+			if reason == ReasonUnchanged {
+				reason = ReasonConflict
+			}
+			report.Skipped = append(report.Skipped, SkippedSource{Path: source, Reason: reason})
 			continue
 		}
-		newRaw := newRawFor(link, source, pair)
-		if newRaw == "" || newRaw == link.Raw {
+		if read.doc.Revision != applied.afterRevision {
+			report.Skipped = append(report.Skipped, SkippedSource{Path: source, Reason: ReasonConflict})
 			continue
 		}
-		at := link.Line - 1
-		if at < 0 || at >= len(lines) {
-			return false, "conflict"
+		dir, err := w.directory(path.Dir(source))
+		if err != nil {
+			report.Skipped = append(report.Skipped, SkippedSource{Path: source, Reason: reasonForReadError(err)})
+			continue
 		}
-		replaced, ok := replaceInLine(lines[at], link, newRaw)
-		if !ok {
-			return false, "conflict"
+		err = w.replaceVerified(dir, read.node, path.Base(source), read.doc.Revision, applied.beforeRaw, read.meta.ID)
+		dir.Close()
+		if err != nil {
+			report.Skipped = append(report.Skipped, SkippedSource{Path: source, Reason: ReasonConflict})
+			continue
 		}
-		lines[at] = replaced
-		changed = true
+		report.Updated = append(report.Updated, source)
 	}
-	if !changed {
-		return false, ""
-	}
-	next, err := encode(doc, strings.Join(lines, "\n"), "", raw)
-	if err != nil {
-		return false, "normalize"
-	}
-	if revision(next) == doc.Revision {
-		return false, ""
-	}
-	if err := w.replaceVerified(dir, node, name, doc.Revision, next, meta.ID); err != nil {
-		return false, "conflict"
-	}
-	return true, ""
+	slices.Sort(report.Updated)
+	slices.SortFunc(report.Skipped, func(a, b SkippedSource) int {
+		if a.Path != b.Path {
+			return strings.Compare(a.Path, b.Path)
+		}
+		return strings.Compare(a.Reason, b.Reason)
+	})
+	return report
 }
 
 // replaceVerified runs the save pipeline without a draft: stage, re-check the

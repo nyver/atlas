@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf16"
 
 	"atlas/internal/platform"
@@ -71,9 +72,12 @@ type Workspace struct {
 	draftGenerations                                 map[string]string
 	draftFloor                                       map[string]int
 	replace                                          func(*platform.Directory, string, string, string) error
+	refactorMu                                       sync.Mutex
 	// Incoming supplies indexed backlinks of a moved path for link rewriting.
 	// Nil disables rewriting (for example when the index is unavailable).
 	Incoming func(relative string) ([]IncomingLink, error)
+	// RefactorIndex supplies index-backed candidates for bulk refactoring.
+	RefactorIndex RefactorIndex
 }
 
 func Open(root, vaultID, serviceDir string) (*Workspace, error) {

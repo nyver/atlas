@@ -51,7 +51,7 @@ func TestIncomingForRewrite(t *testing.T) {
 	}
 }
 
-func TestIncomingForRewriteExcludesAmbiguous(t *testing.T) {
+func TestIncomingForRewriteMarksAmbiguous(t *testing.T) {
 	w, home := indexedFixture(t, false)
 	writeNote(t, w, "А/Цель.md", "# Цель\n")
 	writeNote(t, w, "Б/Цель.md", "# Дубль\n")
@@ -64,12 +64,21 @@ func TestIncomingForRewriteExcludesAmbiguous(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.ContainsFunc(items, func(item vault.IncomingLink) bool { return item.SourcePath == "Источник.md" }) {
-		t.Fatalf("ambiguous link returned: %+v", items)
+	found := false
+	for _, item := range items {
+		if item.SourcePath == "Под/Источник.md" {
+			found = true
+			if !item.Ambiguous {
+				t.Fatalf("ambiguous link was not marked: %+v", item)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("ambiguous link missing: %+v", items)
 	}
 }
 
-func TestIncomingForRewriteSourceLimit(t *testing.T) {
+func TestIncomingForRewriteAllSources(t *testing.T) {
 	w, home := indexedFixture(t, false)
 	writeNote(t, w, "Цель.md", "# Цель\n")
 	for i := 0; i < 201; i++ {
@@ -87,7 +96,10 @@ func TestIncomingForRewriteSourceLimit(t *testing.T) {
 	for _, item := range items {
 		sources[item.SourcePath] = struct{}{}
 	}
-	if len(sources) != 200 {
-		t.Fatalf("source limit: %d distinct sources", len(sources))
+	if len(sources) != 201 {
+		t.Fatalf("distinct sources: %d, want 201", len(sources))
+	}
+	if slices.ContainsFunc(items, func(item vault.IncomingLink) bool { return item.Ambiguous }) {
+		t.Fatalf("unexpected ambiguous links: %+v", items)
 	}
 }

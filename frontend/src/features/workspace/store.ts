@@ -742,6 +742,15 @@ export const useWorkspace = defineStore('workspace', () => {
   async function applyUndoReport(report: vault.UndoReport) {
     const previous = report.previousPath ?? ''
     const nextPath = report.path ?? ''
+    if (report.kind === 'refactor') {
+      const files = report.files ?? []
+      await reloadFolders(files)
+      for (const tab of tabs.value.slice()) {
+        if (!tab.dirty && files.some(path => path.toLowerCase() === tab.path.toLowerCase())) await refreshTab(tab)
+      }
+      notice.value = 'Операция рефакторинга отменена.'
+      return
+    }
     if (report.kind === 'rename' || report.kind === 'move') {
       if (report.node) adoptMovedByPath(previous, report.node)
       await reloadFolders([previous, nextPath])
@@ -783,6 +792,14 @@ export const useWorkspace = defineStore('workspace', () => {
       if (ref.sessionId !== active.value?.sessionId) return false
       if (report.conflict) {
         undoPrompt.value = { entryId: report.entryId || entryId || '', last, conflict: report.conflict }
+        if (report.kind === 'refactor') {
+          const files = report.files ?? []
+          await reloadFolders(files)
+          for (const tab of tabs.value.slice()) {
+            if (!tab.dirty && files.some(path => path.toLowerCase() === tab.path.toLowerCase())) await refreshTab(tab)
+          }
+          await loadJournal()
+        }
         return false
       }
       undoPrompt.value = undefined

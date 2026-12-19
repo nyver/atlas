@@ -487,23 +487,31 @@ func TestRewriteSkipsAndLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Source budget: 201 distinct sources, the last one is over the limit.
+	// Every one of 201 distinct sources is processed without a source cap.
 	target, err = w.lookup("Финал.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	links := make([]IncomingLink, 0, 201)
+	sources := map[string]string{}
 	for i := 0; i < 201; i++ {
-		links = append(links, IncomingLink{SourcePath: fmt.Sprintf("s%03d.md", i),
-			Revision: revision([]byte(raw)), Raw: "Финал.md", Relation: "markdown", Line: 1})
+		name := fmt.Sprintf("s%03d.md", i)
+		content := "[x](Финал.md)\n"
+		sources[name] = content
+		links = append(links, IncomingLink{SourcePath: name,
+			Revision: revision([]byte(content)), Raw: "Финал.md", Relation: "markdown", Line: 1})
 	}
+	putTree(t, w, sources)
 	w.Incoming = func(string) ([]IncomingLink, error) { return links, nil }
 	result, err = w.Rename(t.Context(), RenameInput{target.ID, "Итог.md", uuid.NewString()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Links.Skipped) != 201 || result.Links.Skipped[200].Reason != "limit" {
-		t.Fatalf("limit report: %d skipped, last %+v", len(result.Links.Skipped), result.Links.Skipped[len(result.Links.Skipped)-1])
+	if len(result.Links.Skipped) != 0 || len(result.Links.Updated) != 201 {
+		t.Fatalf("source cap report: %d updated, %d skipped %+v", len(result.Links.Updated), len(result.Links.Skipped), result.Links.Skipped)
+	}
+	if got := readDisk(t, w, mustLookup(t, w, "s200.md")); got != "[x](Итог.md)\n" {
+		t.Fatalf("last source rewrite = %q", got)
 	}
 }
 
@@ -846,7 +854,8 @@ func TestUndoRenameAndMoveLinks(t *testing.T) {
 		t.Fatalf("rename rewrite = %q", updated)
 	}
 	journal := w.Journal()
-	if len(journal) != 1 || journal[0].Kind != "rename" || journal[0].OldPath != "Цель.md" || journal[0].NewPath != "Новое.md" {
+	if len(journal) != 1 || journal[0].Kind != "rename" || journal[0].OldPath != "Цель.md" || journal[0].NewPath != "Новое.md" ||
+		journal[0].OperationID == "" || journal[0].OperationID != journal[0].ID {
 		t.Fatalf("rename journal: %+v", journal)
 	}
 	w.Incoming = incomingFor(updated,

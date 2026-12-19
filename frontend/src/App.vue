@@ -22,10 +22,14 @@ import { useIndexStatus } from './features/search/indexStatus'
 import AssistantPanel from './features/assistant/AssistantPanel.vue'
 import { useAssistant } from './features/assistant/store'
 import DiagnosticsPanel from './features/diagnostics/DiagnosticsPanel.vue'
+import RefactorCommands from './features/refactor/RefactorCommands.vue'
+import RefactorDialog from './features/refactor/RefactorDialog.vue'
+import { useRefactor } from './features/refactor/store'
 import atlasIcon from './assets/atlas-icon.png'
 import type { PendingTableCell } from './features/editor/markdownTable'
 
 const store = useWorkspace()
+const refactor = useRefactor()
 const diagramViewer = useDiagramViewerStore()
 const { active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, recovery, switching } = storeToRefs(store)
 const { locked: workspaceLocked, run: runWorkspaceTransition } = useWorkspaceTransition(switching, store.resumeDrafts)
@@ -53,6 +57,10 @@ const forgetting = ref(false)
 const explorerOpen = ref(true)
 const recoveryOpen = ref(false)
 const diagnosticsOpen = ref(false)
+const commandsOpen = ref(false)
+const refactorOpen = ref(false)
+const refactorTitle = ref('Предпросмотр изменений')
+const refactorConfirmLabel = ref('Применить')
 const inspectedImage = ref<vault.Node>()
 const imageEngine = computed(() => inspectedImage.value && visualEngine(inspectedImage.value.path) === 'svg' ? 'svg' : 'image')
 const rendererSettingsOpen = ref(false)
@@ -89,6 +97,9 @@ watch(() => active.value?.sessionId, id => {
   searchMode.value = undefined
   rendererSettingsOpen.value = false
   diagnosticsOpen.value = false
+  commandsOpen.value = false
+  refactorOpen.value = false
+  void refactor.discard(id ?? '')
   gitOpen.value = false
   git.bind(id ?? '')
   assistantOpen.value = false
@@ -760,7 +771,8 @@ async function navigateCitation(citation: app.CitationResponse) {
 
 function keys(event: KeyboardEvent) {
   if (workspaceLocked.value) return
-  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value || diagnosticsOpen.value || assistant.review) return
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value || diagnosticsOpen.value ||
+    commandsOpen.value || refactorOpen.value || assistant.review) return
   const tab = current.value
   const code = (!event.code || event.code === 'Unidentified') && /^[a-z]$/iu.test(event.key)
     ? 'Key' + event.key.toUpperCase() : event.code
@@ -839,6 +851,7 @@ onBeforeUnmount(() => {
           Git<span v-if="gitStatus"> · {{ gitStatus.branch || 'Detached HEAD' }}</span>
         </button>
         <button v-if="active" ref="assistantToggle" class="ghost" title="Ctrl+Shift+A" :aria-expanded="assistantOpen" @click="toggleAssistant(!assistantOpen)">Ассистент</button>
+        <button v-if="active" class="ghost refactor-commands-toggle" @click="commandsOpen = true">Операции</button>
         <button v-if="active" class="ghost" @click="rendererSettingsOpen = true">Рендереры</button>
         <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="toggleRecovery">
           Восстановление<span v-if="recoveryCount"> · {{ recoveryCount }}</span>
@@ -1106,6 +1119,15 @@ onBeforeUnmount(() => {
     <RendererSettings
       v-if="active && rendererSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
       @close="rendererSettingsOpen = false" @changed="renderEpoch++"
+    />
+    <RefactorCommands
+      v-if="active && commandsOpen" :key="active.sessionId"
+      @close="commandsOpen = false"
+      @previewed="payload => { commandsOpen = false; refactorTitle = payload.title; refactorConfirmLabel = payload.confirmLabel; refactorOpen = true }"
+    />
+    <RefactorDialog
+      v-if="active && refactorOpen" :open="refactorOpen" :session-id="active.sessionId"
+      :title="refactorTitle" :confirm-label="refactorConfirmLabel" @close="refactorOpen = false"
     />
     <DiagramViewer />
     <GitPanel
