@@ -17,16 +17,19 @@ import (
 )
 
 var (
-	ErrName        = errors.New("invalid name")
-	ErrReadOnly    = errors.New("read only")
-	ErrExceeded    = errors.New("limit exceeded")
-	ErrStaleNode   = errors.New("stale node")
-	ErrCursor      = errors.New("stale cursor")
-	ErrUnsupported = errors.New("unsupported file")
-	ErrConflict    = errors.New("revision conflict")
-	ErrUncertain   = errors.New("uncertain write")
-	ErrNormalize   = errors.New("select line ending")
-	ErrOperation   = errors.New("invalid operation")
+	ErrName            = errors.New("invalid name")
+	ErrReadOnly        = errors.New("read only")
+	ErrExceeded        = errors.New("limit exceeded")
+	ErrStaleNode       = errors.New("stale node")
+	ErrCursor          = errors.New("stale cursor")
+	ErrUnsupported     = errors.New("unsupported file")
+	ErrConflict        = errors.New("revision conflict")
+	ErrUncertain       = errors.New("uncertain write")
+	ErrNormalize       = errors.New("select line ending")
+	ErrOperation       = errors.New("invalid operation")
+	ErrRecycle         = errors.New("recycle failed")
+	ErrUndoUnavailable = errors.New("undo unavailable")
+	ErrUndoEmpty       = errors.New("nothing to undo")
 )
 
 const (
@@ -64,6 +67,7 @@ type Workspace struct {
 	cursors                                          map[string]cursor
 	operations                                       map[string]operation
 	recovery                                         map[string]Recovery
+	journal                                          []JournalEntry
 	draftGenerations                                 map[string]string
 	draftFloor                                       map[string]int
 	replace                                          func(*platform.Directory, string, string, string) error

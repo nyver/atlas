@@ -256,6 +256,12 @@ func failureFor(err error) Failure {
 		return Failure{"TARGET_CONFLICT", "Имя занято, либо целевая папка находится внутри перемещаемой.", false}
 	case errors.Is(err, vault.ErrTargetLimit):
 		return Failure{"TARGET_LIMIT", "В папке слишком много объектов для этой операции. Удалите её внешними средствами.", false}
+	case errors.Is(err, vault.ErrRecycle):
+		return Failure{"RECYCLE_UNAVAILABLE", "Не удалось поместить объект в корзину. Проверьте доступность корзины или выберите безвозвратное удаление.", false}
+	case errors.Is(err, vault.ErrUndoEmpty):
+		return Failure{"NOTHING_TO_UNDO", "Отменять нечего.", false}
+	case errors.Is(err, vault.ErrUndoUnavailable):
+		return Failure{"UNDO_UNAVAILABLE", "Не удалось отменить операцию: объект изменился или больше недоступен.", false}
 	case errors.Is(err, vault.ErrExceeded):
 		return Failure{"LIMIT", "Превышен допустимый размер или лимит операции.", false}
 	case errors.Is(err, vault.ErrUnsupported):

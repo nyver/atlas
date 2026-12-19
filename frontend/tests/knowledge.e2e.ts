@@ -41,6 +41,7 @@ async function setup(page: Page, fts5 = true) {
       RefreshFile: req => ok(data(String(req.fileId))),
       ListDir: req => ok({ items: req.dirId === 'first' ? [note] : [folder, other], nextCursor: '', skipped: 0 }),
       ListDrafts: () => ok({ drafts: [], uncertain: [], unreadable: 0 }),
+      OperationsJournal: () => ok([]),
       CloseVault: () => ok({}),
       SaveLayout: () => ok({}),
       PutDraft: () => ok({}),

@@ -119,6 +119,7 @@ async function setup(page: Page, external = false) {
       } }),
       RecentProfiles: () => ok([]),
       ListDrafts: () => ok({ drafts: [], uncertain: [], unreadable: 0 }),
+      OperationsJournal: () => ok([]),
       ListDir: () => ok({ items: [node], nextCursor: '', skipped: 0 }),
       ReadFile: () => ok(document),
       RefreshFile: () => ok({ ...document, revision: app.mock.revision }),

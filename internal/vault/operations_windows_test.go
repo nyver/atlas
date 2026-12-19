@@ -10,6 +10,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"atlas/internal/platform"
 	"github.com/google/uuid"
 	"golang.org/x/sys/windows"
 )
@@ -64,7 +65,7 @@ func TestDeletePreviewCountsAndBusy(t *testing.T) {
 	if err != nil || len(preview.Busy) != 1 || preview.Busy[0].Path != "Папка/a.md" || preview.Busy[0].DraftID == "" {
 		t.Fatalf("folder busy list: %+v, %v", preview, err)
 	}
-	if _, err := w.Delete(t.Context(), DeleteInput{folder.ID, uuid.NewString()}); !errors.Is(err, ErrBusy) {
+	if _, err := w.Delete(t.Context(), DeleteInput{folder.ID, uuid.NewString(), false}); !errors.Is(err, ErrBusy) {
 		t.Fatalf("delete with draft: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(w.RootPath, "Папка", "a.md")); err != nil {
@@ -81,7 +82,7 @@ func TestDeletePreviewCountsAndBusy(t *testing.T) {
 func TestDeleteFileFolderAndReplay(t *testing.T) {
 	w, note := workspace(t, "данные")
 	operation := uuid.NewString()
-	report, err := w.Delete(t.Context(), DeleteInput{note.ID, operation})
+	report, err := w.Delete(t.Context(), DeleteInput{note.ID, operation, true})
 	if err != nil || !slices.Equal(report.Removed, []string{note.Path}) {
 		t.Fatalf("file delete: %+v, %v", report, err)
 	}
@@ -91,7 +92,7 @@ func TestDeleteFileFolderAndReplay(t *testing.T) {
 	if _, err := w.node(note.ID); !errors.Is(err, ErrStaleNode) {
 		t.Fatalf("deleted node still registered: %v", err)
 	}
-	replay, err := w.Delete(t.Context(), DeleteInput{note.ID, operation})
+	replay, err := w.Delete(t.Context(), DeleteInput{note.ID, operation, true})
 	if err != nil || len(replay.Removed) != 0 {
 		t.Fatalf("replay deleted twice: %+v, %v", replay, err)
 	}
@@ -105,7 +106,7 @@ func TestDeleteFileFolderAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err = w.Delete(t.Context(), DeleteInput{folder.ID, uuid.NewString()})
+	report, err = w.Delete(t.Context(), DeleteInput{folder.ID, uuid.NewString(), true})
 	if err != nil || len(report.Removed) != 4 {
 		t.Fatalf("folder delete: %+v, %v", report, err)
 	}
@@ -115,7 +116,7 @@ func TestDeleteFileFolderAndReplay(t *testing.T) {
 	if _, err := w.node(child.ID); !errors.Is(err, ErrStaleNode) {
 		t.Fatalf("descendant still registered: %v", err)
 	}
-	if _, err := w.Delete(t.Context(), DeleteInput{uuid.NewString(), uuid.NewString()}); !errors.Is(err, ErrStaleNode) {
+	if _, err := w.Delete(t.Context(), DeleteInput{uuid.NewString(), uuid.NewString(), true}); !errors.Is(err, ErrStaleNode) {
 		t.Fatalf("foreign id accepted: %v", err)
 	}
 }
@@ -134,7 +135,7 @@ func TestDeleteStaleAndPartial(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(w.RootPath, "Дерево"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Delete(t.Context(), DeleteInput{folder.ID, uuid.NewString()}); !errors.Is(err, ErrStaleNode) {
+	if _, err := w.Delete(t.Context(), DeleteInput{folder.ID, uuid.NewString(), true}); !errors.Is(err, ErrStaleNode) {
 		t.Fatalf("substituted folder accepted: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(w.RootPath, "Старое", "a.md")); err != nil {
@@ -156,7 +157,7 @@ func TestDeleteStaleAndPartial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := w.Delete(t.Context(), DeleteInput{partial.ID, uuid.NewString()})
+	report, err := w.Delete(t.Context(), DeleteInput{partial.ID, uuid.NewString(), true})
 	if closeErr := windows.CloseHandle(lock); closeErr != nil {
 		t.Fatal(closeErr)
 	}
@@ -166,7 +167,7 @@ func TestDeleteStaleAndPartial(t *testing.T) {
 	if !slices.Contains(report.Remaining, "Частичное/locked.md") {
 		t.Fatalf("remainder missing locked file: %+v", report)
 	}
-	if _, err := w.Delete(t.Context(), DeleteInput{partial.ID, uuid.NewString()}); err != nil {
+	if _, err := w.Delete(t.Context(), DeleteInput{partial.ID, uuid.NewString(), true}); err != nil {
 		t.Fatalf("retry after unlock: %v", err)
 	}
 }
@@ -269,7 +270,7 @@ func TestOperationsRejectReparseAndReadOnlyTree(t *testing.T) {
 	if _, err := w.DeletePreview(folder.ID); err == nil {
 		t.Fatal("junction preview accepted")
 	}
-	if _, err := w.Delete(t.Context(), DeleteInput{folder.ID, uuid.NewString()}); err == nil {
+	if _, err := w.Delete(t.Context(), DeleteInput{folder.ID, uuid.NewString(), false}); err == nil {
 		t.Fatal("junction delete accepted")
 	}
 	if _, err := w.Rename(t.Context(), RenameInput{folder.ID, "Другое", uuid.NewString()}); err == nil {
@@ -288,7 +289,7 @@ func TestOperationsRejectReparseAndReadOnlyTree(t *testing.T) {
 	if err := os.Chmod(roFile, 0400); err != nil {
 		t.Fatal(err)
 	}
-	_, deleteErr := w.Delete(t.Context(), DeleteInput{protected.ID, uuid.NewString()})
+	_, deleteErr := w.Delete(t.Context(), DeleteInput{protected.ID, uuid.NewString(), false})
 	if err := os.Chmod(roFile, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -595,5 +596,499 @@ func junction(t *testing.T, name, target string) {
 	var returned uint32
 	if err := windows.DeviceIoControl(handle, windows.FSCTL_SET_REPARSE_POINT, &data[0], uint32(len(data)), nil, 0, &returned, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCopyAndDuplicate(t *testing.T) {
+	w, _ := workspace(t, "корень")
+	putTree(t, w, map[string]string{
+		"Дерево/a.md":     "a",
+		"Дерево/sub/b.md": "b",
+		"Цель/other.md":   "other",
+	})
+	folder := mustLookup(t, w, "Дерево")
+	target := mustLookup(t, w, "Цель")
+	copied, err := w.Copy(t.Context(), CopyInput{folder.ID, target.ID, uuid.NewString()})
+	if err != nil || copied.Node.Path != "Цель/Дерево" {
+		t.Fatalf("folder copy: %+v, %v", copied, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(w.RootPath, "Цель", "Дерево", "sub", "b.md")); err != nil || string(data) != "b" {
+		t.Fatalf("copied nested file = %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(w.RootPath, "Дерево", "a.md")); err != nil || string(data) != "a" {
+		t.Fatalf("source changed after copy = %q, %v", data, err)
+	}
+	if _, err := w.Copy(t.Context(), CopyInput{folder.ID, target.ID, uuid.NewString()}); !errors.Is(err, ErrTarget) {
+		t.Fatalf("occupied copy target accepted: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(w.RootPath, "Цель", "Дерево", "a.md")); err != nil || string(data) != "a" {
+		t.Fatalf("conflict overwrote copy: %q, %v", data, err)
+	}
+	sub := mustLookup(t, w, "Дерево/sub")
+	if _, err := w.Copy(t.Context(), CopyInput{folder.ID, sub.ID, uuid.NewString()}); !errors.Is(err, ErrTarget) {
+		t.Fatalf("copy into own subtree accepted: %v", err)
+	}
+
+	file := mustLookup(t, w, "Дерево/a.md")
+	first, err := w.Duplicate(t.Context(), DuplicateInput{file.ID, uuid.NewString()})
+	if err != nil || first.Node.Path != "Дерево/a (копия).md" {
+		t.Fatalf("first duplicate: %+v, %v", first, err)
+	}
+	second, err := w.Duplicate(t.Context(), DuplicateInput{file.ID, uuid.NewString()})
+	if err != nil || second.Node.Path != "Дерево/a (копия 2).md" {
+		t.Fatalf("second duplicate: %+v, %v", second, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(w.RootPath, "Дерево", "a (копия 2).md")); err != nil || string(data) != "a" {
+		t.Fatalf("duplicate content = %q, %v", data, err)
+	}
+	fileCopy, err := w.Copy(t.Context(), CopyInput{file.ID, target.ID, uuid.NewString()})
+	if err != nil || fileCopy.Node.Path != "Цель/a.md" {
+		t.Fatalf("file copy: %+v, %v", fileCopy, err)
+	}
+
+	doc := readNote(t, w, file)
+	if err := w.PutDraft(DraftInput{file.ID, doc.Revision, "черновик", 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Duplicate(t.Context(), DuplicateInput{file.ID, uuid.NewString()}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("duplicate with draft: %v", err)
+	}
+	if err := w.DiscardBuffer(file.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(w.RootPath, filepath.FromSlash(file.Path))
+	if err := os.Chmod(filename, 0400); err != nil {
+		t.Fatal(err)
+	}
+	_, duplicateErr := w.Duplicate(t.Context(), DuplicateInput{file.ID, uuid.NewString()})
+	if err := os.Chmod(filename, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(duplicateErr, ErrReadOnly) {
+		t.Fatalf("read-only duplicate: %v", duplicateErr)
+	}
+}
+
+func TestDeleteRecycleJournalAndUndo(t *testing.T) {
+	w, note := workspace(t, "данные")
+	report, err := w.Delete(t.Context(), DeleteInput{note.ID, uuid.NewString(), false})
+	if err != nil || !slices.Equal(report.Removed, []string{note.Path}) {
+		t.Fatalf("recycle delete: %+v, %v", report, err)
+	}
+	if _, err := os.Stat(filepath.Join(w.RootPath, note.Path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("recycled file still on disk: %v", err)
+	}
+	journal := w.Journal()
+	if len(journal) != 1 || journal[0].Kind != "delete" || journal[0].OldPath != note.Path || journal[0].NewPath != "" {
+		t.Fatalf("delete journal: %+v", journal)
+	}
+	undone, err := w.UndoLast(t.Context(), UndoInput{})
+	if err != nil || undone.Kind != "delete" || undone.Path != note.Path {
+		t.Fatalf("undo delete: %+v, %v", undone, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(w.RootPath, note.Path)); err != nil || string(data) != "данные" {
+		t.Fatalf("restored content = %q, %v", data, err)
+	}
+	if len(w.Journal()) != 0 {
+		t.Fatalf("undo left journal: %+v", w.Journal())
+	}
+	if _, err := w.UndoLast(t.Context(), UndoInput{}); !errors.Is(err, ErrUndoEmpty) {
+		t.Fatalf("empty undo = %v", err)
+	}
+
+	putTree(t, w, map[string]string{"Папка/a.md": "a", "Папка/sub/b.md": "b"})
+	folder := mustLookup(t, w, "Папка")
+	child := mustLookup(t, w, "Папка/a.md")
+	if _, err := w.Delete(t.Context(), DeleteInput{folder.ID, uuid.NewString(), false}); err != nil {
+		t.Fatalf("recycle folder: %v", err)
+	}
+	if _, err := w.node(child.ID); !errors.Is(err, ErrStaleNode) {
+		t.Fatalf("recycled descendant still registered: %v", err)
+	}
+	if len(w.Journal()) != 1 || w.Journal()[0].Kind != "delete" {
+		t.Fatalf("folder delete journal: %+v", w.Journal())
+	}
+	if _, err := w.UndoLast(t.Context(), UndoInput{}); err != nil {
+		t.Fatalf("undo folder delete: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(w.RootPath, "Папка", "sub", "b.md")); err != nil || string(data) != "b" {
+		t.Fatalf("restored folder content = %q, %v", data, err)
+	}
+
+	permanentFile := filepath.Join(w.RootPath, "Безвозвратно.md")
+	putFile(t, permanentFile, "gone")
+	permanentNode := mustLookup(t, w, "Безвозвратно.md")
+	if _, err := w.Delete(t.Context(), DeleteInput{permanentNode.ID, uuid.NewString(), true}); err != nil {
+		t.Fatalf("permanent delete: %v", err)
+	}
+	if _, err := os.Stat(permanentFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("permanent delete left file: %v", err)
+	}
+	if len(w.Journal()) != 0 {
+		t.Fatalf("permanent delete was journaled: %+v", w.Journal())
+	}
+}
+
+func TestDeleteRecycleLockedRefusal(t *testing.T) {
+	w, note := workspace(t, "данные")
+	filename := filepath.Join(w.RootPath, filepath.FromSlash(note.Path))
+	ptr, err := windows.UTF16PtrFromString(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := windows.CreateFile(ptr, windows.GENERIC_READ, windows.FILE_SHARE_READ,
+		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, deleteErr := w.Delete(t.Context(), DeleteInput{note.ID, uuid.NewString(), false})
+	if closeErr := windows.CloseHandle(lock); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if deleteErr == nil {
+		t.Fatal("locked file was recycled")
+	}
+	if !errors.Is(deleteErr, ErrRecycle) {
+		t.Fatalf("locked recycle error = %v", deleteErr)
+	}
+	if _, err := os.Stat(filename); err != nil {
+		t.Fatalf("locked file disappeared: %v", err)
+	}
+	if len(w.Journal()) != 0 {
+		t.Fatalf("failed delete was journaled: %+v", w.Journal())
+	}
+	if _, err := w.Delete(t.Context(), DeleteInput{note.ID, uuid.NewString(), false}); err != nil {
+		t.Fatalf("recycle after unlock: %v", err)
+	}
+	if _, err := w.UndoLast(t.Context(), UndoInput{}); err != nil {
+		t.Fatalf("undo after unlock: %v", err)
+	}
+}
+
+func TestUndoDeleteNameConflict(t *testing.T) {
+	w, note := workspace(t, "данные")
+	if _, err := w.Delete(t.Context(), DeleteInput{note.ID, uuid.NewString(), false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.RootPath, note.Path), []byte("занято"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entry := w.Journal()[0]
+	conflict, err := w.UndoLast(t.Context(), UndoInput{})
+	if err != nil || conflict.Conflict == nil || conflict.Conflict.Kind != "name" ||
+		conflict.Conflict.ProposedName != "Запись (копия).md" || conflict.Conflict.Path != note.Path {
+		t.Fatalf("name conflict report: %+v, %v", conflict, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(w.RootPath, note.Path)); string(data) != "занято" {
+		t.Fatalf("conflict proposal changed disk: %q", data)
+	}
+	if len(w.Journal()) != 1 {
+		t.Fatalf("conflict proposal removed journal: %+v", w.Journal())
+	}
+	declined, err := w.UndoEntry(t.Context(), UndoInput{EntryID: entry.ID})
+	if err != nil || declined.Conflict == nil || len(w.Journal()) != 1 {
+		t.Fatalf("declined alternative changed state: %+v, %v, journal=%d", declined, err, len(w.Journal()))
+	}
+	if _, err := os.Stat(filepath.Join(w.RootPath, "Запись (копия).md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("declined restore created file: %v", err)
+	}
+	accepted, err := w.UndoEntry(t.Context(), UndoInput{EntryID: entry.ID, AcceptAlternative: true})
+	if err != nil || accepted.Conflict != nil || accepted.Path != "Запись (копия).md" {
+		t.Fatalf("accepted alternative: %+v, %v", accepted, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(w.RootPath, "Запись (копия).md")); string(data) != "данные" {
+		t.Fatalf("alternative restored content = %q", data)
+	}
+	if data, _ := os.ReadFile(filepath.Join(w.RootPath, note.Path)); string(data) != "занято" {
+		t.Fatalf("occupied file touched = %q", data)
+	}
+	if len(w.Journal()) != 0 {
+		t.Fatalf("accepted restore left journal: %+v", w.Journal())
+	}
+}
+
+func TestUndoDeleteRecycleItemMissing(t *testing.T) {
+	w, note := workspace(t, "данные")
+	if _, err := w.Delete(t.Context(), DeleteInput{note.ID, uuid.NewString(), false}); err != nil {
+		t.Fatal(err)
+	}
+	entry := w.Journal()[0]
+	absolute := filepath.Join(w.RootPath, filepath.FromSlash(note.Path))
+	if err := platform.RestoreFromRecycleBin(absolute, entry.deletedAt); err != nil {
+		t.Fatalf("external restore: %v", err)
+	}
+	if _, err := w.UndoLast(t.Context(), UndoInput{}); !errors.Is(err, ErrUndoUnavailable) {
+		t.Fatalf("undo after external restore = %v", err)
+	}
+	if data, err := os.ReadFile(absolute); err != nil || string(data) != "данные" {
+		t.Fatalf("external restored file changed: %q, %v", data, err)
+	}
+	if len(w.Journal()) != 1 {
+		t.Fatalf("missing recycle item removed journal: %+v", w.Journal())
+	}
+}
+
+func TestUndoRenameAndMoveLinks(t *testing.T) {
+	raw := "[текст](Цель.md)\n[[Цель]]\n"
+	w, _ := workspaceFile(t, "Источник.md", raw)
+	putTree(t, w, map[string]string{"Цель.md": "# Цель\n"})
+	source := mustLookup(t, w, "Источник.md")
+	target := mustLookup(t, w, "Цель.md")
+	w.Incoming = incomingFor(raw,
+		IncomingLink{SourcePath: "Источник.md", Revision: revision([]byte(raw)), Raw: "Цель.md", Relation: "markdown", Line: 1},
+		IncomingLink{SourcePath: "Источник.md", Revision: revision([]byte(raw)), Raw: "Цель", Wiki: true, Relation: "wiki", Line: 2},
+	)
+	if _, err := w.Rename(t.Context(), RenameInput{target.ID, "Новое.md", uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	updated := readDisk(t, w, source)
+	if updated != "[текст](Новое.md)\n[[Новое]]\n" {
+		t.Fatalf("rename rewrite = %q", updated)
+	}
+	journal := w.Journal()
+	if len(journal) != 1 || journal[0].Kind != "rename" || journal[0].OldPath != "Цель.md" || journal[0].NewPath != "Новое.md" {
+		t.Fatalf("rename journal: %+v", journal)
+	}
+	w.Incoming = incomingFor(updated,
+		IncomingLink{SourcePath: "Источник.md", Revision: revision([]byte(updated)), Raw: "Новое.md", Relation: "markdown", Line: 1},
+		IncomingLink{SourcePath: "Источник.md", Revision: revision([]byte(updated)), Raw: "Новое", Wiki: true, Relation: "wiki", Line: 2},
+	)
+	undone, err := w.UndoLast(t.Context(), UndoInput{})
+	if err != nil || undone.Kind != "rename" || undone.Path != "Цель.md" || undone.PreviousPath != "Новое.md" {
+		t.Fatalf("undo rename: %+v, %v", undone, err)
+	}
+	if len(undone.Links.Updated) != 1 || undone.Links.Updated[0] != "Источник.md" || len(undone.Links.Skipped) != 0 {
+		t.Fatalf("undo rename links: %+v", undone.Links)
+	}
+	if got := readDisk(t, w, source); got != raw {
+		t.Fatalf("undo rename rewrite = %q, want %q", got, raw)
+	}
+	if _, err := os.Stat(filepath.Join(w.RootPath, "Новое.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("undo rename left new path: %v", err)
+	}
+	if len(w.Journal()) != 0 {
+		t.Fatalf("undo rename left journal: %+v", w.Journal())
+	}
+
+	// Move round trip through the journal.
+	putTree(t, w, map[string]string{"Архив/placeholder.md": ""})
+	target = mustLookup(t, w, "Цель.md")
+	archive := mustLookup(t, w, "Архив")
+	w.Incoming = incomingFor(raw,
+		IncomingLink{SourcePath: "Источник.md", Revision: revision([]byte(raw)), Raw: "Цель.md", Relation: "markdown", Line: 1},
+		IncomingLink{SourcePath: "Источник.md", Revision: revision([]byte(raw)), Raw: "Цель", Wiki: true, Relation: "wiki", Line: 2},
+	)
+	if _, err := w.Move(t.Context(), MoveInput{target.ID, archive.ID, uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	movedRaw := readDisk(t, w, source)
+	if movedRaw != "[текст](Архив/Цель.md)\n[[Цель]]\n" {
+		t.Fatalf("move rewrite = %q", movedRaw)
+	}
+	journal = w.Journal()
+	if len(journal) != 1 || journal[0].Kind != "move" || journal[0].OldPath != "Цель.md" || journal[0].NewPath != "Архив/Цель.md" {
+		t.Fatalf("move journal: %+v", journal)
+	}
+	w.Incoming = incomingFor(movedRaw,
+		IncomingLink{SourcePath: "Источник.md", Revision: revision([]byte(movedRaw)), Raw: "Архив/Цель.md", Relation: "markdown", Line: 1},
+		IncomingLink{SourcePath: "Источник.md", Revision: revision([]byte(movedRaw)), Raw: "Цель", Wiki: true, Relation: "wiki", Line: 2},
+	)
+	undone, err = w.UndoLast(t.Context(), UndoInput{})
+	if err != nil || undone.Kind != "move" || undone.Path != "Цель.md" || undone.PreviousPath != "Архив/Цель.md" {
+		t.Fatalf("undo move: %+v, %v", undone, err)
+	}
+	if got := readDisk(t, w, source); got != raw {
+		t.Fatalf("undo move rewrite = %q, want %q", got, raw)
+	}
+	if len(w.Journal()) != 0 {
+		t.Fatalf("undo move left journal: %+v", w.Journal())
+	}
+}
+
+func TestUndoMoveNameConflict(t *testing.T) {
+	w, note := workspaceFile(t, "Цель.md", "# Цель\n")
+	if _, err := w.Rename(t.Context(), RenameInput{note.ID, "Новое.md", uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.RootPath, "Цель.md"), []byte("занято"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entry := w.Journal()[0]
+	conflict, err := w.UndoLast(t.Context(), UndoInput{})
+	if err != nil || conflict.Conflict == nil || conflict.Conflict.ProposedName != "Цель (копия).md" {
+		t.Fatalf("move name conflict: %+v, %v", conflict, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(w.RootPath, "Новое.md")); string(data) != "# Цель\n" {
+		t.Fatalf("conflict proposal moved object: %q", data)
+	}
+	accepted, err := w.UndoEntry(t.Context(), UndoInput{EntryID: entry.ID, AcceptAlternative: true})
+	if err != nil || accepted.Path != "Цель (копия).md" {
+		t.Fatalf("accepted move alternative: %+v, %v", accepted, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(w.RootPath, "Цель (копия).md")); string(data) != "# Цель\n" {
+		t.Fatalf("alternative content = %q", data)
+	}
+	if data, _ := os.ReadFile(filepath.Join(w.RootPath, "Цель.md")); string(data) != "занято" {
+		t.Fatalf("occupied target touched = %q", data)
+	}
+	if len(w.Journal()) != 0 {
+		t.Fatalf("move alternative left journal: %+v", w.Journal())
+	}
+}
+
+func TestUndoMoveSkipsChangedSource(t *testing.T) {
+	raw := "[x](Цель.md)\n"
+	w, _ := workspaceFile(t, "Источник.md", raw)
+	putTree(t, w, map[string]string{"Цель.md": "# Цель\n"})
+	source := mustLookup(t, w, "Источник.md")
+	target := mustLookup(t, w, "Цель.md")
+	w.Incoming = incomingFor(raw, IncomingLink{SourcePath: "Источник.md", Revision: revision([]byte(raw)), Raw: "Цель.md", Relation: "markdown", Line: 1})
+	if _, err := w.Rename(t.Context(), RenameInput{target.ID, "Новое.md", uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	changed := "[x](Новое.md)\nдобавлено\n"
+	putFile(t, filepath.Join(w.RootPath, "Источник.md"), changed)
+	w.Incoming = incomingFor(changed, IncomingLink{SourcePath: "Источник.md", Revision: revision([]byte(changed)), Raw: "Новое.md", Relation: "markdown", Line: 1})
+	undone, err := w.UndoLast(t.Context(), UndoInput{})
+	if err != nil || undone.Path != "Цель.md" {
+		t.Fatalf("undo with changed source: %+v, %v", undone, err)
+	}
+	if len(undone.Links.Updated) != 0 || len(undone.Links.Skipped) != 1 || undone.Links.Skipped[0].Path != "Источник.md" ||
+		undone.Links.Skipped[0].Reason != "conflict" {
+		t.Fatalf("changed source report: %+v", undone.Links)
+	}
+	if got := readDisk(t, w, source); got != changed {
+		t.Fatalf("changed source overwritten: %q", got)
+	}
+	if len(w.Journal()) != 0 {
+		t.Fatalf("changed source left journal: %+v", w.Journal())
+	}
+}
+
+func TestUndoCopyChangedConfirmation(t *testing.T) {
+	w, note := workspace(t, "данные")
+	copied, err := w.Duplicate(t.Context(), DuplicateInput{note.ID, uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := w.Journal()
+	if len(journal) != 1 || journal[0].Kind != "copy" || journal[0].OldPath != note.Path || journal[0].NewPath != copied.Node.Path {
+		t.Fatalf("copy journal: %+v", journal)
+	}
+	entry := journal[0]
+	copyFile := filepath.Join(w.RootPath, filepath.FromSlash(copied.Node.Path))
+	putFile(t, copyFile, "изменено")
+	conflict, err := w.UndoLast(t.Context(), UndoInput{})
+	if err != nil || conflict.Conflict == nil || conflict.Conflict.Kind != "changed_copy" || conflict.Conflict.Path != copied.Node.Path {
+		t.Fatalf("changed copy conflict: %+v, %v", conflict, err)
+	}
+	if data, _ := os.ReadFile(copyFile); string(data) != "изменено" {
+		t.Fatalf("changed copy touched before confirmation: %q", data)
+	}
+	if len(w.Journal()) != 1 {
+		t.Fatalf("changed copy removed journal: %+v", w.Journal())
+	}
+	accepted, err := w.UndoEntry(t.Context(), UndoInput{EntryID: entry.ID, ConfirmChangedCopy: true})
+	if err != nil || accepted.Conflict != nil || accepted.PreviousPath != copied.Node.Path {
+		t.Fatalf("confirmed copy undo: %+v, %v", accepted, err)
+	}
+	if _, err := os.Stat(copyFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("confirmed copy undo left copy: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(w.RootPath, note.Path)); string(data) != "данные" {
+		t.Fatalf("copy undo touched original = %q", data)
+	}
+	if len(w.Journal()) != 0 {
+		t.Fatalf("copy undo left journal: %+v", w.Journal())
+	}
+}
+
+func TestUndoCopyUnchanged(t *testing.T) {
+	w, note := workspace(t, "данные")
+	copied, err := w.Duplicate(t.Context(), DuplicateInput{note.ID, uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	undone, err := w.UndoLast(t.Context(), UndoInput{})
+	if err != nil || undone.Conflict != nil || undone.Kind != "copy" || undone.PreviousPath != copied.Node.Path {
+		t.Fatalf("undo unchanged copy: %+v, %v", undone, err)
+	}
+	if _, err := os.Stat(filepath.Join(w.RootPath, filepath.FromSlash(copied.Node.Path))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("undo copy left copy: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(w.RootPath, note.Path)); string(data) != "данные" {
+		t.Fatalf("undo copy changed original = %q", data)
+	}
+	if len(w.Journal()) != 0 {
+		t.Fatalf("undo copy left journal: %+v", w.Journal())
+	}
+}
+
+func TestJournalReplayAndEviction(t *testing.T) {
+	w, note := workspace(t, "данные")
+	operation := uuid.NewString()
+	first, err := w.Duplicate(t.Context(), DuplicateInput{note.ID, operation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := w.Duplicate(t.Context(), DuplicateInput{note.ID, operation})
+	if err != nil || replay.Node.ID != first.Node.ID {
+		t.Fatalf("duplicate replay: %+v, %v", replay, err)
+	}
+	journal := w.Journal()
+	if len(journal) != 1 || journal[0].Kind != "copy" {
+		t.Fatalf("replay duplicated journal: %+v", journal)
+	}
+	// Start a fresh workspace to count only the eviction operations.
+	w, note = workspace(t, "данные")
+	paths := make([]string, 0, 101)
+	for i := 0; i < 101; i++ {
+		copied, err := w.Duplicate(t.Context(), DuplicateInput{note.ID, uuid.NewString()})
+		if err != nil {
+			t.Fatalf("duplicate %d: %v", i, err)
+		}
+		paths = append(paths, copied.Node.Path)
+	}
+	journal = w.Journal()
+	if len(journal) != journalLimit {
+		t.Fatalf("journal size = %d, want %d", len(journal), journalLimit)
+	}
+	if journal[0].NewPath != paths[100] || journal[len(journal)-1].NewPath != paths[1] {
+		t.Fatalf("journal eviction order: newest=%s oldest=%s", journal[0].NewPath, journal[len(journal)-1].NewPath)
+	}
+	if journal[0].Kind != "copy" || journal[0].OldPath != note.Path {
+		t.Fatalf("journal entry fields: %+v", journal[0])
+	}
+}
+
+func TestMovePreviewCountsLinks(t *testing.T) {
+	w, _ := workspace(t, "корень")
+	putTree(t, w, map[string]string{
+		"Папка/a.md":     "a",
+		"Папка/sub/b.md": "b",
+		"Цель/other.md":  "other",
+	})
+	folder := mustLookup(t, w, "Папка")
+	target := mustLookup(t, w, "Цель")
+	sub := mustLookup(t, w, "Папка/sub")
+	w.Incoming = func(old string) ([]IncomingLink, error) {
+		switch old {
+		case "Папка/a.md":
+			return []IncomingLink{{}, {}}, nil
+		case "Папка/sub/b.md":
+			return []IncomingLink{{}}, nil
+		}
+		return nil, nil
+	}
+	preview, err := w.MovePreview(MovePreviewInput{folder.ID, target.ID})
+	if err != nil || preview.LinkCount != 3 {
+		t.Fatalf("move preview: %+v, %v", preview, err)
+	}
+	if _, err := w.MovePreview(MovePreviewInput{folder.ID, sub.ID}); !errors.Is(err, ErrTarget) {
+		t.Fatalf("preview own subtree accepted: %v", err)
+	}
+	putTree(t, w, map[string]string{"Цель/Папка/занято.md": "занято"})
+	if _, err := w.MovePreview(MovePreviewInput{folder.ID, target.ID}); !errors.Is(err, ErrTarget) {
+		t.Fatalf("preview occupied target accepted: %v", err)
 	}
 }

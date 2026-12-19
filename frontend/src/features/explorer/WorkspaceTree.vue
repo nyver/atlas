@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useWorkspace } from '../workspace/store'
+import { createDropController, dropInvalidReason, type DropState } from './treeDrag'
 import { explanation, type vault } from '../../bridge'
 
 const store = useWorkspace()
-const { active, folders, selectedFolder, current } = storeToRefs(store)
+const { active, folders, selectedFolder, current, journal, clipboard, undoPrompt } = storeToRefs(store)
 const emit = defineEmits<{ open: [node: vault.Node] }>()
 
 type Row = { node: vault.Node; depth: number; parent: string }
@@ -28,7 +29,19 @@ const rows = computed(() => {
   return visible
 })
 
+const selectedNode = ref<{ node: vault.Node; parent: string }>()
+
+function rememberRow(row: Row) {
+  selectedNode.value = { node: row.node, parent: row.parent }
+}
+
+function chooseRoot() {
+  if (active.value) selectedFolder.value = active.value.rootId
+  selectedNode.value = undefined
+}
+
 function choose(row: Row) {
+  rememberRow(row)
   if (row.node.kind === 'directory') {
     selectedFolder.value = row.node.id
     const folder = folders.value[row.node.id]
@@ -45,23 +58,76 @@ const menu = ref<{ node: vault.Node; parent: string; x: number; y: number }>()
 const operation = ref<Operation>()
 const nameInput = ref('')
 const targetId = ref('')
+const permanent = ref(false)
 const preview = ref<vault.DeletePreview>()
 const dialogError = ref('')
 const busyPaths = ref<string[]>([])
 const working = ref(false)
+const undoWorking = ref(false)
 const renameDialog = useTemplateRef<HTMLDialogElement>('renameDialog')
 const moveDialog = useTemplateRef<HTMLDialogElement>('moveDialog')
 const deleteDialog = useTemplateRef<HTMLDialogElement>('deleteDialog')
+const undoDialog = useTemplateRef<HTMLDialogElement>('undoDialog')
 const menuList = useTemplateRef<HTMLUListElement>('menuList')
 let origin: HTMLElement | null = null
 
 const kindLabels: Record<string, string> = {
+  delete: 'Удаление', rename: 'Переименование', move: 'Перемещение', copy: 'Копирование',
+}
+
+function kindLabel(kind: string) {
+  return kindLabels[kind] ?? kind
+}
+
+function dropTargetLabel(path: string) {
+  return path === '.' || !path ? (active.value?.name ?? '') : path
+}
+
+function dropReasonLabel(state: DropState) {
+  switch (state.reason) {
+    case 'own-subtree': return 'Нельзя переместить папку в собственную.'
+    case 'same-parent': return 'Объект уже находится в этой папке.'
+    case 'occupied': return 'В этой папке уже есть объект с таким именем.'
+    case 'not-directory': return 'Цель должна быть папкой.'
+    case 'preview': return state.message || 'Перемещение в эту папку недоступно.'
+    default: return 'Цель недоступна.'
+  }
+}
+
+function occupiedPaths() {
+  const paths = new Set<string>()
+  for (const folder of Object.values(folders.value)) {
+    for (const item of folder.items) paths.add(item.path.toLowerCase())
+  }
+  return paths
+}
+
+const drop = createDropController({
+  preview: (source, target, signal) => store.previewMove(source, target, signal),
+  move: (source, targetDirId) => store.moveNode(source, targetDirId),
+  invalidReason: (source, target) => dropInvalidReason(source, target, occupiedPaths()),
+  describeError: explanation,
+})
+
+watch(undoPrompt, async prompt => {
+  await nextTick()
+  if (prompt) {
+    if (undoDialog.value && !undoDialog.value.open) undoDialog.value.showModal()
+  } else {
+    undoDialog.value?.close()
+  }
+})
+
+onMounted(() => window.addEventListener('keydown', dragEscape))
+onBeforeUnmount(() => window.removeEventListener('keydown', dragEscape))
+
+const previewKindLabels: Record<string, string> = {
   directory: 'Папки', note: 'Заметки', source: 'Исходники схем', image: 'Изображения', unsupported: 'Прочие файлы',
 }
 const previewRows = computed(() => {
   const counts = preview.value?.counts ?? {}
   return Object.entries(counts).filter(([, count]) => count > 0)
-    .map(([kind, count]) => ({ label: kindLabels[kind] ?? kind, count }))
+    .map(([kind, count]) => ({ label: previewKindLabels[kind] ?? kind, count }))
 })
 
 const folderChoices = computed(() => {
@@ -94,7 +160,7 @@ function openMenu(row: Row, event: MouseEvent | KeyboardEvent) {
   const rect = origin?.getBoundingClientRect()
   const x = event instanceof MouseEvent ? event.clientX : (rect?.left ?? 0)
   const y = event instanceof MouseEvent ? event.clientY : (rect?.bottom ?? 0)
-  menu.value = { node: row.node, parent: row.parent, x: Math.min(x, window.innerWidth - 220), y: Math.min(y, window.innerHeight - 140) }
+  menu.value = { node: row.node, parent: row.parent, x: Math.min(x, window.innerWidth - 220), y: Math.min(y, window.innerHeight - 260) }
   void nextTick(() => menuList.value?.querySelector<HTMLButtonElement>('button')?.focus())
 }
 
@@ -130,8 +196,68 @@ function rowKey(row: Row, event: KeyboardEvent) {
   origin = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
   event.preventDefault()
   if (event.key === 'F2') startRename(row)
-  else if (event.key === 'Delete') void startDelete(row)
+  else if (event.key === 'Delete') void startDelete(row, event.shiftKey)
   else openMenu(row, event)
+}
+
+function treeKey(event: KeyboardEvent) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+  if (event.target instanceof Element &&
+    event.target.closest('dialog, input, textarea, select, [contenteditable="true"]')) return
+  const code = (!event.code || event.code === 'Unidentified') && /^[a-z]$/iu.test(event.key)
+    ? 'Key' + event.key.toUpperCase() : event.code
+  if (code !== 'KeyC' && code !== 'KeyV' && code !== 'KeyD' && code !== 'KeyZ') return
+  event.preventDefault()
+  const row = selectedNode.value
+  if (code === 'KeyZ') {
+    void store.undoLast()
+  } else if (code === 'KeyV') {
+    void store.pasteInto(row?.node)
+  } else if (code === 'KeyC') {
+    if (row) store.copyToClipboard(row.node)
+  } else if (code === 'KeyD') {
+    if (row) void store.duplicateNode(row.node)
+  }
+}
+
+function startDrag(row: Row, event: DragEvent) {
+  if (working.value) {
+    event.preventDefault()
+    return
+  }
+  drop.start(row.node)
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', row.node.path)
+  }
+}
+
+function dragOver(row: Row, event: DragEvent) {
+  if (!drop.state.sourceId) return
+  if (event.dataTransfer) event.dataTransfer.dropEffect = drop.state.status === 'invalid' ? 'none' : 'move'
+  void drop.hover(row.node)
+}
+
+function dragLeave(row: Row, event: DragEvent) {
+  const target = event.currentTarget
+  if (target instanceof HTMLElement && event.relatedTarget instanceof Node && target.contains(event.relatedTarget)) return
+  drop.leave(row.node)
+}
+
+async function dropOn(row: Row, event: DragEvent) {
+  event.preventDefault()
+  await drop.drop(row.node)
+}
+
+function dragEnd() {
+  drop.end()
+}
+
+function dragEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && drop.state.sourceId) {
+    event.preventDefault()
+    drop.cancel()
+  }
 }
 
 function startRename(row: Row) {
@@ -153,9 +279,10 @@ function startMove(row: Row) {
   moveDialog.value?.showModal()
 }
 
-async function startDelete(row: Row) {
+async function startDelete(row: Row, permanentDelete = false) {
   closeMenu(false)
   operation.value = { kind: 'delete', node: row.node, parent: row.parent }
+  permanent.value = permanentDelete
   preview.value = undefined
   dialogError.value = ''
   busyPaths.value = store.operationBlockers(row.node).map(tab => tab.path)
@@ -209,16 +336,46 @@ async function confirmDelete() {
   if (!op || working.value) return
   working.value = true
   dialogError.value = ''
-  const ok = await store.deleteNode(op.node)
+  const ok = await store.deleteNode(op.node, permanent.value)
   working.value = false
   if (ok) closeDialog()
   else dialogError.value = store.error
 }
+
+function copyRow(node: vault.Node) {
+  closeMenu(false)
+  store.copyToClipboard(node)
+}
+
+async function duplicateRow(node: vault.Node) {
+  closeMenu(false)
+  await store.duplicateNode(node)
+}
+
+async function pasteRow(node: vault.Node) {
+  closeMenu(false)
+  await store.pasteInto(node)
+}
+
+async function undoFromEntry(entry: vault.JournalEntry) {
+  await store.undoEntry(entry.id)
+}
+
+function declineUndoPrompt() {
+  store.cancelUndoPrompt()
+}
+
+async function confirmUndoPrompt() {
+  if (undoWorking.value) return
+  undoWorking.value = true
+  await store.acceptUndoPrompt()
+  undoWorking.value = false
+}
 </script>
 
 <template>
-  <nav v-if="active" class="tree" aria-label="Файлы базы">
-    <button class="tree-root" :class="{ 'folder-selected': selectedFolder === active.rootId }" @click="selectedFolder = active.rootId">
+  <nav v-if="active" class="tree" aria-label="Файлы базы" @keydown="treeKey">
+    <button class="tree-root" :class="{ 'folder-selected': selectedFolder === active.rootId }" @click="chooseRoot">
       {{ active.name }}
     </button>
     <ul class="tree-list">
@@ -227,13 +384,27 @@ async function confirmDelete() {
           v-if="'node' in row"
           class="tree-row"
           :data-node-id="row.node.id"
-          :class="{ 'folder-selected': row.node.id === selectedFolder, 'file-selected': row.node.path === current?.path }"
+          :data-drop-state="drop.state.targetId === row.node.id ? drop.state.status : undefined"
+          :draggable="!working"
+          :class="{
+            'folder-selected': row.node.id === selectedFolder,
+            'file-selected': row.node.path === current?.path,
+            'tree-dragging': drop.state.sourceId === row.node.id,
+            'drop-valid': drop.state.targetId === row.node.id && drop.state.status === 'valid',
+            'drop-invalid': drop.state.targetId === row.node.id && drop.state.status === 'invalid',
+          }"
           :title="row.node.path"
           :aria-expanded="row.node.kind === 'directory' ? !!folders[row.node.id]?.expanded : undefined"
           :aria-current="row.node.path === current?.path ? 'page' : undefined"
           @click="choose(row)"
+          @focus="rememberRow(row)"
           @contextmenu.prevent="openMenu(row, $event)"
           @keydown="rowKey(row, $event)"
+          @dragstart="startDrag(row, $event)"
+          @dragover.prevent="dragOver(row, $event)"
+          @dragleave="dragLeave(row, $event)"
+          @drop.prevent="dropOn(row, $event)"
+          @dragend="dragEnd"
         >
           <span v-if="row.node.kind === 'directory'" class="tree-icon" aria-hidden="true">{{ folders[row.node.id]?.expanded ? '⌄' : '›' }}</span>
           <span v-else class="file-icon" aria-hidden="true" />
@@ -248,6 +419,31 @@ async function confirmDelete() {
       </li>
     </ul>
 
+    <div v-if="drop.state.sourceId && drop.state.status === 'valid'" class="tree-drop-status" role="status">
+      Переместить в «{{ dropTargetLabel(drop.state.targetPath) }}» · ссылок к обновлению: {{ drop.state.linkCount }}
+    </div>
+    <div v-else-if="drop.state.sourceId && drop.state.status === 'invalid'" class="tree-drop-status error" role="alert">
+      {{ dropReasonLabel(drop.state) }}
+    </div>
+    <p v-if="drop.state.sourceId" class="hint tree-drag-hint">Esc — отменить перетаскивание.</p>
+
+    <section class="tree-journal" aria-label="Журнал операций">
+      <h2>Журнал операций</h2>
+      <p v-if="!journal.length" class="tree-message">Обратимых операций пока нет.</p>
+      <ul v-else class="journal-list">
+        <li v-for="entry in journal" :key="entry.id" class="journal-entry">
+          <div class="journal-summary">
+            <span class="journal-kind">{{ kindLabel(entry.kind) }}</span>
+            <span class="tree-name" :title="entry.newPath || entry.oldPath">{{ entry.object }}</span>
+          </div>
+          <div class="journal-paths">
+            {{ entry.oldPath }}<template v-if="entry.newPath && entry.newPath !== entry.oldPath"> → {{ entry.newPath }}</template>
+          </div>
+          <button class="link-button" :aria-label="'Отменить: ' + entry.object" @click="undoFromEntry(entry)">Отменить</button>
+        </li>
+      </ul>
+    </section>
+
     <ul
       v-if="menu" ref="menuList" class="tree-menu" role="menu" aria-label="Действия с объектом"
       :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
@@ -255,6 +451,9 @@ async function confirmDelete() {
     >
       <li role="none"><button role="menuitem" @click="startRename({ node: menu.node, depth: 0, parent: menu.parent })">Переименовать <span class="menu-key">F2</span></button></li>
       <li role="none"><button role="menuitem" @click="startMove({ node: menu.node, depth: 0, parent: menu.parent })">Переместить…</button></li>
+      <li role="none"><button role="menuitem" @click="copyRow(menu.node)">Копировать <span class="menu-key">Ctrl+C</span></button></li>
+      <li v-if="clipboard" role="none"><button role="menuitem" @click="pasteRow(menu.node)">Вставить <span class="menu-key">Ctrl+V</span></button></li>
+      <li role="none"><button role="menuitem" @click="duplicateRow(menu.node)">Дублировать <span class="menu-key">Ctrl+D</span></button></li>
       <li role="none"><button role="menuitem" class="danger" @click="startDelete({ node: menu.node, depth: 0, parent: menu.parent })">Удалить <span class="menu-key">Del</span></button></li>
     </ul>
 
@@ -298,18 +497,43 @@ async function confirmDelete() {
         <ul class="delete-list"><li v-for="path in busyPaths" :key="path">{{ path }}</li></ul>
       </template>
       <template v-else-if="preview">
-        <p v-if="preview.kind === 'directory'">Папка будет удалена безвозвратно со всем содержимым:</p>
-        <p v-else>Файл будет удалён безвозвратно.</p>
+        <p v-if="permanent && preview.kind === 'directory'">Папка будет удалена безвозвратно со всем содержимым:</p>
+        <p v-else-if="permanent">Файл будет удалён безвозвратно.</p>
+        <p v-else-if="preview.kind === 'directory'">Папка будет перемещена в системную корзину со всем содержимым:</p>
+        <p v-else>Файл будет перемещён в системную корзину.</p>
         <ul v-if="preview.kind === 'directory'" class="delete-list">
           <li v-for="row in previewRows" :key="row.label">{{ row.label }}: {{ row.count }}</li>
           <li>Всего объектов: {{ preview.total }}</li>
         </ul>
       </template>
       <p v-else-if="!dialogError">Загрузка состава…</p>
+      <label class="dialog-check">
+        <input v-model="permanent" type="checkbox" :disabled="working">
+        Удалить безвозвратно <span class="menu-key">Shift+Delete</span>
+      </label>
       <p v-if="dialogError" role="alert">{{ dialogError }}</p>
       <div class="dialog-actions">
         <button class="button" :disabled="working" @click="closeDialog">Отмена</button>
-        <button class="button danger" :disabled="working || busyPaths.length > 0 || !preview" @click="confirmDelete">Удалить безвозвратно</button>
+        <button class="button danger" :disabled="working || busyPaths.length > 0 || !preview" @click="confirmDelete">
+          {{ permanent ? 'Удалить безвозвратно' : 'Удалить в корзину' }}
+        </button>
+      </div>
+    </dialog>
+
+    <dialog ref="undoDialog" class="dialog" aria-labelledby="undo-title" @cancel.prevent="declineUndoPrompt">
+      <h2 id="undo-title">{{ undoPrompt?.conflict.kind === 'name' ? 'Исходный путь занят' : 'Копия изменилась' }}</h2>
+      <template v-if="undoPrompt?.conflict.kind === 'name'">
+        <p>Исходный путь {{ undoPrompt.conflict.path }} уже занят. Восстановить объект под свободным именем?</p>
+        <p><strong>{{ undoPrompt.conflict.proposedName }}</strong></p>
+      </template>
+      <p v-else>{{ undoPrompt?.conflict.message }}</p>
+      <p v-if="undoPrompt?.conflict.path" class="hint">{{ undoPrompt.conflict.path }}</p>
+      <p v-if="store.error" role="alert">{{ store.error }}</p>
+      <div class="dialog-actions">
+        <button class="button" :disabled="undoWorking" @click="declineUndoPrompt">Отмена</button>
+        <button class="button primary" :disabled="undoWorking" @click="confirmUndoPrompt">
+          {{ undoPrompt?.conflict.kind === 'name' ? 'Восстановить под свободным именем' : 'Удалить копию' }}
+        </button>
       </div>
     </dialog>
   </nav>

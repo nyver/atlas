@@ -61,14 +61,14 @@ func TestFileOperationBridgeCodes(t *testing.T) {
 	require(t, a.DiscardBuffer(DiscardRequest{FileRequest{ref, note.ID}, 1}))
 
 	operation := uuid.NewString()
-	report := require(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: note.ID, OperationID: operation}}))
+	report := require(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: note.ID, OperationID: operation, Permanent: true}}))
 	if len(report.Removed) != 1 {
 		t.Fatalf("delete report: %+v", report)
 	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(note.Path))); !os.IsNotExist(err) {
 		t.Fatalf("note still on disk: %v", err)
 	}
-	if replay := require(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: note.ID, OperationID: operation}})); len(replay.Removed) != 0 {
+	if replay := require(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: note.ID, OperationID: operation, Permanent: true}})); len(replay.Removed) != 0 {
 		t.Fatalf("replay deleted twice: %+v", replay)
 	}
 	if code := codeOf(t, a.DeletePreview(NodeRequest{ref, note.ID})); code != "FILE_MISSING" {
@@ -144,4 +144,62 @@ func TestRenameRewritesLinksThroughBridge(t *testing.T) {
 		t.Fatalf("source not rewritten: %q", doc.Text)
 	}
 	waitReady()
+}
+
+func TestFileOperationsBridgeCopyPreviewJournalUndo(t *testing.T) {
+	root, home := fixture(t), t.TempDir()
+	a := New(t.Context(), home, &testDialogs{directory: root}, false)
+	t.Cleanup(func() { Shutdown(a) })
+	session := require(t, a.ChooseVault(ChooseRequest{})).Session
+	ref := SessionRef{session.SessionID}
+	folder := require(t, a.CreateDir(CreateRequest{ref, vault.CreateInput{ParentID: session.RootID, Name: "Операции", OperationID: uuid.NewString()}}))
+	dest := require(t, a.CreateDir(CreateRequest{ref, vault.CreateInput{ParentID: session.RootID, Name: "Копии", OperationID: uuid.NewString()}}))
+	note := require(t, a.CreateNote(CreateRequest{ref, vault.CreateInput{ParentID: folder.ID, Name: "Заметка", OperationID: uuid.NewString()}}))
+
+	copied := require(t, a.CopyNode(CopyNodeRequest{ref, vault.CopyInput{NodeID: note.ID, TargetDirID: dest.ID, OperationID: uuid.NewString()}}))
+	if copied.Node.Path != "Копии/Заметка.md" {
+		t.Fatalf("copy result: %+v", copied)
+	}
+	duplicated := require(t, a.DuplicateNode(DuplicateNodeRequest{ref, vault.DuplicateInput{NodeID: note.ID, OperationID: uuid.NewString()}}))
+	if duplicated.Node.Path != "Операции/Заметка (копия).md" {
+		t.Fatalf("duplicate result: %+v", duplicated)
+	}
+	if code := codeOf(t, a.MovePreview(MovePreviewRequest{ref, vault.MovePreviewInput{NodeID: note.ID, TargetDirID: dest.ID}})); code != "TARGET_CONFLICT" {
+		t.Fatalf("move preview conflict code: %s", code)
+	}
+	target := require(t, a.CreateDir(CreateRequest{ref, vault.CreateInput{ParentID: session.RootID, Name: "Цель", OperationID: uuid.NewString()}}))
+	preview := require(t, a.MovePreview(MovePreviewRequest{ref, vault.MovePreviewInput{NodeID: duplicated.Node.ID, TargetDirID: target.ID}}))
+	if preview.LinkCount != 0 {
+		t.Fatalf("move preview: %+v", preview)
+	}
+
+	journal := require(t, a.OperationsJournal(ref))
+	if len(journal) != 2 || journal[0].Kind != "copy" || journal[0].NewPath != duplicated.Node.Path ||
+		journal[1].NewPath != copied.Node.Path {
+		t.Fatalf("operations journal: %+v", journal)
+	}
+	undone := require(t, a.UndoLastOperation(UndoOperationRequest{SessionRef: ref}))
+	if undone.Kind != "copy" || undone.PreviousPath != duplicated.Node.Path {
+		t.Fatalf("undo duplicate: %+v", undone)
+	}
+	if code := codeOf(t, a.UndoOperation(UndoOperationRequest{ref, vault.UndoInput{EntryID: uuid.NewString()}})); code != "UNDO_UNAVAILABLE" {
+		t.Fatalf("unknown undo entry code: %s", code)
+	}
+
+	require(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: note.ID, OperationID: uuid.NewString()}}))
+	restored := require(t, a.UndoLastOperation(UndoOperationRequest{SessionRef: ref}))
+	if restored.Kind != "delete" || restored.Path != note.Path {
+		t.Fatalf("undo recycle delete: %+v", restored)
+	}
+	journal = require(t, a.OperationsJournal(ref))
+	if len(journal) != 1 || journal[0].NewPath != copied.Node.Path {
+		t.Fatalf("journal after delete undo: %+v", journal)
+	}
+	removedCopy := require(t, a.UndoOperation(UndoOperationRequest{ref, vault.UndoInput{EntryID: journal[0].ID}}))
+	if removedCopy.Kind != "copy" || removedCopy.PreviousPath != copied.Node.Path {
+		t.Fatalf("undo copied entry: %+v", removedCopy)
+	}
+	if code := codeOf(t, a.UndoLastOperation(UndoOperationRequest{SessionRef: ref})); code != "NOTHING_TO_UNDO" {
+		t.Fatalf("empty undo code: %s", code)
+	}
 }

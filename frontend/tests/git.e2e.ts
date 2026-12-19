@@ -20,6 +20,7 @@ test('A5 keeps the staged review and message after an obsolete commit plan', asy
         },
       }),
       ListDrafts: () => ok({ drafts: [], uncertain: [], unreadable: 0 }),
+      OperationsJournal: () => ok([]),
       ListDir: () => ok({ items: [], nextCursor: '', skipped: 0 }),
       GitSettings: () => ok({
         available: true, exists: true, trusted: true, remoteEnabled: false, root: 'C:\\Atlas-Fixture', parent: '', initBranch: 'main', readOnly: false,

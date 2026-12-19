@@ -20,6 +20,7 @@ type Info struct {
 	ID                  string
 	Directory, ReadOnly bool
 	Links               uint32
+	Size                int64
 }
 
 const shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
@@ -326,6 +327,7 @@ func info(handle windows.Handle) (Info, error) {
 		Directory: data.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0,
 		ReadOnly:  data.FileAttributes&windows.FILE_ATTRIBUTE_READONLY != 0,
 		Links:     data.NumberOfLinks,
+		Size:      int64(data.FileSizeHigh)<<32 | int64(data.FileSizeLow),
 	}, nil
 }
 

@@ -1,0 +1,334 @@
+import { expect, test, type Page } from '@playwright/test'
+
+type FixtureNode = { id: string; name: string; path: string; kind: string; readOnly: boolean }
+type FixtureEntry = { id: string; kind: string; object: string; oldPath: string; newPath: string; at: string }
+type FileOpsMock = {
+  conflictNextUndo: boolean
+  calls: { method: string; request: Record<string, unknown> }[]
+}
+
+async function setup(page: Page) {
+  await page.addInitScript(() => {
+    const ok = (value: unknown) => ({ ok: true, value })
+    const fail = (code: string, message: string) => ({ ok: false, error: { code, message, retryable: false } })
+    const session = {
+      sessionId: 'session', rootId: 'root', name: 'Учебная база', vaultId: 'vault', initialFileId: '',
+      fts5: false, layout: { tabs: [], missing: [], activeId: '', sidebarWidth: 280, assistantWidth: 360 },
+    }
+    const state: FileOpsMock = { conflictNextUndo: false, calls: [] }
+    ;(window as unknown as { fileOps: FileOpsMock }).fileOps = state
+    let sequence = 0
+    let nodes: FixtureNode[] = [
+      { id: 'note', name: 'Цель.md', path: 'Цель.md', kind: 'note', readOnly: false },
+      { id: 'folder', name: 'Папка', path: 'Папка', kind: 'directory', readOnly: false },
+      { id: 'archive', name: 'Архив', path: 'Архив', kind: 'directory', readOnly: false },
+      { id: 'copies', name: 'Копии', path: 'Копии', kind: 'directory', readOnly: false },
+    ]
+    let journal: FixtureEntry[] = []
+    const deleted = new Map<string, FixtureNode>()
+    const byId = (id: string) => nodes.find(node => node.id === id)
+    const baseName = (value: string) => value.slice(value.lastIndexOf('/') + 1)
+    const parentOf = (value: string) => value.includes('/') ? value.slice(0, value.lastIndexOf('/')) : '.'
+    const joinPath = (directory: string, name: string) => !directory || directory === '.' ? name : `${directory}/${name}`
+    const itemsFor = (id: string) => {
+      const parent = id === 'root' ? '.' : byId(id)?.path
+      if (parent === undefined) return []
+      return nodes.filter(node => parentOf(node.path) === parent).map(node => ({ ...node }))
+    }
+    const record = (method: string, request: Record<string, unknown> = {}) => {
+      state.calls.push({ method, request })
+    }
+    const addJournal = (kind: string, object: string, oldPath: string, newPath: string) => {
+      journal.unshift({ id: 'entry-' + ++sequence, kind, object, oldPath, newPath, at: new Date().toISOString() })
+    }
+    const derivedName = (name: string, directory: boolean) => {
+      if (directory) return `${name} (копия)`
+      const at = name.lastIndexOf('.')
+      return at > 0 ? `${name.slice(0, at)} (копия)${name.slice(at)}` : `${name} (копия)`
+    }
+    const documentFor = (node: FixtureNode) => ({
+      fileId: node.id, path: node.path, revision: 'r1', text: `# ${node.name}\n`, bom: false, eol: 'LF',
+      finalNewline: true, readOnly: false, readOnlyReason: '',
+    })
+    const undo = (entry: FixtureEntry, request: Record<string, unknown>) => {
+      record(request.entryId ? 'UndoOperation' : 'UndoLastOperation', request)
+      if (entry.kind === 'delete') {
+        const saved = deleted.get(entry.id)
+        if (!saved) return fail('UNDO_UNAVAILABLE', 'Объект больше недоступен.')
+        if (state.conflictNextUndo && !request.acceptAlternative) {
+          state.conflictNextUndo = false
+          const proposed = derivedName(saved.name, saved.kind === 'directory')
+          return ok({
+            entryId: entry.id, kind: 'delete', previousPath: entry.oldPath,
+            links: { updated: [], skipped: [] },
+            conflict: {
+              kind: 'name', path: entry.oldPath, proposedName: proposed,
+              proposedPath: joinPath(parentOf(entry.oldPath), proposed), message: 'Исходный путь занят.',
+            },
+          })
+        }
+        const name = request.acceptAlternative ? derivedName(saved.name, saved.kind === 'directory') : saved.name
+        const restored = { ...saved, name, path: joinPath(parentOf(entry.oldPath), name) }
+        nodes = [...nodes, restored]
+        deleted.delete(entry.id)
+        journal = journal.filter(item => item.id !== entry.id)
+        return ok({
+          entryId: entry.id, kind: 'delete', previousPath: entry.oldPath, path: restored.path,
+          node: restored, links: { updated: [], skipped: [] },
+        })
+      }
+      if (entry.kind === 'rename' || entry.kind === 'move') {
+        const node = nodes.find(item => item.path === entry.newPath)
+        if (!node) return fail('UNDO_UNAVAILABLE', 'Объект больше недоступен.')
+        const oldPrefix = entry.newPath
+        const newPrefix = entry.oldPath
+        nodes = nodes.map(item => {
+          if (item.path === oldPrefix) return { ...item, path: newPrefix, name: baseName(newPrefix) }
+          if (item.path.startsWith(oldPrefix + '/')) return { ...item, path: newPrefix + item.path.slice(oldPrefix.length) }
+          return item
+        })
+        const moved = nodes.find(item => item.path === newPrefix) ?? { ...node, path: newPrefix, name: baseName(newPrefix) }
+        journal = journal.filter(item => item.id !== entry.id)
+        return ok({
+          entryId: entry.id, kind: entry.kind, previousPath: entry.newPath, path: newPrefix, node: moved,
+          links: { updated: ['Источник.md'], skipped: [] },
+        })
+      }
+      const index = nodes.findIndex(item => item.path === entry.newPath)
+      if (index >= 0) nodes = [...nodes.slice(0, index), ...nodes.slice(index + 1)]
+      journal = journal.filter(item => item.id !== entry.id)
+      return ok({ entryId: entry.id, kind: entry.kind, previousPath: entry.newPath, links: { updated: [], skipped: [] } })
+    }
+    ;(window as unknown as { go: { app: { App: Record<string, (request?: Record<string, unknown>) => unknown> } } }).go = {
+      app: {
+        App: {
+          ChooseVault: () => ok({ cancelled: false, session }),
+          RecentProfiles: () => ok([]),
+          CloseVault: () => ok({}),
+          SaveLayout: () => ok({}),
+          DiscardBuffer: () => ok({}),
+          ListDrafts: () => ok({ drafts: [], uncertain: [], unreadable: 0 }),
+          ListDir: request => ok({ items: itemsFor(String(request?.dirId)), nextCursor: '', skipped: 0 }),
+          ReadFile: request => {
+            const node = byId(String(request?.fileId))
+            return node ? ok(documentFor(node)) : fail('FILE_MISSING', 'Файл недоступен.')
+          },
+          RefreshFile: request => {
+            const node = byId(String(request?.fileId))
+            return node ? ok(documentFor(node)) : fail('FILE_MISSING', 'Файл недоступен.')
+          },
+          PutDraft: () => ok({}),
+          SaveFile: () => ok({}),
+          JobStatus: () => ok({
+            jobId: 'job', state: 'ready', available: true, partial: false, running: false,
+            scanned: 0, indexed: 0, failed: 0, skipped: 0, generation: 1, seq: 1, code: '',
+          }),
+          DeletePreview: request => {
+            const node = byId(String(request?.nodeId))
+            if (!node) return fail('FILE_MISSING', 'Объект недоступен.')
+            return ok({
+              nodeId: node.id, path: node.path, kind: node.kind, total: 1,
+              counts: { [node.kind]: 1 }, busy: [],
+            })
+          },
+          DeleteNode: request => {
+            record('DeleteNode', request ?? {})
+            const node = byId(String(request?.nodeId))
+            if (!node) return fail('FILE_MISSING', 'Объект недоступен.')
+            const removing = nodes.filter(item => item.path === node.path || item.path.startsWith(node.path + '/'))
+            nodes = nodes.filter(item => !removing.includes(item))
+            const entry: FixtureEntry = {
+              id: 'entry-' + ++sequence, kind: 'delete', object: node.name, oldPath: node.path, newPath: '', at: new Date().toISOString(),
+            }
+            deleted.set(entry.id, node)
+            journal.unshift(entry)
+            return ok({ removed: removing.map(item => item.path), remaining: [] })
+          },
+          RenameNode: request => {
+            record('RenameNode', request ?? {})
+            const node = byId(String(request?.nodeId))
+            if (!node) return fail('FILE_MISSING', 'Объект недоступен.')
+            const name = String(request?.name)
+            const oldPath = node.path
+            const newPath = joinPath(parentOf(oldPath), name)
+            node.path = newPath
+            node.name = name
+            addJournal('rename', name, oldPath, newPath)
+            return ok({ node: { ...node }, links: { updated: ['Источник.md'], skipped: [] } })
+          },
+          MoveNode: request => {
+            record('MoveNode', request ?? {})
+            const node = byId(String(request?.nodeId))
+            const target = String(request?.targetDirId) === 'root' ? undefined : byId(String(request?.targetDirId))
+            if (!node) return fail('FILE_MISSING', 'Объект недоступен.')
+            const oldPath = node.path
+            const newPath = joinPath(target?.path ?? '.', node.name)
+            const prefix = oldPath
+            nodes = nodes.map(item => {
+              if (item.path === prefix) return { ...item, path: newPath }
+              if (item.path.startsWith(prefix + '/')) return { ...item, path: newPath + item.path.slice(prefix.length) }
+              return item
+            })
+            addJournal('move', node.name, oldPath, newPath)
+            return ok({ node: { ...(byId(node.id) ?? node) }, links: { updated: ['Источник.md'], skipped: [] } })
+          },
+          CopyNode: request => {
+            record('CopyNode', request ?? {})
+            const source = byId(String(request?.nodeId))
+            const target = String(request?.targetDirId) === 'root' ? undefined : byId(String(request?.targetDirId))
+            if (!source) return fail('FILE_MISSING', 'Объект недоступен.')
+            const newPath = joinPath(target?.path ?? '.', source.name)
+            if (nodes.some(item => item.path.toLowerCase() === newPath.toLowerCase())) {
+              return fail('TARGET_CONFLICT', 'Имя уже занято.')
+            }
+            const copy: FixtureNode = { ...source, id: 'copy-' + ++sequence, path: newPath }
+            nodes = [...nodes, copy]
+            addJournal('copy', copy.name, source.path, newPath)
+            return ok({ node: { ...copy } })
+          },
+          DuplicateNode: request => {
+            record('DuplicateNode', request ?? {})
+            const source = byId(String(request?.nodeId))
+            if (!source) return fail('FILE_MISSING', 'Объект недоступен.')
+            const name = derivedName(source.name, source.kind === 'directory')
+            const copy: FixtureNode = {
+              ...source, id: 'copy-' + ++sequence, name, path: joinPath(parentOf(source.path), name),
+            }
+            nodes = [...nodes, copy]
+            addJournal('copy', copy.name, source.path, copy.path)
+            return ok({ node: { ...copy } })
+          },
+          MovePreview: request => {
+            record('MovePreview', request ?? {})
+            return ok({ nodeId: String(request?.nodeId), targetDirId: String(request?.targetDirId), linkCount: 2 })
+          },
+          OperationsJournal: () => ok(journal.map(entry => ({ ...entry }))),
+          UndoLastOperation: request => {
+            const entry = journal[0]
+            if (!entry) return fail('NOTHING_TO_UNDO', 'Отменять нечего.')
+            return undo(entry, request ?? {})
+          },
+          UndoOperation: request => {
+            const entry = journal.find(item => item.id === String(request?.entryId))
+            if (!entry) return fail('UNDO_UNAVAILABLE', 'Запись журнала недоступна.')
+            return undo(entry, request ?? {})
+          },
+        },
+      },
+    }
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Выбрать папку' }).click()
+  await expect(page.getByRole('button', { name: 'Учебная база', exact: true })).toBeVisible()
+}
+
+test('удаление папки в корзину, Ctrl+Z и отмена переименования с обновлением ссылок', async ({ page }) => {
+  await setup(page)
+  const folder = page.locator('[data-node-id="folder"]')
+  await folder.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /Удалить/ }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('button', { name: 'Удалить в корзину' })).toBeEnabled()
+  await dialog.getByRole('button', { name: 'Удалить в корзину' }).click()
+  await expect(folder).toHaveCount(0)
+  const journal = page.locator('.tree-journal')
+  await expect(journal).toContainText('Удаление')
+  await expect(journal).toContainText('Папка')
+  const calls = await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls)
+  expect(calls.find(call => call.method === 'DeleteNode')?.request.permanent).toBeFalsy()
+
+  await page.getByRole('button', { name: 'Учебная база', exact: true }).focus()
+  await page.keyboard.press('Control+z')
+  await expect(page.locator('[data-node-id="folder"]')).toBeVisible()
+  await expect(journal).toContainText('Обратимых операций пока нет.')
+
+  const note = page.locator('[data-node-id="note"]')
+  await note.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /Переименовать/ }).click()
+  const renameDialog = page.getByRole('dialog')
+  await renameDialog.locator('input').fill('Новое.md')
+  await renameDialog.getByRole('button', { name: 'Переименовать' }).click()
+  await expect(page.locator('[data-node-id="note"]')).toContainText('Новое.md')
+  await expect(page.locator('.message.global-message[role="status"]')).toContainText('Ссылки обновлены: 1')
+  await expect(journal).toContainText('Переименование')
+  await expect(journal).toContainText('Цель.md → Новое.md')
+  await journal.locator('.journal-entry').getByRole('button', { name: 'Отменить: Новое.md' }).click()
+  await expect(page.locator('[data-node-id="note"]')).toContainText('Цель.md')
+  await expect(page.locator('.message.global-message[role="status"]')).toContainText('Ссылки обновлены: 1')
+  await expect(journal).toContainText('Обратимых операций пока нет.')
+
+  await page.evaluate(() => { (window as unknown as { fileOps: FileOpsMock }).fileOps.conflictNextUndo = true })
+  await page.locator('[data-node-id="folder"]').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /Удалить/ }).click()
+  const deleteDialog = page.getByRole('dialog')
+  await expect(deleteDialog.getByRole('button', { name: 'Удалить в корзину' })).toBeEnabled()
+  await deleteDialog.getByRole('button', { name: 'Удалить в корзину' }).click()
+  await page.getByRole('button', { name: 'Учебная база', exact: true }).focus()
+  await page.keyboard.press('Control+z')
+  const conflict = page.getByRole('dialog')
+  await expect(conflict.getByRole('heading', { name: 'Исходный путь занят' })).toBeVisible()
+  await expect(conflict).toContainText('Папка (копия)')
+  await conflict.getByRole('button', { name: 'Восстановить под свободным именем' }).click()
+  await expect(page.locator('.tree-row').filter({ hasText: 'Папка (копия)' })).toBeVisible()
+  const undoCall = (await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
+    .filter(call => call.method === 'UndoLastOperation').at(-1)
+  expect(undoCall?.request.acceptAlternative).toBe(true)
+  await expect(journal).toContainText('Обратимых операций пока нет.')
+})
+
+test('копирование, дублирование и перетаскивание с предпросмотром ссылок', async ({ page }) => {
+  await setup(page)
+  const note = page.locator('[data-node-id="note"]')
+  await note.focus()
+  await page.keyboard.press('Control+c')
+  await expect(page.locator('.message.global-message[role="status"]')).toContainText('Скопировано: Цель.md')
+  await page.locator('[data-node-id="copies"]').click()
+  await page.locator('[data-node-id="copies"]').focus()
+  await page.keyboard.press('Control+v')
+  await expect(page.locator('[data-node-id^="copy-"]').filter({ hasText: 'Цель.md' })).toBeVisible()
+  const copyCall = (await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
+    .find(call => call.method === 'CopyNode')
+  expect(copyCall?.request.targetDirId).toBe('copies')
+  await expect(page.locator('.tree-journal')).toContainText('Копирование')
+  await expect(page.locator('.tree-journal')).toContainText('Копии/Цель.md')
+
+  await note.focus()
+  await page.keyboard.press('Control+d')
+  await expect(page.locator('[data-node-id^="copy-"]').filter({ hasText: 'Цель (копия).md' })).toBeVisible()
+  const duplicateCall = (await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
+    .find(call => call.method === 'DuplicateNode')
+  expect(duplicateCall?.request.nodeId).toBe('note')
+
+  const dragStart = async () => page.evaluate(() => {
+    const source = document.querySelector('[data-node-id="folder"]')
+    const target = document.querySelector('[data-node-id="archive"]')
+    if (!source || !target) throw new Error('drag nodes missing')
+    const transfer = new DataTransfer()
+    ;(window as unknown as { drag: { target: Element; transfer: DataTransfer } }).drag = { target, transfer }
+    source.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: transfer }))
+    target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: transfer }))
+  })
+  await dragStart()
+  await expect(page.locator('.tree-drop-status')).toContainText('Архив')
+  await expect(page.locator('.tree-drop-status')).toContainText('2')
+  const beforeEscape = await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls
+    .filter(call => call.method === 'MoveNode').length)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.tree-drop-status')).toHaveCount(0)
+  const afterEscape = await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls
+    .filter(call => call.method === 'MoveNode').length)
+  expect(afterEscape).toBe(beforeEscape)
+
+  await dragStart()
+  await expect(page.locator('.tree-drop-status')).toContainText('2')
+  await page.evaluate(() => {
+    const drag = (window as unknown as { drag: { target: Element; transfer: DataTransfer } }).drag
+    drag.target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: drag.transfer }))
+  })
+  await expect(page.locator('.message.global-message[role="status"]')).toContainText('Ссылки обновлены: 1')
+  const moveCall = (await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
+    .find(call => call.method === 'MoveNode')
+  expect(moveCall?.request.nodeId).toBe('folder')
+  expect(moveCall?.request.targetDirId).toBe('archive')
+  await expect(page.locator('.tree-journal')).toContainText('Папка → Архив/Папка')
+})

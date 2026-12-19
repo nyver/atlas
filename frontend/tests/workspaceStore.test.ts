@@ -127,4 +127,106 @@ describe('Операции с файлами в дереве', () => {
     await expect(store.previewDelete(node('f1', 'Заметка.md'))).rejects.toThrow('Заметка.md')
     expect(mocked.DeletePreview).not.toHaveBeenCalled()
   })
+
+  it('копирование и вставка в выбранную папку вызывают CopyNode', async () => {
+    const store = useWorkspace()
+    const source = node('f1', 'Заметка.md')
+    mocked.CopyNode.mockResolvedValueOnce({ value: { node: node('f2', 'Цель/Заметка.md') } })
+    store.copyToClipboard(source)
+    store.selectedFolder = 'root'
+    const ok = await store.pasteInto()
+    expect(ok).toBe(true)
+    expect(mocked.CopyNode).toHaveBeenCalledWith(expect.objectContaining({ nodeId: 'f1', targetDirId: 'root' }))
+    expect(store.notice).toContain('Цель/Заметка.md')
+  })
+
+  it('дублирование сообщает об ошибке моста и не меняет буфер', async () => {
+    const store = useWorkspace()
+    mocked.DuplicateNode.mockRejectedValueOnce(new Error('Имя занято'))
+    const ok = await store.duplicateNode(node('f1', 'Заметка.md'))
+    expect(ok).toBe(false)
+    expect(store.error).toBe('Имя занято')
+  })
+
+  it('безвозвратное удаление передаёт флаг permanent', async () => {
+    const store = useWorkspace()
+    mocked.DeleteNode.mockResolvedValueOnce({ value: { removed: ['Заметка.md'], remaining: [] } })
+    const ok = await store.deleteNode(node('f1', 'Заметка.md'), true)
+    expect(ok).toBe(true)
+    expect(mocked.DeleteNode).toHaveBeenCalledWith(expect.objectContaining({ nodeId: 'f1', permanent: true }))
+  })
+
+  it('Ctrl+Z при пустом журнале ничего не вызывает и сообщает об этом', async () => {
+    const store = useWorkspace()
+    store.journal = []
+    const ok = await store.undoLast()
+    expect(ok).toBe(false)
+    expect(mocked.UndoLastOperation).not.toHaveBeenCalled()
+    expect(store.notice).toBe('Отменять нечего.')
+  })
+
+  it('конфликт имени при отмене предлагает подтверждение и восстановление под новым именем', async () => {
+    const store = useWorkspace()
+    const tab = await openTab('Заметка.md')
+    tab.missing = true
+    store.journal = [new vault.JournalEntry({
+      id: 'e1', kind: 'delete', object: 'Заметка.md', oldPath: 'Заметка.md', newPath: '', at: '',
+    })]
+    mocked.UndoOperation.mockResolvedValueOnce({
+      value: {
+        entryId: 'e1', kind: 'delete', previousPath: 'Заметка.md',
+        links: { updated: [], skipped: [] },
+        conflict: {
+          kind: 'name', path: 'Заметка.md', proposedName: 'Заметка (копия).md',
+          proposedPath: 'Заметка (копия).md', message: 'Исходный путь занят.',
+        },
+      },
+    })
+    expect(await store.undoEntry('e1')).toBe(false)
+    expect(store.undoPrompt?.conflict.proposedName).toBe('Заметка (копия).md')
+    expect(store.journal).toHaveLength(1)
+    mocked.UndoOperation.mockResolvedValueOnce({
+      value: {
+        entryId: 'e1', kind: 'delete', previousPath: 'Заметка.md', path: 'Заметка (копия).md',
+        links: { updated: [], skipped: [] },
+      },
+    })
+    mocked.OperationsJournal.mockResolvedValueOnce({ value: [] })
+    expect(await store.acceptUndoPrompt()).toBe(true)
+    expect(mocked.UndoOperation).toHaveBeenLastCalledWith(expect.objectContaining({
+      entryId: 'e1', acceptAlternative: true,
+    }))
+    expect(store.undoPrompt).toBeUndefined()
+    expect(store.notice).toContain('Заметка (копия).md')
+  })
+
+  it('отказ отмены сохраняет журнал и показывает причину', async () => {
+    const store = useWorkspace()
+    store.journal = [new vault.JournalEntry({
+      id: 'e1', kind: 'delete', object: 'Заметка.md', oldPath: 'Заметка.md', newPath: '', at: '',
+    })]
+    mocked.UndoOperation.mockRejectedValueOnce(new Error('Объект изъят из корзины'))
+    expect(await store.undoEntry('e1')).toBe(false)
+    expect(store.error).toBe('Объект изъят из корзины')
+    expect(store.journal).toHaveLength(1)
+  })
+
+  it('изменённая копия требует подтверждения перед удалением', async () => {
+    const store = useWorkspace()
+    store.journal = [new vault.JournalEntry({
+      id: 'e2', kind: 'copy', object: 'Заметка (копия).md', oldPath: 'Заметка.md', newPath: 'Заметка (копия).md', at: '',
+    })]
+    mocked.UndoOperation.mockResolvedValueOnce({
+      value: {
+        entryId: 'e2', kind: 'copy', previousPath: 'Заметка (копия).md',
+        links: { updated: [], skipped: [] },
+        conflict: { kind: 'changed_copy', path: 'Заметка (копия).md', message: 'Копия изменилась.' },
+      },
+    })
+    expect(await store.undoEntry('e2')).toBe(false)
+    expect(store.undoPrompt?.conflict.kind).toBe('changed_copy')
+    store.cancelUndoPrompt()
+    expect(store.undoPrompt).toBeUndefined()
+    expect(mocked.UndoOperation).toHaveBeenCalledTimes(1)
+  })
 })

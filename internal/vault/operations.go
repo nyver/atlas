@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	documents "atlas/internal/document"
 	"atlas/internal/platform"
@@ -30,6 +31,7 @@ const (
 type DeleteInput struct {
 	NodeID      string `json:"nodeId"`
 	OperationID string `json:"operationId"`
+	Permanent   bool   `json:"permanent,omitempty"`
 }
 
 type BusyFile struct {
@@ -125,12 +127,13 @@ func (w *Workspace) operationRoot(nodeID string) (Node, *platform.Directory, pla
 }
 
 type walkStats struct {
-	counts   map[string]int
-	total    int
-	paths    []string
-	files    []string
-	busy     []BusyFile
-	readOnly bool
+	counts    map[string]int
+	total     int
+	paths     []string
+	files     []string
+	busy      []BusyFile
+	readOnly  bool
+	oversized bool
 }
 
 // walkNode walks the contents of a directory node from its pinned parent.
@@ -164,6 +167,9 @@ func (w *Workspace) walkTree(dir *platform.Directory, rel string, stats *walkSta
 			stats.readOnly = true
 		}
 		if !info.Directory {
+			if info.Size > copyLimit(child) {
+				stats.oversized = true
+			}
 			stats.files = append(stats.files, child)
 			if draftID, blocked := w.busyReason(child); draftID != "" || blocked {
 				stats.busy = append(stats.busy, BusyFile{Path: child, DraftID: draftID, Blocked: blocked})
@@ -211,8 +217,8 @@ func (w *Workspace) DeletePreview(nodeID string) (DeletePreview, error) {
 
 func (w *Workspace) Delete(ctx context.Context, input DeleteInput) (DeleteReport, error) {
 	var report DeleteReport
-	_, err := w.runOperation(input.OperationID, fingerprint(input.NodeID), func() (Receipt, error) {
-		r, err := w.delete(ctx, input.NodeID)
+	_, err := w.runOperation(input.OperationID, fingerprint(input.NodeID, input.Permanent), func() (Receipt, error) {
+		r, err := w.deleteInternal(ctx, input.NodeID, input.Permanent, true)
 		report = r
 		return Receipt{FileID: input.NodeID}, err
 	})
@@ -224,7 +230,7 @@ func (w *Workspace) Delete(ctx context.Context, input DeleteInput) (DeleteReport
 	return report, err
 }
 
-func (w *Workspace) delete(ctx context.Context, nodeID string) (DeleteReport, error) {
+func (w *Workspace) deleteInternal(ctx context.Context, nodeID string, permanent, record bool) (DeleteReport, error) {
 	node, dir, info, err := w.operationRoot(nodeID)
 	if err != nil {
 		return DeleteReport{}, err
@@ -251,6 +257,23 @@ func (w *Workspace) delete(ctx context.Context, nodeID string) (DeleteReport, er
 	}
 	if err := ctx.Err(); err != nil {
 		return DeleteReport{}, err
+	}
+	if !permanent {
+		deletedAt := time.Now()
+		dir.Close()
+		absolute := filepath.Join(w.RootPath, filepath.FromSlash(node.Path))
+		if err := platform.SendToRecycleBin(absolute); err != nil {
+			remaining, _ := w.remainder(node)
+			return DeleteReport{Remaining: remaining}, errors.Join(ErrRecycle, err)
+		}
+		w.forgetSubtree(node)
+		if record {
+			entry := newJournalEntry("delete", path.Base(node.Path), node.Path, "", node.Kind)
+			entry.deletedAt = deletedAt
+			entry.identity = node.identity
+			w.addJournal(entry)
+		}
+		return DeleteReport{Removed: paths}, nil
 	}
 	if info.Directory {
 		err = dir.RemoveTree(ctx, path.Base(node.Path), node.identity)
@@ -310,20 +333,20 @@ func (w *Workspace) Rename(ctx context.Context, input RenameInput) (MoveResult, 
 	if !validName(input.Name) || !allowedName(input.Name) {
 		return MoveResult{}, ErrName
 	}
-	return w.moveNode(ctx, input.NodeID, input.OperationID, fingerprint(input.NodeID, input.Name),
+	return w.moveNode(ctx, "rename", input.NodeID, input.OperationID, fingerprint(input.NodeID, input.Name),
 		func(node Node, sourceDir *platform.Directory) (*platform.Directory, string, string, error) {
 			return sourceDir, path.Dir(node.Path), input.Name, nil
 		})
 }
 
 func (w *Workspace) Move(ctx context.Context, input MoveInput) (MoveResult, error) {
-	return w.moveNode(ctx, input.NodeID, input.OperationID, fingerprint(input.NodeID, input.TargetDirID),
+	return w.moveNode(ctx, "move", input.NodeID, input.OperationID, fingerprint(input.NodeID, input.TargetDirID),
 		func(node Node, sourceDir *platform.Directory) (*platform.Directory, string, string, error) {
 			target, err := w.node(input.TargetDirID)
 			if err != nil || target.Kind != "directory" {
 				return nil, "", "", ErrStaleNode
 			}
-			if Overlaps(node.Path, target.Path) {
+			if node.Kind == "directory" && isSameOrUnder(target.Path, node.Path) {
 				return nil, "", "", ErrTarget
 			}
 			targetDir, err := w.directory(target.Path)
@@ -334,8 +357,13 @@ func (w *Workspace) Move(ctx context.Context, input MoveInput) (MoveResult, erro
 		})
 }
 
-func (w *Workspace) moveNode(ctx context.Context, nodeID, operationID, fp string,
+func (w *Workspace) moveNode(ctx context.Context, kind, nodeID, operationID, fp string,
 	target func(Node, *platform.Directory) (*platform.Directory, string, string, error)) (MoveResult, error) {
+	return w.moveNodeWith(ctx, nodeID, operationID, fp, kind, true, nil, target)
+}
+
+func (w *Workspace) moveNodeWith(ctx context.Context, nodeID, operationID, fp, kind string, record bool,
+	expected map[string]string, target func(Node, *platform.Directory) (*platform.Directory, string, string, error)) (MoveResult, error) {
 	var result MoveResult
 	receipt, err := w.runOperation(operationID, fp, func() (Receipt, error) {
 		node, sourceDir, info, err := w.operationRoot(nodeID)
@@ -391,7 +419,14 @@ func (w *Workspace) moveNode(ctx context.Context, nodeID, operationID, fp string
 		}
 		w.rebaseSubtree(node, newPath)
 		fresh := w.register(newPath, moved)
-		result.Links = w.rewriteLinks(movedPairs(node, newPath, files))
+		pairs := movedPairs(node, newPath, files)
+		result.Links = w.rewriteLinksWith(pairs, expected)
+		if record {
+			entry := newJournalEntry(kind, path.Base(newPath), node.Path, newPath, node.Kind)
+			entry.identity = moved.ID
+			entry.expected = w.captureLinkSources(result.Links.Updated, pairs)
+			w.addJournal(entry)
+		}
 		return Receipt{FileID: fresh.ID}, nil
 	})
 	if err != nil {
@@ -448,6 +483,10 @@ func movedPairs(root Node, newPath string, files []string) []pathPair {
 // rewriteLinks updates incoming link targets in saved sources after a move.
 // Each source is processed once per operation within a shared budget.
 func (w *Workspace) rewriteLinks(pairs []pathPair) LinkReport {
+	return w.rewriteLinksWith(pairs, nil)
+}
+
+func (w *Workspace) rewriteLinksWith(pairs []pathPair, expected map[string]string) LinkReport {
 	report := LinkReport{Updated: []string{}, Skipped: []SkippedSource{}}
 	if w.Incoming == nil || len(pairs) == 0 {
 		return report
@@ -474,7 +513,7 @@ func (w *Workspace) rewriteLinks(pairs []pathPair) LinkReport {
 			continue
 		}
 		processed++
-		updated, reason := w.rewriteSource(source, bySource[source], pairs)
+		updated, reason := w.rewriteSource(source, bySource[source], pairs, expected)
 		switch {
 		case reason != "":
 			report.Skipped = append(report.Skipped, SkippedSource{Path: source, Reason: reason})
@@ -487,7 +526,7 @@ func (w *Workspace) rewriteLinks(pairs []pathPair) LinkReport {
 
 // rewriteSource reports whether the source was rewritten; a non-empty reason
 // means the source was skipped.
-func (w *Workspace) rewriteSource(sourceOld string, links []IncomingLink, pairs []pathPair) (bool, string) {
+func (w *Workspace) rewriteSource(sourceOld string, links []IncomingLink, pairs []pathPair, expected map[string]string) (bool, string) {
 	source := sourceOld
 	for _, pair := range pairs {
 		if strings.EqualFold(pair.old, sourceOld) {
@@ -521,6 +560,11 @@ func (w *Workspace) rewriteSource(sourceOld string, links []IncomingLink, pairs 
 	doc := document(node, raw)
 	if doc.Revision != links[0].Revision || meta.ID != node.identity {
 		return false, "conflict"
+	}
+	if expected != nil {
+		if want := expected[strings.ToLower(sourceOld)]; want != "" && doc.Revision != want {
+			return false, "conflict"
+		}
 	}
 	if doc.ReadOnly {
 		return false, "read_only"

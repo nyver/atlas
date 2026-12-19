@@ -37,6 +37,17 @@ export interface Folder {
   error: string
 }
 
+export interface UndoPrompt {
+  entryId: string
+  last: boolean
+  conflict: vault.UndoConflict
+}
+
+export interface UndoOptions {
+  acceptAlternative?: boolean
+  confirmChangedCopy?: boolean
+}
+
 export const useWorkspace = defineStore('workspace', () => {
   const git = useGit()
   const active = ref<app.SessionInfo>()
@@ -45,6 +56,9 @@ export const useWorkspace = defineStore('workspace', () => {
   const activeKey = ref('')
   const current = computed(() => tabs.value.find(tab => tab.key === activeKey.value))
   const folders = reactive<Record<string, Folder>>({})
+  const journal = ref<vault.JournalEntry[]>([])
+  const clipboard = ref<vault.Node>()
+  const undoPrompt = ref<UndoPrompt>()
   const selectedFolder = ref('')
   const sidebarWidth = ref(280)
   const assistantWidth = ref(360)
@@ -87,6 +101,9 @@ export const useWorkspace = defineStore('workspace', () => {
     activeKey.value = ''
     for (const id of Object.keys(folders)) delete folders[id]
     recovery.value = undefined
+    journal.value = []
+    clipboard.value = undefined
+    undoPrompt.value = undefined
     selectedFolder.value = ''
     active.value = undefined
     notice.value = ''
@@ -115,7 +132,7 @@ export const useWorkspace = defineStore('workspace', () => {
       selectedFolder.value = response.session.rootId
       sidebarWidth.value = response.session.layout.sidebarWidth
       assistantWidth.value = response.session.layout.assistantWidth ?? 360
-      await Promise.all([loadFolder(response.session.rootId), loadRecovery(), loadRecent()])
+      await Promise.all([loadFolder(response.session.rootId), loadRecovery(), loadRecent(), loadJournal()])
       for (const saved of response.session.layout.tabs) {
         const tab = await openFile(saved.fileId)
         if (!tab) continue
@@ -284,6 +301,17 @@ export const useWorkspace = defineStore('workspace', () => {
     }
   }
 
+  async function refreshMissingUnder(path: string) {
+    if (!path) return
+    const prefix = path.toLowerCase()
+    for (const tab of tabs.value.slice()) {
+      const key = tab.path.toLowerCase()
+      if ((key === prefix || key.startsWith(prefix + '/')) && tab.missing && !tab.dirty && !tab.pendingCell) {
+        await refreshTab(tab)
+      }
+    }
+  }
+
   async function checkDisk() {
     if (reading) return reading
     if (switching.value || !active.value) return
@@ -424,6 +452,17 @@ export const useWorkspace = defineStore('workspace', () => {
     }
   }
 
+  async function loadJournal() {
+    const ref = sessionRef()
+    if (!ref.sessionId) return
+    try {
+      const entries = await call(() => bindings.OperationsJournal(ref))
+      if (ref.sessionId === active.value?.sessionId) journal.value = Array.isArray(entries) ? entries : []
+    } catch (reason) {
+      if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+    }
+  }
+
   async function restoreDraft(entry: vault.DraftEntry): Promise<boolean> {
     const ref = sessionRef()
     const existing = tabs.value.find(tab => tab.path === entry.draft.path)
@@ -532,6 +571,23 @@ export const useWorkspace = defineStore('workspace', () => {
     }
   }
 
+  function adoptMovedByPath(fromPath: string, fresh: vault.Node) {
+    if (!fromPath) return
+    const prefix = fromPath.toLowerCase()
+    for (const tab of tabs.value) {
+      const key = tab.path.toLowerCase()
+      if (key === prefix) {
+        tab.fileId = fresh.id
+        tab.path = fresh.path
+        tab.base = { ...tab.base, fileId: fresh.id, path: fresh.path }
+      } else if (key.startsWith(prefix + '/')) {
+        const next = fresh.path + tab.path.slice(fromPath.length)
+        tab.path = next
+        tab.base = { ...tab.base, path: next }
+      }
+    }
+  }
+
   function linkNotice(links: vault.LinkReport) {
     const updated = links.updated?.length ?? 0
     const skipped = links.skipped ?? []
@@ -558,6 +614,7 @@ export const useWorkspace = defineStore('workspace', () => {
       adoptMovedNode(node, result.node)
       await reloadFolders([node.path, result.node.path])
       linkNotice(result.links)
+      await loadJournal()
       return true
     } catch (reason) {
       if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
@@ -578,6 +635,7 @@ export const useWorkspace = defineStore('workspace', () => {
       adoptMovedNode(node, result.node)
       await reloadFolders([node.path, result.node.path])
       linkNotice(result.links)
+      await loadJournal()
       return true
     } catch (reason) {
       if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
@@ -585,7 +643,7 @@ export const useWorkspace = defineStore('workspace', () => {
     }
   }
 
-  async function deleteNode(node: vault.Node): Promise<boolean> {
+  async function deleteNode(node: vault.Node, permanent = false): Promise<boolean> {
     const blockers = operationBlockers(node)
     if (blockers.length) {
       error.value = blockerMessage(blockers)
@@ -593,7 +651,7 @@ export const useWorkspace = defineStore('workspace', () => {
     }
     const ref = sessionRef()
     try {
-      await call(() => bindings.DeleteNode({ ...ref, nodeId: node.id, operationId: crypto.randomUUID() }))
+      await call(() => bindings.DeleteNode({ ...ref, nodeId: node.id, operationId: crypto.randomUUID(), permanent }))
       if (ref.sessionId !== active.value?.sessionId) return false
       const prefix = node.path.toLowerCase()
       for (const tab of tabs.value) {
@@ -604,6 +662,7 @@ export const useWorkspace = defineStore('workspace', () => {
         selectedFolder.value = folderIdFor(parentPath(node.path)) || active.value?.rootId || ''
       }
       await reloadFolders([node.path])
+      await loadJournal()
       return true
     } catch (reason) {
       if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
@@ -611,10 +670,162 @@ export const useWorkspace = defineStore('workspace', () => {
     }
   }
 
+  function copyToClipboard(node: vault.Node) {
+    clipboard.value = node
+    notice.value = `Скопировано: ${node.path}`
+  }
+
+  async function previewMove(node: vault.Node, target: vault.Node | string, _signal?: AbortSignal): Promise<vault.MovePreview> {
+    void _signal
+    const targetDirId = typeof target === 'string' ? target : target.id
+    return call(() => bindings.MovePreview({ ...sessionRef(), nodeId: node.id, targetDirId }))
+  }
+
+  async function copyNode(node: vault.Node, targetDirId: string): Promise<boolean> {
+    const blockers = operationBlockers(node)
+    if (blockers.length) {
+      error.value = blockerMessage(blockers)
+      return false
+    }
+    const ref = sessionRef()
+    try {
+      const result = await call(() => bindings.CopyNode({
+        ...ref, nodeId: node.id, targetDirId, operationId: crypto.randomUUID(),
+      }))
+      if (ref.sessionId !== active.value?.sessionId) return false
+      await reloadFolders([result.node.path])
+      notice.value = `Копия создана: ${result.node.path}`
+      await loadJournal()
+      return true
+    } catch (reason) {
+      if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+      return false
+    }
+  }
+
+  async function duplicateNode(node: vault.Node): Promise<boolean> {
+    const blockers = operationBlockers(node)
+    if (blockers.length) {
+      error.value = blockerMessage(blockers)
+      return false
+    }
+    const ref = sessionRef()
+    try {
+      const result = await call(() => bindings.DuplicateNode({ ...ref, nodeId: node.id, operationId: crypto.randomUUID() }))
+      if (ref.sessionId !== active.value?.sessionId) return false
+      await reloadFolders([node.path, result.node.path])
+      notice.value = `Копия создана: ${result.node.path}`
+      await loadJournal()
+      return true
+    } catch (reason) {
+      if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+      return false
+    }
+  }
+
+  async function pasteInto(target?: vault.Node): Promise<boolean> {
+    const source = clipboard.value
+    if (!source) {
+      notice.value = 'Буфер копирования пуст.'
+      return false
+    }
+    let targetDirId: string
+    if (target) {
+      targetDirId = target.kind === 'directory' ? target.id : (folderIdFor(parentPath(target.path)) || active.value?.rootId || '')
+    } else {
+      targetDirId = selectedFolder.value || active.value?.rootId || ''
+    }
+    if (!targetDirId) return false
+    return copyNode(source, targetDirId)
+  }
+
+  async function applyUndoReport(report: vault.UndoReport) {
+    const previous = report.previousPath ?? ''
+    const nextPath = report.path ?? ''
+    if (report.kind === 'rename' || report.kind === 'move') {
+      if (report.node) adoptMovedByPath(previous, report.node)
+      await reloadFolders([previous, nextPath])
+      const links = report.links
+      if (links?.updated?.length || links?.skipped?.length) linkNotice(links)
+      else notice.value = 'Операция отменена.'
+      return
+    }
+    if (report.kind === 'delete') {
+      if (nextPath) await refreshMissingUnder(nextPath)
+      await reloadFolders([previous, nextPath])
+      notice.value = previous && nextPath && previous !== nextPath
+        ? `Объект восстановлен как ${nextPath}.`
+        : 'Объект восстановлен из корзины.'
+      return
+    }
+    if (report.kind === 'copy') {
+      if (previous) {
+        const prefix = previous.toLowerCase()
+        for (const tab of tabs.value) {
+          const key = tab.path.toLowerCase()
+          if (key === prefix || key.startsWith(prefix + '/')) tab.missing = true
+        }
+        await reloadFolders([previous])
+      }
+      notice.value = 'Копия удалена в корзину.'
+      return
+    }
+    await reloadFolders([previous, nextPath].filter(Boolean))
+    notice.value = 'Операция отменена.'
+  }
+
+  async function requestUndo(entryId: string | undefined, options: UndoOptions, last: boolean): Promise<boolean> {
+    const ref = sessionRef()
+    try {
+      const report = await call(() => last
+        ? bindings.UndoLastOperation({ ...ref, ...options })
+        : bindings.UndoOperation({ ...ref, entryId, ...options }))
+      if (ref.sessionId !== active.value?.sessionId) return false
+      if (report.conflict) {
+        undoPrompt.value = { entryId: report.entryId || entryId || '', last, conflict: report.conflict }
+        return false
+      }
+      undoPrompt.value = undefined
+      await applyUndoReport(report)
+      await loadJournal()
+      return true
+    } catch (reason) {
+      if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+      return false
+    }
+  }
+
+  async function undoLast(options: UndoOptions = {}): Promise<boolean> {
+    if (!journal.value.length) {
+      notice.value = 'Отменять нечего.'
+      return false
+    }
+    return requestUndo(undefined, options, true)
+  }
+
+  async function undoEntry(entryId: string, options: UndoOptions = {}): Promise<boolean> {
+    return requestUndo(entryId, options, false)
+  }
+
+  async function acceptUndoPrompt(): Promise<boolean> {
+    const prompt = undoPrompt.value
+    if (!prompt) return false
+    const options: UndoOptions = prompt.conflict.kind === 'name'
+      ? { acceptAlternative: true }
+      : { confirmChangedCopy: true }
+    return requestUndo(prompt.last ? undefined : prompt.entryId, options, prompt.last)
+  }
+
+  function cancelUndoPrompt() {
+    undoPrompt.value = undefined
+  }
+
   return {
     active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, switching, recovery,
+    journal, clipboard, undoPrompt,
     sessionRef, clear, loadRecent, setWorkspace, loadFolder, openFile, state, text, updateEditor,
-    save, checkDisk, reconcileAfterGit, discard, resumeDrafts, closeTab, useDisk, loadRecovery, restoreDraft, copy, saveLayout, rememberScroll,
-    operationBlockers, previewDelete, renameNode, moveNode, deleteNode,
+    save, checkDisk, reconcileAfterGit, discard, resumeDrafts, closeTab, useDisk, loadRecovery, loadJournal, restoreDraft, copy, saveLayout, rememberScroll,
+    operationBlockers, previewDelete, renameNode, moveNode, deleteNode, copyToClipboard, previewMove, copyNode, duplicateNode, pasteInto,
+    undoLast, undoEntry, acceptUndoPrompt, cancelUndoPrompt,
   }
 })

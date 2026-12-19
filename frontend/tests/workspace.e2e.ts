@@ -49,6 +49,7 @@ async function setup(page: Page, initialText = '# Учебная база\n\nЛ�
         Object.assign(session.layout, request?.layout)
         return ok({})
       },
+      OperationsJournal: () => ok([]),
       DiscardBuffer: () => ok({}),
       PreviewForget: () => ok({
         vaultId: 'vault', name: 'Учебная база', confirmationId: 'confirm-' + cleanup, unreadable: 0,

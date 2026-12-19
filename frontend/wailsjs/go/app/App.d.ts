@@ -40,6 +40,8 @@ export function ConfirmQuestion(arg1:app.QuestionPlanRequest):Promise<app.Result
 
 export function ConfirmSync(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_SyncResult_>;
 
+export function CopyNode(arg1:app.CopyNodeRequest):Promise<app.Result_atlas_internal_vault_CopyResult_>;
+
 export function CreateDir(arg1:app.CreateRequest):Promise<app.Result_atlas_internal_vault_Node_>;
 
 export function CreateNote(arg1:app.CreateRequest):Promise<app.Result_atlas_internal_vault_Node_>;
@@ -51,6 +53,8 @@ export function DeletePreview(arg1:app.NodeRequest):Promise<app.Result_atlas_int
 export function Diagnostics(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_DiagnosticSnapshot_>;
 
 export function DiscardBuffer(arg1:app.DiscardRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function DuplicateNode(arg1:app.DuplicateNodeRequest):Promise<app.Result_atlas_internal_vault_CopyResult_>;
 
 export function ForgetVault(arg1:app.ForgetRequest):Promise<app.Result_atlas_internal_session_ForgetResult_>;
 
@@ -86,6 +90,8 @@ export function ModelSettings(arg1:app.SessionRef):Promise<app.Result_atlas_inte
 
 export function MoveNode(arg1:app.MoveNodeRequest):Promise<app.Result_atlas_internal_vault_MoveResult_>;
 
+export function MovePreview(arg1:app.MovePreviewRequest):Promise<app.Result_atlas_internal_vault_MovePreview_>;
+
 export function NoteLinksPage(arg1:app.NoteLinkRequest):Promise<app.Result_atlas_internal_app_NoteLinkResponse_>;
 
 export function OpenCitation(arg1:app.CitationRequest):Promise<app.Result_atlas_internal_app_CitationResponse_>;
@@ -93,6 +99,8 @@ export function OpenCitation(arg1:app.CitationRequest):Promise<app.Result_atlas_
 export function OpenIndexed(arg1:app.OpenIndexedRequest):Promise<app.Result_atlas_internal_app_OpenIndexedResponse_>;
 
 export function OpenRecent(arg1:app.RecentRequest):Promise<app.Result_atlas_internal_app_OpenResponse_>;
+
+export function OperationsJournal(arg1:app.SessionRef):Promise<app.Result___atlas_internal_vault_JournalEntry_>;
 
 export function PrepareCommit(arg1:app.GitCommitRequest):Promise<app.Result_atlas_internal_gitversion_CommitReview_>;
 
@@ -173,6 +181,10 @@ export function Stop(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_a
 export function TagCloud(arg1:app.TagCloudRequest):Promise<app.Result_atlas_internal_index_TagPage_>;
 
 export function TrustRepository(arg1:app.GitTrustRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
+
+export function UndoLastOperation(arg1:app.UndoOperationRequest):Promise<app.Result_atlas_internal_vault_UndoReport_>;
+
+export function UndoOperation(arg1:app.UndoOperationRequest):Promise<app.Result_atlas_internal_vault_UndoReport_>;
 
 export function ValidateDiagram(arg1:app.ValidateDiagramRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
 

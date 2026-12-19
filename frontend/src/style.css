@@ -160,6 +160,20 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .tree-menu button:hover, .tree-menu button:focus-visible { background: var(--selected); }
 .tree-menu .danger { color: #a02c2c; }
 .menu-key { color: var(--muted); font-size: 12px; }
+.tree-row.tree-dragging { opacity: 0.55; }
+.tree-row.drop-valid { outline: 2px solid var(--accent); background: var(--selected); }
+.tree-row.drop-invalid { outline: 2px solid #a02c2c; background: #fceaea; }
+.tree-drop-status { margin: 6px 2px 0; padding: 6px 8px; border-radius: 6px; background: var(--selected); font-size: 12px; }
+.tree-drop-status.error { background: #fceaea; color: #a02c2c; }
+.tree-drag-hint { margin: 4px 2px 0; }
+.tree-journal { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+.tree-journal h2 { margin: 0 0 4px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.journal-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+.journal-entry { display: grid; gap: 2px; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; }
+.journal-summary { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.journal-kind { flex: none; font-size: 11px; color: var(--accent); }
+.journal-paths { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.dialog-check { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 13px; }
 
 .work-area { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .tabs { min-height: 43px; display: flex; flex: none; overflow-x: auto; background: var(--nav); border-bottom: 1px solid var(--border); }

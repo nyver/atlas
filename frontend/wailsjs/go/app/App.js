@@ -78,6 +78,10 @@ export function ConfirmSync(arg1) {
   return window['go']['app']['App']['ConfirmSync'](arg1);
 }
 
+export function CopyNode(arg1) {
+  return window['go']['app']['App']['CopyNode'](arg1);
+}
+
 export function CreateDir(arg1) {
   return window['go']['app']['App']['CreateDir'](arg1);
 }
@@ -100,6 +104,10 @@ export function Diagnostics(arg1) {
 
 export function DiscardBuffer(arg1) {
   return window['go']['app']['App']['DiscardBuffer'](arg1);
+}
+
+export function DuplicateNode(arg1) {
+  return window['go']['app']['App']['DuplicateNode'](arg1);
 }
 
 export function ForgetVault(arg1) {
@@ -170,6 +178,10 @@ export function MoveNode(arg1) {
   return window['go']['app']['App']['MoveNode'](arg1);
 }
 
+export function MovePreview(arg1) {
+  return window['go']['app']['App']['MovePreview'](arg1);
+}
+
 export function NoteLinksPage(arg1) {
   return window['go']['app']['App']['NoteLinksPage'](arg1);
 }
@@ -184,6 +196,10 @@ export function OpenIndexed(arg1) {
 
 export function OpenRecent(arg1) {
   return window['go']['app']['App']['OpenRecent'](arg1);
+}
+
+export function OperationsJournal(arg1) {
+  return window['go']['app']['App']['OperationsJournal'](arg1);
 }
 
 export function PrepareCommit(arg1) {
@@ -344,6 +360,14 @@ export function TagCloud(arg1) {
 
 export function TrustRepository(arg1) {
   return window['go']['app']['App']['TrustRepository'](arg1);
+}
+
+export function UndoLastOperation(arg1) {
+  return window['go']['app']['App']['UndoLastOperation'](arg1);
+}
+
+export function UndoOperation(arg1) {
+  return window['go']['app']['App']['UndoOperation'](arg1);
 }
 
 export function ValidateDiagram(arg1) {

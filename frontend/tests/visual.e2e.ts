@@ -35,6 +35,7 @@ async function open(page: Page, initial?: string) {
       ChooseVault: pick, RecentProfiles: () => ok([]), ListDir: () => ok({ items, nextCursor: '', skipped: 0 }),
       ReadFile: req => { w.visual.opened.push(String(req?.fileId)); return read(req) },
       RefreshFile: read, PutDraft: () => ok({}), DiscardBuffer: () => ok({}), SaveLayout: () => ok({}),
+      OperationsJournal: () => ok([]),
       CloseVault: () => ok({}),
       SaveFile: req => {
         text = String(req?.text)

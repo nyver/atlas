@@ -214,6 +214,109 @@ func gitTreeHas(t *testing.T, root, path string) bool {
 	return false
 }
 
+func TestAutoCommitAllFileOperations(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "Цель"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeGitFixture(t, root, "note.md", "initial\n")
+	writeGitFixture(t, root, filepath.Join("Цель", "keep.md"), "keep\n")
+	a, opened, _, events := openAllAutoCommit(t, root, false, nil)
+	ref := SessionRef{opened.SessionID}
+	testGit(t, root, "add", "--", "note.md", filepath.Join("Цель", "keep.md"))
+	testGit(t, root, "commit", "-m", "initial")
+
+	rootPage := require(t, a.ListDir(ListRequest{SessionRef: ref, DirID: opened.RootID, Limit: 50}))
+	var note, folder vault.Node
+	for _, node := range rootPage.Items {
+		switch node.Path {
+		case "note.md":
+			note = node
+		case "Цель":
+			folder = node
+		}
+	}
+	if note.ID == "" || folder.ID == "" {
+		t.Fatalf("fixture nodes missing: %+v", rootPage.Items)
+	}
+
+	moved := require(t, a.MoveNode(MoveNodeRequest{ref, vault.MoveInput{NodeID: note.ID, TargetDirID: folder.ID, OperationID: uuid.NewString()}}))
+	if moved.Node.Path != "Цель/note.md" {
+		t.Fatalf("move result: %+v", moved.Node)
+	}
+	event := awaitAutoCommitEvent(t, events)
+	if event.Outcome.Status != "committed" || event.Path != "Цель/note.md" {
+		t.Fatalf("move auto-commit: %+v", event)
+	}
+	if !gitTreeHas(t, root, "Цель/note.md") || testGit(t, root, "show", "HEAD:Цель/note.md") != "initial" {
+		t.Fatal("move was not committed")
+	}
+
+	created := require(t, a.CreateNote(CreateRequest{ref, vault.CreateInput{ParentID: opened.RootID, Name: "Создана", OperationID: uuid.NewString()}}))
+	event = awaitAutoCommitEvent(t, events)
+	if event.Outcome.Status != "committed" || event.Path != created.Path {
+		t.Fatalf("create auto-commit: %+v", event)
+	}
+	if !gitTreeHas(t, root, created.Path) {
+		t.Fatal("created note was not committed")
+	}
+
+	folderPage := require(t, a.ListDir(ListRequest{SessionRef: ref, DirID: folder.ID, Limit: 50}))
+	var movedNote vault.Node
+	for _, node := range folderPage.Items {
+		if node.Path == "Цель/note.md" {
+			movedNote = node
+		}
+	}
+	if movedNote.ID == "" {
+		t.Fatal("moved note missing from listing")
+	}
+	duplicated := require(t, a.DuplicateNode(DuplicateNodeRequest{ref, vault.DuplicateInput{NodeID: movedNote.ID, OperationID: uuid.NewString()}}))
+	event = awaitAutoCommitEvent(t, events)
+	if event.Outcome.Status != "committed" || event.Path != duplicated.Node.Path {
+		t.Fatalf("duplicate auto-commit: %+v", event)
+	}
+	if !gitTreeHas(t, root, "Цель/note (копия).md") {
+		t.Fatal("duplicate was not committed")
+	}
+
+	copied := require(t, a.CopyNode(CopyNodeRequest{ref, vault.CopyInput{NodeID: movedNote.ID, TargetDirID: opened.RootID, OperationID: uuid.NewString()}}))
+	event = awaitAutoCommitEvent(t, events)
+	if event.Outcome.Status != "committed" || event.Path != copied.Node.Path {
+		t.Fatalf("copy auto-commit: %+v", event)
+	}
+	if !gitTreeHas(t, root, "note.md") || testGit(t, root, "show", "HEAD:note.md") != "initial" {
+		t.Fatal("copy was not committed")
+	}
+
+	require(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: copied.Node.ID, OperationID: uuid.NewString(), Permanent: true}}))
+	event = awaitAutoCommitEvent(t, events)
+	if event.Outcome.Status != "committed" || event.Path != "note.md" {
+		t.Fatalf("delete auto-commit: %+v", event)
+	}
+	if gitTreeHas(t, root, "note.md") {
+		t.Fatal("delete was not committed")
+	}
+
+	renamed := require(t, a.RenameNode(RenameNodeRequest{ref, vault.RenameInput{NodeID: movedNote.ID, Name: "renamed.md", OperationID: uuid.NewString()}}))
+	event = awaitAutoCommitEvent(t, events)
+	if event.Outcome.Status != "committed" || event.Path != renamed.Node.Path {
+		t.Fatalf("rename auto-commit: %+v", event)
+	}
+	if !gitTreeHas(t, root, "Цель/renamed.md") || gitTreeHas(t, root, "Цель/note.md") {
+		t.Fatal("rename was not committed")
+	}
+
+	undone := require(t, a.UndoLastOperation(UndoOperationRequest{SessionRef: ref}))
+	event = awaitAutoCommitEvent(t, events)
+	if event.Outcome.Status != "committed" || event.Path != undone.Path {
+		t.Fatalf("undo auto-commit: %+v", event)
+	}
+	if !gitTreeHas(t, root, "Цель/note.md") || gitTreeHas(t, root, "Цель/renamed.md") {
+		t.Fatal("undo was not committed")
+	}
+}
+
 func TestAutoCommitAllQueuesOperations(t *testing.T) {
 	root := t.TempDir()
 	a, opened, _, events := openAllAutoCommit(t, root, false, nil)
