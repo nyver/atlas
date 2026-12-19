@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"sync"
+	"time"
 
 	"atlas/internal/assistant"
 	"atlas/internal/gitversion"
@@ -51,24 +52,26 @@ type App struct {
 }
 
 type active struct {
-	id                string
-	ctx               context.Context
-	cancel            context.CancelFunc
-	vault             *vault.Workspace
-	index             *index.Service
-	refactorPlans     map[string]*refactorPlanEntry
-	overviewReads     map[string]context.CancelFunc
-	renders           *render.Queue
-	previews          *render.Cache
-	git               *gitversion.Repository
-	gitTask           *gitTask
-	autoCommits       map[string]*autoCommitAttempt
-	autoQueue         []autoCommitRequest
-	publishAutoCommit func(AutoCommitEvent)
-	gitUnsafe         bool
-	assistant         *assistant.Service
-	log               *diagnosticLog
-	report            DiagnosticReport
+	id                    string
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	vault                 *vault.Workspace
+	index                 *index.Service
+	refactorPlans         map[string]*refactorPlanEntry
+	overviewReads         map[string]context.CancelFunc
+	renders               *render.Queue
+	previews              *render.Cache
+	git                   *gitversion.Repository
+	gitTask               *gitTask
+	autoCommits           map[string]*autoCommitAttempt
+	autoBatch             *autoCommitBatch
+	autoCommitBatchWindow time.Duration
+	autoQueue             []autoCommitRequest
+	publishAutoCommit     func(AutoCommitEvent)
+	gitUnsafe             bool
+	assistant             *assistant.Service
+	log                   *diagnosticLog
+	report                DiagnosticReport
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
@@ -96,6 +99,12 @@ func (s *active) stop() {
 	for id, entry := range s.refactorPlans {
 		entry.cancel()
 		delete(s.refactorPlans, id)
+	}
+	if s.autoBatch != nil {
+		if s.autoBatch.timer != nil {
+			s.autoBatch.timer.Stop()
+		}
+		s.autoBatch = nil
 	}
 	s.cancel()
 	s.assistant.Close()
@@ -241,6 +250,8 @@ func failureFor(err error) Failure {
 		return Failure{"FORGET_PENDING", "Завершите очистку профиля из списка недавних баз.", true}
 	case errors.Is(err, session.ErrForgetStale):
 		return Failure{"FORGET_STALE", "Состояние профиля изменилось. Проверьте остатки и подтвердите заново.", true}
+	case errors.Is(err, vault.ErrConfig):
+		return Failure{"PROFILE_CONFIG", "Настройки профиля повреждены или имеют неизвестную версию.", false}
 	case errors.Is(err, session.ErrProfiles):
 		return Failure{"PROFILES_DAMAGED", "Список профилей повреждён. Папку можно выбрать заново.", false}
 	case errors.Is(err, session.ErrManaged), errors.Is(err, platform.ErrBoundary), errors.Is(err, windows.ERROR_CANT_ACCESS_FILE):
@@ -375,7 +386,7 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 	}
 	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w,
 		git: gitversion.New(w, rasterizeGitSVG), renders: render.NewQueue(ctx), previews: render.NewCache(w.DataDir),
-		publishAutoCommit: a.publishAutoCommit}
+		publishAutoCommit: a.publishAutoCommit, autoCommitBatchWindow: autoCommitBatchWindow}
 	log := &diagnosticLog{profile: w.DataDir, limit: 5 << 20}
 	a.current.log = log
 	layout := w.ReadLayout()
@@ -478,6 +489,7 @@ type CreateRequest struct {
 type SaveRequest struct {
 	SessionRef
 	vault.SaveInput
+	Auto bool `json:"auto,omitempty"`
 }
 
 type OperationRequest struct {

@@ -1,5 +1,5 @@
 param(
-    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly, [switch]$EditorToolsOnly, [switch]$AssistantCopyOnly, [switch]$FileOperationsOnly,
+    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly, [switch]$EditorToolsOnly, [switch]$AssistantCopyOnly, [switch]$FileOperationsOnly, [switch]$RecoveryOnly,
     [int]$Width = 0, [int]$Height = 0,
     [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion,
     [string]$PreviousInstaller, [string]$UpgradeInstaller, [string]$CleanInstaller, [switch]$RequireCleanEnvironment, [switch]$RepairOnly
@@ -159,14 +159,14 @@ public static class AtlasSmokeCredential {
 }
 
 function Wait-For([scriptblock]$Probe, [string]$Message) {
-    $seconds = if ($VisualOnly -or $MermaidOnly -or $EditorToolsOnly -or $AssistantCopyOnly) { 24 } else { 12 }
+    $seconds = if ($VisualOnly -or $MermaidOnly -or $EditorToolsOnly -or $AssistantCopyOnly -or $RecoveryOnly) { 24 } else { 12 }
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
         $result = & $Probe
         if ($result) { return $result }
         Start-Sleep -Milliseconds 100
     }
-    if (($VisualOnly -or $MermaidOnly -or $GitOnly -or $AssistantOnly -or $EditorToolsOnly -or $AssistantCopyOnly) -and $window) {
+    if (($VisualOnly -or $MermaidOnly -or $GitOnly -or $AssistantOnly -or $EditorToolsOnly -or $AssistantCopyOnly -or $RecoveryOnly) -and $window) {
         $snapshot = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
             ForEach-Object { if ($_.Current.Name) { "$($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" } }
         Write-Host ($snapshot -join "`n")
@@ -223,7 +223,8 @@ function Set-UIValue([string]$Name, [string]$Value) {
     $element = Wait-For {
         $inputElement = Find-UI $Name ([System.Windows.Automation.ControlType]::Edit)
         if ($inputElement) { $inputElement }
-        else { Find-UI $Name ([System.Windows.Automation.ControlType]::ComboBox) }
+        elseif (Find-UI $Name ([System.Windows.Automation.ControlType]::ComboBox)) { Find-UI $Name ([System.Windows.Automation.ControlType]::ComboBox) }
+        else { Find-UI $Name ([System.Windows.Automation.ControlType]::Spinner) }
     } "Missing input $Name"
     $pattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     $pattern.SetValue($Value)
@@ -546,6 +547,192 @@ invalid declaration xx
     Wait-For { Find-UI 'Решение о периоде' ([System.Windows.Automation.ControlType]::Button) } 'The selected Markdown fixture did not appear in WebView2' | Out-Null
     if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'Viewing changed the fixture' }
     'PASS native WebView2 -> Wails -> Go -> NTFS read and T01 hashes'
+
+    if ($RecoveryOnly) {
+        $text = [System.Windows.Automation.ControlType]::Text
+        $edit = [System.Windows.Automation.ControlType]::Edit
+        $button = [System.Windows.Automation.ControlType]::Button
+        $checkbox = [System.Windows.Automation.ControlType]::CheckBox
+        $serviceDir = Join-Path (Join-Path $profilePath 'Atlas/vaults') $opened[0].vaultId
+        $draftsDir = Join-Path $serviceDir 'drafts'
+        $recoveryDir = Join-Path $serviceDir 'recovery'
+        $layoutFile = Join-Path $serviceDir 'layout.json'
+        $notePath = Join-Path $vaultPath '00 Главная.md'
+
+        function Stop-CrashProcess {
+            if ($atlas -and -not $atlas.HasExited) {
+                $oldPid = $atlas.Id
+                Stop-Process -Id $oldPid -Force
+                if (-not $atlas.WaitForExit(8000)) { throw 'Forced process stop did not finish' }
+                foreach ($child in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$oldPid" -ErrorAction SilentlyContinue)) {
+                    Stop-Process -Id $child.ProcessId -Force -ErrorAction SilentlyContinue
+                }
+                Start-Sleep -Milliseconds 2500
+            }
+        }
+        function Restart-CrashAtlas {
+            $running = Start-AtlasTest $AtlasExe $vaultPath
+            Set-Variable -Name atlas -Value $running.Process -Scope 1
+            Set-Variable -Name mainHandle -Value $running.Handle -Scope 1
+            Set-Variable -Name window -Value $running.UI -Scope 1
+            Click-UI 'Выбрать папку'
+            $picker = Wait-Dialog
+            $okay = [AtlasSmokeWindow]::Child($picker, 'Button', 1)
+            if ($okay -eq [IntPtr]::Zero) { throw 'The folder picker confirmation button is unavailable' }
+            [AtlasSmokeWindow]::PostMessage($okay, 0xf5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+            Wait-For { Find-UI 'Закрыть базу' $button } 'The test vault did not reopen after the crash' | Out-Null
+        }
+        function Clear-ServiceTransient([switch]$KeepLayout) {
+            foreach ($directory in $draftsDir, $recoveryDir) {
+                if (Test-Path -LiteralPath $directory) {
+                    Get-ChildItem -LiteralPath $directory -Force | Remove-Item -Force -Recurse
+                }
+            }
+            if (-not $KeepLayout -and (Test-Path -LiteralPath $layoutFile)) {
+                Remove-Item -LiteralPath $layoutFile -Force
+            }
+        }
+        function Edit-NoteToken([string]$Token) {
+            Click-UI 'Правка'
+            $editor = Wait-For { Find-UI 'Исходник заметки' $edit } 'The editable note did not appear'
+            foreach ($attempt in 1..6) {
+                if ((Read-EditorText $editor).Contains($Token)) { return }
+                if (-not [AtlasSmokeWindow]::Focus($mainHandle)) { throw 'Atlas is not the foreground window for editing' }
+                try { $editor.SetFocus() } catch { }
+                Start-Sleep -Milliseconds 350
+                [System.Windows.Forms.SendKeys]::SendWait('^{END}')
+                [System.Windows.Forms.SendKeys]::SendWait($Token)
+                Start-Sleep -Milliseconds 500
+            }
+            throw "The token $Token did not reach the editor"
+        }
+        function Draft-Contains([string]$Token) {
+            @(Get-ChildItem -LiteralPath $draftsDir -Filter '*.json' -ErrorAction SilentlyContinue |
+                Where-Object { (Get-Content -Raw -Encoding utf8 -LiteralPath $_.FullName).Contains($Token) }).Count -gt 0
+        }
+
+        # 1. Forced termination after a draft write but before any autosave.
+        Edit-NoteToken 'draftcrash'
+        Wait-For { Draft-Contains 'draftcrash' } 'The draft did not reach the profile before the crash' | Out-Null
+        if ([IO.File]::ReadAllText($notePath).Contains('draftcrash')) { throw 'Draft scenario changed the source before autosave' }
+        Stop-CrashProcess
+        Restart-CrashAtlas
+        Wait-For { Find-UI 'Восстановить в редакторе' $button } 'The recoverable draft was not offered after restart' | Out-Null
+        if (-not (Draft-Contains 'draftcrash')) { throw 'The draft was lost after forced termination' }
+        if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'Draft recovery changed the fixture before restore' }
+        'PASS native crash after draft keeps source untouched and offers recovery'
+
+        # Prepare a trusted Git repository and enable autosave for the remaining points.
+        Stop-CrashProcess
+        Clear-ServiceTransient
+        Fixture-Git $vaultPath @('init', '--initial-branch=main') | Out-Null
+        Fixture-Git $vaultPath @('config', '--local', 'user.name', 'Atlas Recovery Test')
+        Fixture-Git $vaultPath @('config', '--local', 'user.email', 'atlas@example.invalid')
+        Fixture-Git $vaultPath @('config', '--local', 'commit.gpgsign', 'false')
+        Fixture-Git $vaultPath @('config', '--local', 'core.autocrlf', 'false')
+        Fixture-Git $vaultPath @('add', '--all')
+        Fixture-Git $vaultPath @('commit', '-q', '-m', 'initial recovery fixture') | Out-Null
+        $initialHead = Fixture-Git $vaultPath @('rev-parse', 'HEAD')
+
+        Restart-CrashAtlas
+        Click-UI 'Git'
+        Click-UI 'Подключить репозиторий'
+        Click-UI 'Доверять репозиторию'
+        $autoCommitBox = Wait-For { Find-UI 'Коммитить при сохранении' $checkbox } 'The save auto-commit checkbox did not appear'
+        $autoCommitBox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Click-UI 'Сохранить настройки автокоммита'
+        Click-UI 'Закрыть Git'
+        Wait-For { -not (Find-UI 'Сохранить настройки автокоммита' $button) } 'The Git panel did not close' | Out-Null
+
+        Click-UI 'Настройки'
+        $autoSaveBox = Wait-For { Find-UI 'Автосохранение после паузы ввода' $checkbox } 'The auto-save checkbox did not appear'
+        $autoSaveBox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Set-UIValue 'Задержка, с' '2'
+        Click-UI 'Сохранить настройки'
+        Wait-For { Find-UI 'Настройки автосохранения сохранены.' $text } 'The auto-save settings were not saved' | Out-Null
+        Click-UI 'Закрыть'
+        Wait-For { -not (Find-UI 'Настройки автосохранения сохранены.' $text) } 'The auto-save settings dialog did not close' | Out-Null
+
+        # 2. Forced termination after autosave wrote the file but before the batch window committed.
+        Edit-NoteToken 'autosavecrash'
+        Wait-For { [IO.File]::ReadAllText($notePath).Contains('autosavecrash') } 'Autosave did not reach the source file' | Out-Null
+        Wait-For { -not (Draft-Contains 'autosavecrash') } 'The confirmed autosave did not clear its draft' | Out-Null
+        if ((Fixture-Git $vaultPath @('rev-parse', 'HEAD')) -ne $initialHead) { throw 'Autosave committed before the batch window ended' }
+        Stop-CrashProcess
+        Restart-CrashAtlas
+        if ([IO.File]::ReadAllText($notePath) -notmatch 'autosavecrash' -or
+            (Fixture-Git $vaultPath @('rev-parse', 'HEAD')) -ne $initialHead) {
+            throw 'Restart after autosave lost the file or created a false auto-commit'
+        }
+        'PASS native crash after autosave preserves the file and avoids a false commit'
+
+        # 3. Forced termination during the 60-second batching window after two autosaves.
+        Edit-NoteToken 'batchwindowtoken'
+        Wait-For { [IO.File]::ReadAllText($notePath).Contains('batchwindowtoken') } 'The second autosave did not reach the source file' | Out-Null
+        if ((Fixture-Git $vaultPath @('rev-parse', 'HEAD')) -ne $initialHead) { throw 'Batch window committed immediately' }
+        Stop-CrashProcess
+        Restart-CrashAtlas
+        if ([IO.File]::ReadAllText($notePath) -notmatch 'batchwindowtoken' -or
+            (Fixture-Git $vaultPath @('rev-parse', 'HEAD')) -ne $initialHead) {
+            throw 'Restart after the batch window lost the file or retried the commit'
+        }
+        Start-Sleep -Milliseconds 1200
+        if ((Fixture-Git $vaultPath @('rev-parse', 'HEAD')) -ne $initialHead) { throw 'Pending batch retried after restart' }
+        'PASS native crash during the batch window preserves files without retrying the commit'
+
+        # 4. Forced termination after periodic layout write restores the layout and assistant draft.
+        Stop-CrashProcess
+        Clear-ServiceTransient
+        Restart-CrashAtlas
+        Click-UI 'Правка'
+        Wait-For { Find-UI 'Исходник заметки' $edit } 'The edit mode did not appear for the layout scenario' | Out-Null
+        Click-UI 'Ассистент'
+        Set-UIValue 'Вопрос' 'layoutcrashquestion'
+        Wait-For {
+            (Test-Path -LiteralPath $layoutFile) -and
+            (Get-Content -Raw -Encoding utf8 -LiteralPath $layoutFile).Contains('layoutcrashquestion')
+        } 'Periodic layout did not persist the assistant draft' | Out-Null
+        $layout = Get-Content -Raw -Encoding utf8 -LiteralPath $layoutFile | ConvertFrom-Json
+        if ($layout.schemaVersion -ne 2 -or $layout.assistantDraft.question -ne 'layoutcrashquestion') {
+            throw 'The persisted layout version or assistant draft is incomplete'
+        }
+        $layoutBefore = Get-FileHash -LiteralPath $layoutFile -Algorithm SHA256
+        Stop-CrashProcess
+        Restart-CrashAtlas
+        Wait-For { Find-UI 'Исходник заметки' $edit } 'The restored edit layout did not reopen the editor' | Out-Null
+        Click-UI 'Ассистент'
+        $questionInput = Wait-For { Find-UI 'Вопрос' $edit } 'The restored assistant draft field did not appear'
+        $valuePattern = $questionInput.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        if ($valuePattern.Current.Value -ne 'layoutcrashquestion') { throw 'The assistant draft was not restored from the layout' }
+        if ((Get-FileHash -LiteralPath $layoutFile -Algorithm SHA256).Hash -ne $layoutBefore.Hash) {
+            throw 'The layout file changed unexpectedly on reopen'
+        }
+        'PASS native crash after layout write restores tabs, mode and assistant draft'
+
+        # 5. Full cycle: edit -> autosave -> one batched auto-commit -> forced restart -> session restore.
+        Click-UI 'Ассистент'
+        Edit-NoteToken 'fullcycle'
+        Wait-For { [IO.File]::ReadAllText($notePath).Contains('fullcycle') } 'The full-cycle autosave did not reach the source file' | Out-Null
+        $commitDeadline = (Get-Date).AddSeconds(75)
+        $head = Fixture-Git $vaultPath @('rev-parse', 'HEAD')
+        while ($head -eq $initialHead -and (Get-Date) -lt $commitDeadline) {
+            Start-Sleep -Milliseconds 500
+            $head = Fixture-Git $vaultPath @('rev-parse', 'HEAD')
+        }
+        if ($head -eq $initialHead) { throw 'The batched auto-commit did not arrive within the wait window' }
+        if ((Fixture-Git $vaultPath @('rev-list', '--count', 'HEAD')) -ne '2') { throw 'Autosave batch produced an unexpected number of commits' }
+        if (((Fixture-Git $vaultPath @('show', 'HEAD:00 Главная.md')) -join "`n") -notmatch 'fullcycle') { throw 'The batched commit did not contain the latest confirmed revision' }
+        Stop-CrashProcess
+        Restart-CrashAtlas
+        if ((Fixture-Git $vaultPath @('rev-parse', 'HEAD')) -ne $head) { throw 'Restart after the full cycle created another commit' }
+        if ([IO.File]::ReadAllText($notePath) -notmatch 'fullcycle') { throw 'The full-cycle edit was lost after restart' }
+        Wait-For { Find-UI 'Исходник заметки' $edit } 'The edit mode did not restore after the full-cycle restart' | Out-Null
+        'PASS native full cycle edit, autosave, single auto-commit, forced restart and session restore'
+
+        [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        if (-not $atlas.WaitForExit(8000)) { throw 'Atlas did not close normally after recovery checks' }
+        return
+    }
 
     if ($EditorToolsOnly) {
         $edit = [System.Windows.Automation.ControlType]::Edit

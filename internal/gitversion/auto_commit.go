@@ -121,6 +121,100 @@ func (r *Repository) AutoCommitChanges(ctx context.Context, roots []string, prim
 	return r.commitAutoPath(ctx, plan)
 }
 
+// AutoCommitRevisions commits exactly the confirmed file revisions. Any file
+// changed after its save, a dirty index or an unrelated staged entry skips the
+// whole batch without retrying.
+func (r *Repository) AutoCommitRevisions(ctx context.Context, revisions map[string]string, primaryPath, template string, at time.Time) (AutoCommitResult, error) {
+	if r.autoCommitUncertain {
+		return AutoCommitResult{}, ErrAutoCommitCheckState
+	}
+	if r.commit != nil || r.sync != nil {
+		return AutoCommitResult{}, ErrBusy
+	}
+	if err := r.requireTrusted(ctx); err != nil {
+		return AutoCommitResult{}, err
+	}
+	if len(revisions) == 0 {
+		return AutoCommitResult{}, ErrAutoCommitNoChanges
+	}
+	expected := make(map[string]string, len(revisions))
+	paths := make([]string, 0, len(revisions))
+	for raw, revision := range revisions {
+		path := strings.ReplaceAll(raw, "\\", "/")
+		path = strings.TrimPrefix(path, "./")
+		if !safePath(path) {
+			return AutoCommitResult{}, ErrDirty
+		}
+		key := strings.ToLower(path)
+		if _, exists := expected[key]; exists {
+			continue
+		}
+		expected[key] = strings.TrimPrefix(revision, "sha256:")
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	if primaryPath == "" {
+		primaryPath = paths[0]
+	} else {
+		primaryPath = strings.ReplaceAll(primaryPath, "\\", "/")
+		primaryPath = strings.TrimPrefix(primaryPath, "./")
+	}
+	if !safePath(primaryPath) {
+		return AutoCommitResult{}, ErrDirty
+	}
+	message, err := expandAutoCommit(template, primaryPath, at)
+	if err != nil {
+		return AutoCommitResult{}, err
+	}
+	state, err := r.readStatus(ctx)
+	if err != nil {
+		return AutoCommitResult{}, err
+	}
+	if err := cleanIndex(state); err != nil {
+		return AutoCommitResult{}, err
+	}
+	selected, err := selectAutoChanges(state, paths)
+	if err != nil {
+		return AutoCommitResult{}, err
+	}
+	byPath := make(map[string]Change, len(selected))
+	for _, change := range selected {
+		byPath[strings.ToLower(change.Path)] = change
+	}
+	actualPaths := make([]string, 0, len(paths))
+	for _, path := range paths {
+		change, ok := byPath[strings.ToLower(path)]
+		if !ok {
+			if err := r.autoCommitPath(ctx, state, path); err != nil {
+				return AutoCommitResult{}, err
+			}
+			return AutoCommitResult{}, ErrAutoCommitNoChanges
+		}
+		if change.OldPath != "" || change.Unstaged == "D" {
+			return AutoCommitResult{}, ErrDirty
+		}
+		actualPaths = append(actualPaths, change.Path)
+	}
+	slices.Sort(actualPaths)
+	actualPaths = slices.Compact(actualPaths)
+	actual, err := r.fingerprint(ctx, actualPaths)
+	if err != nil {
+		return AutoCommitResult{}, err
+	}
+	for _, path := range actualPaths {
+		if actual[path] != expected[strings.ToLower(path)] {
+			return AutoCommitResult{}, ErrStale
+		}
+	}
+	r.current, r.files, r.history = Snapshot{}, nil, nil
+	plan := &commitPlan{CommitReview: CommitReview{Branch: state.Branch, Head: state.Head, Paths: actualPaths, Message: message}, fingerprint: actual}
+	plan.tree, err = r.stageAutoCommitPaths(ctx, plan, actualPaths)
+	if err != nil {
+		return r.reconcileAutoCommit(ctx, plan, err, false)
+	}
+	return r.commitAutoPath(ctx, plan)
+}
+
 func normalizeAutoRoots(roots []string) ([]string, error) {
 	seen := make(map[string]bool, len(roots))
 	result := make([]string, 0, len(roots))

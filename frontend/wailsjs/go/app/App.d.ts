@@ -6,6 +6,10 @@ export function AnswerSnapshot(arg1:app.AnswerRequest):Promise<app.Result_atlas_
 
 export function ApplyEdit(arg1:app.ApplyEditRequest):Promise<app.Result___atlas_internal_app_EditApplyResult_>;
 
+export function AutoCommitBatch(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_AutoCommitBatchStatus_>;
+
+export function AutoSaveSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_vault_AutoSaveSettings_>;
+
 export function Backlinks(arg1:app.NoteDetailsRequest):Promise<app.Result_atlas_internal_app_NoteInfo_>;
 
 export function Cancel(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
@@ -55,6 +59,8 @@ export function Diagnostics(arg1:app.SessionRef):Promise<app.Result_atlas_intern
 export function DiscardBuffer(arg1:app.DiscardRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function DuplicateNode(arg1:app.DuplicateNodeRequest):Promise<app.Result_atlas_internal_vault_CopyResult_>;
+
+export function FlushAutoCommitBatch(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_AutoCommitBatchStatus_>;
 
 export function ForgetVault(arg1:app.ForgetRequest):Promise<app.Result_atlas_internal_session_ForgetResult_>;
 
@@ -179,6 +185,8 @@ export function SaveProfile(arg1:app.ModelSettingsRequest):Promise<app.Result_at
 export function Search(arg1:app.SearchRequest):Promise<app.Result_atlas_internal_app_SearchResponse_>;
 
 export function Send(arg1:app.QuestionPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
+
+export function SetAutoSaveSettings(arg1:app.AutoSaveSettingsRequest):Promise<app.Result_atlas_internal_vault_AutoSaveSettings_>;
 
 export function SetGitAutoCommit(arg1:app.GitAutoCommitRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
 

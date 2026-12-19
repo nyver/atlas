@@ -22,6 +22,7 @@ import { useIndexStatus } from './features/search/indexStatus'
 import AssistantPanel from './features/assistant/AssistantPanel.vue'
 import { useAssistant } from './features/assistant/store'
 import DiagnosticsPanel from './features/diagnostics/DiagnosticsPanel.vue'
+import AutoSaveSettings from './features/settings/AutoSaveSettings.vue'
 import RefactorCommands from './features/refactor/RefactorCommands.vue'
 import RefactorDialog from './features/refactor/RefactorDialog.vue'
 import { useRefactor } from './features/refactor/store'
@@ -64,6 +65,7 @@ const refactorConfirmLabel = ref('Применить')
 const inspectedImage = ref<vault.Node>()
 const imageEngine = computed(() => inspectedImage.value && visualEngine(inspectedImage.value.path) === 'svg' ? 'svg' : 'image')
 const rendererSettingsOpen = ref(false)
+const autoSaveSettingsOpen = ref(false)
 const renderEpoch = ref(0)
 const searchMode = ref<'search' | 'names' | 'filters' | 'tag'>()
 const selectedTag = ref('')
@@ -96,6 +98,7 @@ watch(() => active.value?.sessionId, id => {
   selectedTag.value = ''
   searchMode.value = undefined
   rendererSettingsOpen.value = false
+  autoSaveSettingsOpen.value = false
   diagnosticsOpen.value = false
   commandsOpen.value = false
   refactorOpen.value = false
@@ -104,7 +107,9 @@ watch(() => active.value?.sessionId, id => {
   git.bind(id ?? '')
   assistantOpen.value = false
   assistantFullscreen.value = false
-  assistant.bind(id ?? '')
+  if (assistant.sessionId !== (id ?? '')) {
+    assistant.bind(id ?? '', id ? active.value?.layout?.assistantDraft : undefined)
+  }
 })
 const indexLabel = computed(() => {
   if (!active.value) return 'Папка не выбрана'
@@ -206,17 +211,49 @@ async function guard(items: Tab[]) {
 }
 
 async function guardWorkspace() {
+  if (!active.value) return true
   if (!(await guard(tabs.value))) return false
-  if (!autoCommitJob.value) return true
-  const action = await ask({
-    title: 'Выполняется автокоммит',
-    message: 'Можно дождаться результата или остановить автокоммит перед закрытием базы.',
-    primary: 'Дождаться автокоммита', alternative: 'Остановить автокоммит',
+  if (autoCommitJob.value) {
+    const action = await ask({
+      title: 'Выполняется автокоммит',
+      message: 'Можно дождаться результата или остановить автокоммит перед закрытием базы.',
+      primary: 'Дождаться автокоммита', alternative: 'Остановить автокоммит',
+    })
+    if (action === 'cancel') return false
+    if (!(await git.finishAutoCommit(action === 'alternative'))) {
+      gitOpen.value = true
+      return false
+    }
+  }
+  let pending: unknown
+  try {
+    pending = await call(() => bindings.AutoCommitBatch(store.sessionRef()))
+  } catch (reason) {
+    if (!(reason instanceof BridgeError && reason.code === 'BRIDGE_UNAVAILABLE')) {
+      error.value = explanation(reason)
+      return false
+    }
+  }
+  if (typeof pending !== 'object' || pending === null || !('pending' in pending) || pending.pending !== true) return true
+  const choice = await ask({
+    title: 'Незавершённый автокоммит',
+    message: 'Автосохранения ещё не объединены в коммит. Можно дождаться коммита или закрыть базу без него.',
+    primary: 'Дождаться коммита', alternative: 'Закрыть без него',
   })
-  if (action === 'cancel') return false
-  if (await git.finishAutoCommit(action === 'alternative')) return true
-  gitOpen.value = true
-  return false
+  if (choice === 'cancel') return false
+  if (choice === 'alternative') return true
+  try {
+    const flushed = await call(() => bindings.FlushAutoCommitBatch(store.sessionRef()))
+    if (flushed?.operationId) {
+      if (await git.waitAutoCommit(store.sessionRef().sessionId, flushed.operationId, flushed.path ?? '')) return true
+      gitOpen.value = true
+      return false
+    }
+    return true
+  } catch (reason) {
+    error.value = explanation(reason)
+    return false
+  }
 }
 
 async function choose(rebind = false, resetProfiles = false) {
@@ -852,6 +889,7 @@ onBeforeUnmount(() => {
         </button>
         <button v-if="active" ref="assistantToggle" class="ghost" title="Ctrl+Shift+A" :aria-expanded="assistantOpen" @click="toggleAssistant(!assistantOpen)">Ассистент</button>
         <button v-if="active" class="ghost refactor-commands-toggle" @click="commandsOpen = true">Операции</button>
+        <button v-if="active" class="ghost" @click="autoSaveSettingsOpen = true">Настройки</button>
         <button v-if="active" class="ghost" @click="rendererSettingsOpen = true">Рендереры</button>
         <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="toggleRecovery">
           Восстановление<span v-if="recoveryCount"> · {{ recoveryCount }}</span>
@@ -929,8 +967,11 @@ onBeforeUnmount(() => {
         </nav>
         <div v-if="tabs.length" class="tabs" aria-label="Открытые вкладки">
           <div v-for="tab in tabs" :key="tab.key" class="tab" :class="{ 'active-tab': activeKey === tab.key && !inspectedImage && !overview }">
-            <button :title="tab.path" :aria-current="activeKey === tab.key && !inspectedImage && !overview ? 'page' : undefined" @click="selectTab(tab)">
-              {{ tab.path.split('/').at(-1) }}<span v-if="tab.dirty || tab.pendingCell" class="dirty-dot" aria-label="Несохранённые правки" />
+            <button
+              :title="tab.path" :aria-label="tab.path.split('/').at(-1) + ' — ' + store.statusLabel(tab)"
+              :aria-current="activeKey === tab.key && !inspectedImage && !overview ? 'page' : undefined" @click="selectTab(tab)"
+            >
+              {{ tab.path.split('/').at(-1) }}<span class="save-state" :class="store.tabStatus(tab)" aria-hidden="true">{{ store.tabStatus(tab) === 'saved' ? '✓' : store.tabStatus(tab) === 'external' ? '!' : '●' }}</span>
             </button>
             <button class="close-tab" :aria-label="'Закрыть ' + tab.path" @click="closeTab(tab)">×</button>
           </div>
@@ -1101,7 +1142,7 @@ onBeforeUnmount(() => {
       <span role="status">{{ indexLabel }}<span v-if="indexStatus?.running && indexStatus.scanned"> · {{ indexStatus.scanned }}</span></span>
       <button v-if="active?.fts5 && indexStatus?.running" type="button" class="link-button" @click="indexAction(false)">Отменить индексацию</button>
       <button v-else-if="active?.fts5 && indexStatus?.code !== 'INDEX_SCHEMA'" type="button" class="link-button" @click="indexAction(true)">Перестроить индекс</button>
-      <span v-if="current">{{ current.saving ? 'Сохраняется' : current.dirty || current.pendingCell ? 'Есть правки' : 'Сохранено' }}</span>
+      <span v-if="current" role="status" :data-save-status="store.tabStatus(current)">{{ store.statusLabel(current) }}</span>
       <button v-if="active" type="button" class="link-button assistant-status" @click="toggleAssistant(true)">
         {{ assistantSettings?.mode === 'OFF' ? 'Ассистент выключен' : assistantSettings?.model || 'Модель не настроена' }}
       </button>
@@ -1119,6 +1160,10 @@ onBeforeUnmount(() => {
     <RendererSettings
       v-if="active && rendererSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
       @close="rendererSettingsOpen = false" @changed="renderEpoch++"
+    />
+    <AutoSaveSettings
+      v-if="active && autoSaveSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
+      @close="autoSaveSettingsOpen = false" @saved="store.applyAutoSaveSettings"
     />
     <RefactorCommands
       v-if="active && commandsOpen" :key="active.sessionId"

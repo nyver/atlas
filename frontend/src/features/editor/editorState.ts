@@ -14,10 +14,12 @@ export function makeEditorState(
   readOnly: boolean,
   host: Extension = [],
   position = 0,
+  anchor = position,
 ): EditorState {
+  const clamp = (value: number) => Math.max(0, Math.min(Number.isFinite(value) ? Math.trunc(value) : 0, text.length))
   return EditorState.create({
     doc: text,
-    selection: { anchor: Math.min(position, text.length) },
+    selection: { anchor: clamp(anchor), head: clamp(position) },
     extensions: [
       lineNumbers(), history(), drawSelection(), highlightActiveLine(),
       livePreviewMode.of(sourcePresentation), syntaxHighlighting(defaultHighlightStyle), syntaxHighlighting(classHighlighter),

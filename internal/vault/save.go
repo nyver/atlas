@@ -125,6 +125,7 @@ func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) 
 	}, nextRevision); err != nil {
 		return Receipt{}, err
 	}
+	w.phase("draft")
 	stem := tempPrefix + uuid.NewString()
 	record := Recovery{ID: input.OperationID, Path: node.Path, ParentID: dir.Info.ID,
 		Before: doc.Revision, After: nextRevision, Stage: stem + ".tmp", Backup: stem + ".bak", EditSeq: input.EditSeq,
@@ -132,10 +133,12 @@ func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) 
 	if err := w.writeRecovery(record); err != nil {
 		return Receipt{}, err
 	}
+	w.phase("journal")
 	if err := stageFile(dir, record.Stage, next); err != nil {
 		w.finishRecovery(dir, record)
 		return Receipt{}, err
 	}
+	w.phase("stage")
 	current, now, err := boundedRead(dir, name, MaxText)
 	if err != nil || now.ID != meta.ID || revision(current) != doc.Revision || now.Links != 1 {
 		w.finishRecovery(dir, record)
@@ -146,6 +149,7 @@ func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) 
 		return Receipt{}, err
 	}
 	replaceErr := w.replace(dir, name, record.Stage, record.Backup)
+	w.phase("replace")
 	final, actual, readErr := boundedRead(dir, name, MaxText)
 	prior, _, backupErr := boundedRead(dir, record.Backup, MaxText)
 	switch {
@@ -153,6 +157,7 @@ func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) 
 		node.identity = actual.ID
 		w.nodes[node.ID] = node
 		w.clearDraft(node.Path, input.EditSeq)
+		w.phase("cleanup")
 		w.finishRecovery(dir, record)
 		return Receipt{node.ID, record.After, input.EditSeq, "pendingRescan"}, nil
 	case replaceErr != nil && readErr == nil && revision(final) == record.Before && errors.Is(backupErr, fs.ErrNotExist):
@@ -160,6 +165,12 @@ func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) 
 		return Receipt{}, replaceErr
 	default:
 		return Receipt{}, ErrUncertain
+	}
+}
+
+func (w *Workspace) phase(name string) {
+	if w.savePhase != nil {
+		w.savePhase(name)
 	}
 }
 

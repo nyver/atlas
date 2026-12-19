@@ -72,6 +72,7 @@ type Workspace struct {
 	draftGenerations                                 map[string]string
 	draftFloor                                       map[string]int
 	replace                                          func(*platform.Directory, string, string, string) error
+	savePhase                                        func(string)
 	refactorMu                                       sync.Mutex
 	// Incoming supplies indexed backlinks of a moved path for link rewriting.
 	// Nil disables rewriting (for example when the index is unavailable).

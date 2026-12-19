@@ -980,6 +980,6 @@ test('pastes separately copied Markdown from the clipboard into the live editor'
   const sourceEditor = page.getByRole('textbox', { name: 'Исходник заметки' })
   const text = (await sourceEditor.locator('.cm-line').allTextContents()).join('\n')
   for (const source of [secondTable, diagram, plantuml]) expect(text).toContain(source)
-  await expect(page.getByText('Есть правки', { exact: true })).toBeVisible()
+  await expect(page.getByText('Есть изменения', { exact: true })).toBeVisible()
   expect(await page.evaluate(() => (window as unknown as MockWindow).mock.requests)).toBe(1)
 })

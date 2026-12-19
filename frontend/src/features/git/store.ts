@@ -54,7 +54,7 @@ export const useGit = defineStore('git', () => {
 
   function ready() { return Promise.all([loading, refreshing]) }
 
-  function observeAutoCommit(id: string, operationId: string, file: string, value: unknown) {
+  function observeAutoCommit(id: string, operationId: string, file: string, value: unknown, auto = false) {
     const outcome = autoCommitOutcome(value)
     if (!outcome || sessionId.value !== id) return
     autoCommit.value = { file, outcome }
@@ -62,6 +62,10 @@ export const useGit = defineStore('git', () => {
       if (outcome.status === 'committed' || (outcome.staged && outcome.status !== 'uncertain')) refreshing = refreshAfterAutoCommit(id)
       return
     }
+    // Batched auto-saves settle through AutoCommitEvent when the window expires;
+    // polling a 60-second batch with the immediate-commit timeout would report
+    // a false uncertain result.
+    if (auto) return
     autoCommitPoll?.abort()
     const poll = new AbortController()
     autoCommitPoll = poll
@@ -72,6 +76,20 @@ export const useGit = defineStore('git', () => {
       autoCommitPoll = undefined
       autoCommitDone = undefined
     })
+  }
+
+  function waitAutoCommit(id: string, operationId: string, file: string): Promise<boolean> {
+    autoCommitPoll?.abort()
+    const poll = new AbortController()
+    autoCommitPoll = poll
+    autoCommitJob.value = operationId
+    autoCommitDone = trackAutoCommit(id, operationId, file, poll.signal).finally(() => {
+      if (autoCommitPoll !== poll) return
+      autoCommitJob.value = ''
+      autoCommitPoll = undefined
+      autoCommitDone = undefined
+    })
+    return autoCommitDone
   }
 
   function receiveAutoCommit(event: AutoCommitEvent) {
@@ -125,5 +143,5 @@ export const useGit = defineStore('git', () => {
     return done
   }
 
-  return { settings, status, commit, sync, autoCommit, autoCommitJob, autoCommitLabel, bind, ready, observeAutoCommit, receiveAutoCommit, finishAutoCommit }
+  return { settings, status, commit, sync, autoCommit, autoCommitJob, autoCommitLabel, bind, ready, observeAutoCommit, waitAutoCommit, receiveAutoCommit, finishAutoCommit }
 })

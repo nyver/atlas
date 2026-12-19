@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { bindings } from '../src/bridge'
 import { app, vault } from '../wailsjs/go/models'
 import { useWorkspace, type Tab } from '../src/features/workspace/store'
+import { useAssistant } from '../src/features/assistant/store'
 
 vi.mock('../src/bridge', () => ({
   BridgeError: class BridgeError extends Error {
@@ -45,6 +46,182 @@ async function openTab(path: string, fileId = 'f1'): Promise<Tab> {
   if (!tab) throw new Error('tab not opened')
   return tab
 }
+
+describe('Автосохранение вкладок', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+    const store = useWorkspace()
+    store.active = session()
+    store.applyAutoSaveSettings({ enabled: true, delaySeconds: 2 })
+    mocked.SaveFile.mockImplementation(async (request: { editSeq: number; text: string }) => ({
+      value: { fileId: 'f1', revision: 'sha256:' + 'b'.repeat(64), editSeq: request.editSeq, indexState: 'pendingRescan',
+        text: request.text },
+    }))
+  })
+
+  async function edit(store: ReturnType<typeof useWorkspace>, tab: Tab, insert: string, changed = true) {
+    const state = store.state(tab)
+    if (!state) throw new Error('state missing')
+    const next = state.update({ changes: { from: state.doc.length, insert } }).state
+    store.updateEditor(tab, next, changed)
+    await vi.advanceTimersByTimeAsync(0)
+  }
+
+  it('записывает файл после паузы ввода с флагом auto', async () => {
+    const store = useWorkspace()
+    const tab = await openTab('Заметка.md')
+    await edit(store, tab, ' новая')
+    expect(mocked.SaveFile).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(mocked.SaveFile).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocked.SaveFile).toHaveBeenCalledTimes(1)
+    expect(mocked.SaveFile).toHaveBeenCalledWith(expect.objectContaining({ auto: true, text: 'текст новая' }))
+    expect(tab.dirty).toBe(false)
+  })
+
+  it('явное сохранение отменяет ожидающий таймер автосохранения', async () => {
+    const store = useWorkspace()
+    const tab = await openTab('Заметка.md')
+    await edit(store, tab, ' правка')
+    expect(await store.save(tab)).toBe(true)
+    expect(mocked.SaveFile).toHaveBeenCalledTimes(1)
+    expect(mocked.SaveFile).toHaveBeenLastCalledWith(expect.objectContaining({ auto: false }))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mocked.SaveFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('пропускает автосохранение при конфликте версии на диске', async () => {
+    const store = useWorkspace()
+    const tab = await openTab('Заметка.md')
+    await edit(store, tab, ' правка')
+    tab.disk = doc('f1', 'Заметка.md', 'внешняя версия')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mocked.SaveFile).not.toHaveBeenCalled()
+    expect(tab.dirty).toBe(true)
+    expect(store.tabStatus(tab)).toBe('external')
+  })
+
+  it('ввод во время записи планирует следующее автосохранение', async () => {
+    const store = useWorkspace()
+    const tab = await openTab('Заметка.md')
+    let release: (() => void) | undefined
+    mocked.SaveFile.mockImplementationOnce(async (request: { editSeq: number; text: string }) => {
+      await new Promise<void>(resolve => { release = resolve })
+      return { value: { fileId: 'f1', revision: 'sha256:' + 'b'.repeat(64), editSeq: request.editSeq, indexState: 'pendingRescan', text: request.text } }
+    })
+    await edit(store, tab, ' первая')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mocked.SaveFile).toHaveBeenCalledTimes(1)
+    await edit(store, tab, ' вторая')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mocked.SaveFile).toHaveBeenCalledTimes(1)
+    release?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(tab.dirty).toBe(true)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mocked.SaveFile).toHaveBeenCalledTimes(2)
+    expect(mocked.SaveFile).toHaveBeenLastCalledWith(expect.objectContaining({ auto: true, text: 'текст первая вторая' }))
+    expect(tab.dirty).toBe(false)
+  })
+
+  it('выключенная опция не запускает автосохранение', async () => {
+    const store = useWorkspace()
+    store.applyAutoSaveSettings({ enabled: false, delaySeconds: 2 })
+    const tab = await openTab('Заметка.md')
+    await edit(store, tab, ' правка')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mocked.SaveFile).not.toHaveBeenCalled()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+})
+
+describe('Раскладка и восстановление сессии', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+    mocked.ListDir.mockResolvedValue({ value: { items: [], nextCursor: '', skipped: 0 } })
+    mocked.ListDrafts.mockResolvedValue({ value: { drafts: [], uncertain: [], unreadable: 0 } })
+    mocked.RecentProfiles.mockResolvedValue({ value: [] })
+    mocked.OperationsJournal.mockResolvedValue({ value: [] })
+    mocked.AutoSaveSettings.mockResolvedValue({ value: { enabled: false, delaySeconds: 5 } })
+    mocked.SaveLayout.mockResolvedValue({ value: {} })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('записывает раскладку после изменений с задержкой и не пишет без изменений', async () => {
+    const store = useWorkspace()
+    store.active = session()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(mocked.SaveLayout).not.toHaveBeenCalled()
+
+    const tab = await openTab('Заметка.md')
+    const state = store.state(tab)!
+    store.updateEditor(tab, state.update({ selection: { anchor: 2, head: 3 } }).state, false)
+    store.rememberScroll(tab.key, 'editorScroll', 120)
+    tab.mode = 'edit'
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(mocked.SaveLayout).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocked.SaveLayout).toHaveBeenCalledTimes(1)
+    const layout = mocked.SaveLayout.mock.calls[0]![0].layout
+    expect(layout.tabs[0]).toMatchObject({ fileId: 'f1', mode: 'edit', editorScroll: 120, cursor: 3, selectionAnchor: 2 })
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(mocked.SaveLayout).toHaveBeenCalledTimes(1)
+
+    const assistant = useAssistant()
+    assistant.bind('s1')
+    assistant.question = 'Неотправленный вопрос'
+    assistant.mode = 'diagram'
+    await store.saveLayout()
+    const saved = mocked.SaveLayout.mock.calls.at(-1)![0].layout
+    expect(saved.assistantDraft).toEqual({ question: 'Неотправленный вопрос', mode: 'diagram' })
+  })
+
+  it('восстанавливает режим, прокрутку, курсор с ограничением и черновик ассистента', async () => {
+    const store = useWorkspace()
+    const disk = doc('f1', 'Заметка.md', 'короткий')
+    mocked.ReadFile.mockResolvedValue({ value: disk })
+    const restored = new app.SessionInfo({
+      sessionId: 's1', vaultId: 'v1', name: 'База', rootId: 'root', initialFileId: '', fts5: false,
+      layout: {
+        tabs: [{ fileId: 'f1', mode: 'edit', editorScroll: 120, previewScroll: 40, cursor: 5000, selectionAnchor: 2 }],
+        activeId: 'f1', sidebarWidth: 280, assistantWidth: 360, missing: [],
+        assistantDraft: { question: 'Неотправленный вопрос', mode: 'review' },
+      },
+    })
+    await store.setWorkspace(async () => ({ value: { cancelled: false, session: restored } }) as never, async () => true)
+    const tab = store.tabs[0]!
+    expect(tab.mode).toBe('edit')
+    expect(tab.editorScroll).toBe(120)
+    expect(tab.previewScroll).toBe(40)
+    const restoredState = store.state(tab)!
+    expect(restoredState.selection.main.head).toBe(disk.text.length)
+    expect(restoredState.selection.main.anchor).toBe(2)
+    const assistant = useAssistant()
+    expect(assistant.sessionId).toBe('s1')
+    expect(assistant.question).toBe('Неотправленный вопрос')
+    expect(assistant.mode).toBe('review')
+
+    mocked.RestoreDraft.mockResolvedValueOnce({ value: new vault.DraftEntry({
+      draft: { id: 'draft', path: 'Заметка.md', text: 'длинный текст для восстановления', editSeq: 2, baseRevision: disk.revision },
+      disk, status: 'restore',
+    }) })
+    expect(await store.restoreDraft({ draft: { id: 'draft', path: 'Заметка.md', checksum: 'c' } } as never)).toBe(true)
+    const draftState = store.state(tab)!
+    expect(draftState.selection.main.head).toBe(32)
+    expect(draftState.selection.main.anchor).toBe(2)
+  })
+})
 
 describe('Операции с файлами в дереве', () => {
   beforeEach(() => {

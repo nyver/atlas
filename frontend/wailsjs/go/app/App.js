@@ -10,6 +10,14 @@ export function ApplyEdit(arg1) {
   return window['go']['app']['App']['ApplyEdit'](arg1);
 }
 
+export function AutoCommitBatch(arg1) {
+  return window['go']['app']['App']['AutoCommitBatch'](arg1);
+}
+
+export function AutoSaveSettings(arg1) {
+  return window['go']['app']['App']['AutoSaveSettings'](arg1);
+}
+
 export function Backlinks(arg1) {
   return window['go']['app']['App']['Backlinks'](arg1);
 }
@@ -108,6 +116,10 @@ export function DiscardBuffer(arg1) {
 
 export function DuplicateNode(arg1) {
   return window['go']['app']['App']['DuplicateNode'](arg1);
+}
+
+export function FlushAutoCommitBatch(arg1) {
+  return window['go']['app']['App']['FlushAutoCommitBatch'](arg1);
 }
 
 export function ForgetVault(arg1) {
@@ -356,6 +368,10 @@ export function Search(arg1) {
 
 export function Send(arg1) {
   return window['go']['app']['App']['Send'](arg1);
+}
+
+export function SetAutoSaveSettings(arg1) {
+  return window['go']['app']['App']['SetAutoSaveSettings'](arg1);
 }
 
 export function SetGitAutoCommit(arg1) {

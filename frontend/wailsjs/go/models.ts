@@ -58,6 +58,24 @@ export namespace app {
 	        this.revision = source["revision"];
 	    }
 	}
+	export class AutoCommitBatchStatus {
+	    pending: boolean;
+	    paths: string[];
+	    operationId?: string;
+	    path?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutoCommitBatchStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.pending = source["pending"];
+	        this.paths = source["paths"];
+	        this.operationId = source["operationId"];
+	        this.path = source["path"];
+	    }
+	}
 	export class Failure {
 	    code: string;
 	    message: string;
@@ -109,6 +127,22 @@ export namespace app {
 		    }
 		    return a;
 		}
+	}
+	export class AutoSaveSettingsRequest {
+	    sessionId: string;
+	    enabled: boolean;
+	    delaySeconds: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutoSaveSettingsRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.enabled = source["enabled"];
+	        this.delaySeconds = source["delaySeconds"];
+	    }
 	}
 	export class Backlink {
 	    path: string;
@@ -2194,6 +2228,40 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class Result_atlas_internal_app_AutoCommitBatchStatus_ {
+	    ok: boolean;
+	    value?: AutoCommitBatchStatus;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_AutoCommitBatchStatus_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], AutoCommitBatchStatus);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Result_atlas_internal_app_CitationResponse_ {
 	    ok: boolean;
 	    value?: CitationResponse;
@@ -3646,6 +3714,40 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class Result_atlas_internal_vault_AutoSaveSettings_ {
+	    ok: boolean;
+	    value?: vault.AutoSaveSettings;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_vault_AutoSaveSettings_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], vault.AutoSaveSettings);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Result_atlas_internal_vault_CopyResult_ {
 	    ok: boolean;
 	    value?: vault.CopyResult;
@@ -4098,6 +4200,7 @@ export namespace app {
 	    editSeq: number;
 	    operationId: string;
 	    normalizeEol: string;
+	    auto?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new SaveRequest(source);
@@ -4112,6 +4215,7 @@ export namespace app {
 	        this.editSeq = source["editSeq"];
 	        this.operationId = source["operationId"];
 	        this.normalizeEol = source["normalizeEol"];
+	        this.auto = source["auto"];
 	    }
 	}
 	
@@ -5470,6 +5574,20 @@ export namespace vault {
 	        this.revision = source["revision"];
 	    }
 	}
+	export class AssistantDraft {
+	    question: string;
+	    mode: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AssistantDraft(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.question = source["question"];
+	        this.mode = source["mode"];
+	    }
+	}
 	export class Attachment {
 	    path: string;
 	    link: string;
@@ -5482,6 +5600,20 @@ export namespace vault {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
 	        this.link = source["link"];
+	    }
+	}
+	export class AutoSaveSettings {
+	    enabled: boolean;
+	    delaySeconds: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutoSaveSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.delaySeconds = source["delaySeconds"];
 	    }
 	}
 	export class BrokenLink {
@@ -5833,6 +5965,8 @@ export namespace vault {
 	    mode: string;
 	    previewScroll: number;
 	    editorScroll: number;
+	    cursor: number;
+	    selectionAnchor: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new ViewTab(source);
@@ -5844,6 +5978,8 @@ export namespace vault {
 	        this.mode = source["mode"];
 	        this.previewScroll = source["previewScroll"];
 	        this.editorScroll = source["editorScroll"];
+	        this.cursor = source["cursor"];
+	        this.selectionAnchor = source["selectionAnchor"];
 	    }
 	}
 	export class Layout {
@@ -5852,6 +5988,7 @@ export namespace vault {
 	    sidebarWidth: number;
 	    assistantWidth: number;
 	    missing: string[];
+	    assistantDraft: AssistantDraft;
 	
 	    static createFrom(source: any = {}) {
 	        return new Layout(source);
@@ -5864,6 +6001,7 @@ export namespace vault {
 	        this.sidebarWidth = source["sidebarWidth"];
 	        this.assistantWidth = source["assistantWidth"];
 	        this.missing = source["missing"];
+	        this.assistantDraft = this.convertValues(source["assistantDraft"], AssistantDraft);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

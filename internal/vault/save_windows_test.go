@@ -318,6 +318,72 @@ func TestT04InterruptedReplace(t *testing.T) {
 	}
 }
 
+func TestSaveInterruptionPhases(t *testing.T) {
+	for _, scenario := range []struct {
+		phase       string
+		wantDisk    string
+		wantDrafts  int
+		wantDraft   string
+		wantJournal bool
+	}{
+		{"draft", "base", 1, "submitted", false},
+		{"journal", "base", 1, "submitted", false},
+		{"stage", "base", 1, "submitted", false},
+		{"replace", "submitted", 0, "", false},
+		{"cleanup", "submitted", 0, "", false},
+	} {
+		t.Run(scenario.phase, func(t *testing.T) {
+			w, node := workspace(t, "base")
+			doc := readNote(t, w, node)
+			stop := errors.New("simulated process stop at " + scenario.phase)
+			w.savePhase = func(point string) {
+				if point == scenario.phase {
+					panic(stop)
+				}
+			}
+			func() {
+				defer func() {
+					if got := recover(); got != stop {
+						t.Fatalf("expected interruption at %s, got %v", scenario.phase, got)
+					}
+				}()
+				_, err := w.Save(t.Context(), SaveInput{node.ID, doc.Revision, "submitted", 12, uuid.NewString(), ""})
+				t.Fatalf("save completed without interruption: %v", err)
+			}()
+			reopened, err := Open(w.RootPath, w.VaultID, w.DataDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := reopened.CollectRecovery()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readDisk(t, reopened, node); got != scenario.wantDisk {
+				t.Fatalf("disk after recovery = %q, want %q", got, scenario.wantDisk)
+			}
+			if len(snapshot.Drafts) != scenario.wantDrafts || len(snapshot.Uncertain) != 0 || snapshot.Unreadable != 0 {
+				t.Fatalf("recovery snapshot = %+v", snapshot)
+			}
+			if scenario.wantDrafts == 1 && snapshot.Drafts[0].Draft.Text != scenario.wantDraft {
+				t.Fatalf("draft text = %q", snapshot.Drafts[0].Draft.Text)
+			}
+			entries, err := os.ReadDir(w.RootPath)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("recovery resources remained after reopen: %v, %v", entries, err)
+			}
+			// A repeated save after reconciliation must be able to proceed.
+			nextNode, err := reopened.lookup(node.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := readNote(t, reopened, nextNode)
+			if _, err := reopened.Save(t.Context(), SaveInput{nextNode.ID, next.Revision, "after recovery", 13, uuid.NewString(), ""}); err != nil {
+				t.Fatalf("save after recovery failed: %v", err)
+			}
+		})
+	}
+}
+
 func TestDraftGenerationsSurviveReopen(t *testing.T) {
 	w, node := workspace(t, "base")
 	doc := readNote(t, w, node)

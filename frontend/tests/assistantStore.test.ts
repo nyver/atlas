@@ -190,4 +190,25 @@ describe('Чаты ассистента', () => {
     expect(store.commandId).toBe('')
     expect(store.commands).toHaveLength(1)
   })
+
+  it('восстанавливает черновик вопроса и режим и очищает его после отправки', async () => {
+    const store = useAssistant()
+    store.bind('s1', { question: 'Неотправленный вопрос', mode: 'review' })
+    expect(store.question).toBe('Неотправленный вопрос')
+    expect(store.mode).toBe('review')
+    expect(store.persistedQuestion).toBe('Неотправленный вопрос')
+    await store.ask({ scope: 'vault', scopeId: '', overview: false }, () => true)
+    expect(store.question).toBe('Неотправленный вопрос')
+    expect(store.persistedQuestion).toBe('')
+    store.question = 'Новый вопрос'
+    expect(store.persistedQuestion).toBe('Новый вопрос')
+    store.question = ''
+    expect(store.persistedQuestion).toBe('')
+    store.bind('s2', { question: 'Чужой черновик', mode: 'edit' })
+    expect(store.persistedQuestion).toBe('Чужой черновик')
+    store.bind('s3')
+    expect(store.question).toBe('')
+    expect(store.persistedQuestion).toBe('')
+    expect(store.mode).toBe('question')
+  })
 })

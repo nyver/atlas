@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { bindings, call, explanation, type AnswerEvent, type app, type assistant } from '../../bridge'
 import { app as modelsDTO, assistant as assistantModels } from '../../../wailsjs/go/models'
@@ -23,6 +23,7 @@ export interface Chat {
 export const useAssistant = defineStore('assistant', () => {
   const sessionId = ref('')
   const question = ref('')
+  const submittedQuestion = ref('')
   const scope = ref<Scope>('vault')
   const overview = ref(false)
   const mode = ref<TaskMode>('question')
@@ -45,6 +46,11 @@ export const useAssistant = defineStore('assistant', () => {
   let reviewChatId = ''
   const activeChat = computed(() => chats.value.find(chat => chat.id === activeChatId.value))
   const busy = computed(() => preparing.value || !!running.value || !!review.value)
+  const persistedQuestion = computed(() => submittedQuestion.value && question.value === submittedQuestion.value ? '' : question.value)
+  const taskModes: readonly TaskMode[] = ['question', 'edit', 'review', 'generate', 'diagram', 'change-review']
+  watch(question, value => {
+    if (submittedQuestion.value && value !== submittedQuestion.value) submittedQuestion.value = ''
+  })
   let epoch = 0
   let reviewEpoch = 0
   let reviewCurrent: (() => boolean) | undefined
@@ -52,7 +58,7 @@ export const useAssistant = defineStore('assistant', () => {
   let ticker: ReturnType<typeof setInterval> | undefined
   const snapshotting = new Set<string>()
 
-  function bind(id: string) {
+  function bind(id: string, draft?: { question?: string; mode?: string }) {
     epoch++
     clearReview()
     sessionId.value = id
@@ -60,6 +66,7 @@ export const useAssistant = defineStore('assistant', () => {
     ticker = undefined
     snapshotting.clear()
     question.value = ''
+    submittedQuestion.value = ''
     scope.value = 'vault'
     overview.value = false
     mode.value = 'question'
@@ -75,9 +82,19 @@ export const useAssistant = defineStore('assistant', () => {
     running.value = undefined
     error.value = settingsError.value = ''
     preparing.value = stopping.value = false
+    if (id) restoreDraft(draft)
     if (id) {
       void loadSettings()
       void loadCommands()
+    }
+  }
+
+  function restoreDraft(draft?: { question?: string; mode?: string }) {
+    const value = typeof draft?.question === 'string' ? draft.question.slice(0, 8192) : ''
+    question.value = value
+    submittedQuestion.value = ''
+    if (typeof draft?.mode === 'string' && taskModes.includes(draft.mode as TaskMode)) {
+      mode.value = draft.mode as TaskMode
     }
   }
 
@@ -200,6 +217,7 @@ export const useAssistant = defineStore('assistant', () => {
       }
       const started = await call(() => bindings.Send(request))
       if (epoch !== id) return
+      if (question.value.trim() === text) submittedQuestion.value = question.value
       await startedAnswer(plan, text, started.requestId, chatId)
     } catch (reason) {
       if (epoch === id) error.value = explanation(reason)
@@ -278,6 +296,7 @@ export const useAssistant = defineStore('assistant', () => {
     try {
       const started = await call(() => bindings.ConfirmQuestion(request))
       if (id !== reviewEpoch || sessionEpoch !== epoch) return
+      if (question.value.trim() === text) submittedQuestion.value = question.value
       clearReview()
       await startedAnswer(plan, text, started.requestId, chatId)
     } catch (reason) {
@@ -367,9 +386,9 @@ export const useAssistant = defineStore('assistant', () => {
   }
 
   return {
-    sessionId, question, scope, overview, mode, engine, docType, commandId, commands, commandsError,
+    sessionId, question, persistedQuestion, scope, overview, mode, engine, docType, commandId, commands, commandsError,
     settings, models, chats, activeChatId, activeChat, running, preparing, stopping, busy, error, settingsError,
-    review, refining, bind, loadSettings, loadCommands, saveSettings, setSecret, probe, ask, receive, snapshot, stop, newChat, selectChat,
+    review, refining, bind, restoreDraft, loadSettings, loadCommands, saveSettings, setSecret, probe, ask, receive, snapshot, stop, newChat, selectChat,
     validateReview, dismissReview, excludeSource, confirmReview, citationSnapshot,
   }
 })

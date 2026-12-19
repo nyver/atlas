@@ -110,7 +110,7 @@ test('T08 debounces edits and keeps dirty text when an obsolete preview finishes
   await page.evaluate(() => { (window as unknown as VisualWindow).visual.release = true })
   await expect(page.getByRole('button', { name: 'Строка 3' })).toBeVisible()
   await expect(editor).toContainText('Ошибка')
-  await expect(page.getByText('Есть правки', { exact: true })).toBeVisible()
+  await expect(page.getByText('Есть изменения', { exact: true })).toBeVisible()
   expect(await page.evaluate(() => (window as unknown as VisualWindow).visual.stopped.length)).toBeGreaterThan(0)
   await page.getByRole('button', { name: 'Строка 3' }).click()
   await expect(editor).toBeFocused()

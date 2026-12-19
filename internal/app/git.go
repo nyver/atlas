@@ -25,11 +25,12 @@ func rasterizeGitSVG(ctx context.Context, source []byte) (vault.Asset, error) {
 }
 
 type gitTask struct {
-	id       string
-	writes   bool
-	autoPath string
-	done     chan struct{}
-	cancel   context.CancelFunc
+	id        string
+	writes    bool
+	autoPath  string
+	autoPaths map[string]bool
+	done      chan struct{}
+	cancel    context.CancelFunc
 }
 
 func (s *active) allowVaultWrite() error {

@@ -1,4 +1,4 @@
-import { computed, reactive, ref, shallowReactive } from 'vue'
+import { computed, reactive, ref, shallowReactive, watch } from 'vue'
 import { defineStore } from 'pinia'
 import type { EditorState } from '@codemirror/state'
 import { bindings, BridgeError, call, explanation, type app, type session, type vault } from '../../bridge'
@@ -7,6 +7,7 @@ import type { PendingTableCell } from '../editor/markdownTable'
 import { isMarkdown } from '../preview/formats'
 import { app as models } from '../../../wailsjs/go/models'
 import { useGit } from '../git/store'
+import { useAssistant } from '../assistant/store'
 
 export interface Tab {
   key: string
@@ -19,12 +20,29 @@ export interface Tab {
   saving: boolean
   missing: boolean
   uncertain: boolean
+  external: boolean
   disk?: vault.Document
   error?: string
   draftError?: string
   previewScroll: number
   editorScroll: number
+  cursor: number
+  selectionAnchor: number
   pendingCell?: PendingTableCell
+}
+
+export type TabStatus = 'saved' | 'modified' | 'external'
+
+export function tabSaveStatus(tab: Tab): TabStatus {
+  if (tab.disk || tab.missing || tab.external) return 'external'
+  if (tab.dirty || tab.saving || tab.pendingCell || tab.uncertain) return 'modified'
+  return 'saved'
+}
+
+export function tabStatusLabel(status: TabStatus): string {
+  if (status === 'external') return 'Файл изменён извне'
+  if (status === 'modified') return 'Есть изменения'
+  return 'Сохранено'
 }
 
 export interface Folder {
@@ -50,6 +68,7 @@ export interface UndoOptions {
 
 export const useWorkspace = defineStore('workspace', () => {
   const git = useGit()
+  const assistant = useAssistant()
   const active = ref<app.SessionInfo>()
   const recent = ref<session.Recent[]>([])
   const tabs = ref<Tab[]>([])
@@ -65,12 +84,18 @@ export const useWorkspace = defineStore('workspace', () => {
   const error = ref('')
   const notice = ref('')
   const switching = ref(false)
+  const autoSave = ref<vault.AutoSaveSettings>({ enabled: false, delaySeconds: 5 })
   const recovery = ref<vault.RecoverySnapshot>()
   const states = shallowReactive(new Map<string, EditorState>())
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  const autoTimers = new Map<string, ReturnType<typeof setTimeout>>()
   let reading: Promise<void> | undefined
   let opening = 0
   let editSequence = 0
+  let layoutTimer: ReturnType<typeof setTimeout> | undefined
+  let layoutQueue: Promise<void> = Promise.resolve()
+  let lastLayoutSnapshot = ''
+  const layoutSnapshot = computed(() => JSON.stringify(layoutPayload()))
 
   function sessionRef() {
     return { sessionId: active.value?.sessionId ?? '' }
@@ -93,9 +118,26 @@ export const useWorkspace = defineStore('workspace', () => {
     timers.delete(key)
   }
 
+  function stopAutoTimer(key: string) {
+    clearTimeout(autoTimers.get(key))
+    autoTimers.delete(key)
+  }
+
+  function stopAllAutoTimers() {
+    for (const key of autoTimers.keys()) stopAutoTimer(key)
+  }
+
+  function stopLayoutTimer() {
+    if (layoutTimer !== undefined) clearTimeout(layoutTimer)
+    layoutTimer = undefined
+  }
+
   function clear() {
     opening++
+    stopLayoutTimer()
+    lastLayoutSnapshot = ''
     for (const key of timers.keys()) stopTimer(key)
+    stopAllAutoTimers()
     states.clear()
     tabs.value = []
     activeKey.value = ''
@@ -107,7 +149,35 @@ export const useWorkspace = defineStore('workspace', () => {
     selectedFolder.value = ''
     active.value = undefined
     notice.value = ''
+    autoSave.value = { enabled: false, delaySeconds: 5 }
     editSequence = 0
+  }
+
+  async function loadAutoSaveSettings() {
+    const ref = sessionRef()
+    if (!ref.sessionId) return
+    try {
+      const settings = await call(() => bindings.AutoSaveSettings(ref))
+      if (ref.sessionId !== active.value?.sessionId) return
+      if (typeof settings?.enabled === 'boolean' && Number.isInteger(settings.delaySeconds)) {
+        autoSave.value = { enabled: settings.enabled, delaySeconds: settings.delaySeconds }
+      }
+    } catch (reason) {
+      if (ref.sessionId === active.value?.sessionId && !(reason instanceof BridgeError && reason.code === 'BRIDGE_UNAVAILABLE')) {
+        error.value = explanation(reason)
+      }
+    }
+  }
+
+  function applyAutoSaveSettings(settings: { enabled: boolean; delaySeconds: number }) {
+    autoSave.value = { enabled: settings.enabled, delaySeconds: settings.delaySeconds }
+    if (!settings.enabled) {
+      stopAllAutoTimers()
+      return
+    }
+    for (const tab of tabs.value) {
+      if (tab.dirty && !tab.saving && !autoTimers.has(tab.key)) scheduleAutoSave(tab)
+    }
   }
 
   async function loadRecent() {
@@ -129,17 +199,21 @@ export const useWorkspace = defineStore('workspace', () => {
       if (response.cancelled || !response.session) return
       clear()
       active.value = response.session
+      assistant.bind(response.session.sessionId, response.session.layout.assistantDraft)
       selectedFolder.value = response.session.rootId
       sidebarWidth.value = response.session.layout.sidebarWidth
       assistantWidth.value = response.session.layout.assistantWidth ?? 360
-      await Promise.all([loadFolder(response.session.rootId), loadRecovery(), loadRecent(), loadJournal()])
+      await Promise.all([loadFolder(response.session.rootId), loadRecovery(), loadRecent(), loadJournal(), loadAutoSaveSettings()])
       for (const saved of response.session.layout.tabs) {
         const tab = await openFile(saved.fileId)
         if (!tab) continue
         if (!tab.base.readOnly && (saved.mode === 'edit' || saved.mode === 'split' ||
           (saved.mode === 'live' && isMarkdown(tab.path)))) tab.mode = saved.mode
-        tab.editorScroll = saved.editorScroll
-        tab.previewScroll = saved.previewScroll
+        tab.editorScroll = nonNegative(saved.editorScroll)
+        tab.previewScroll = nonNegative(saved.previewScroll)
+        tab.cursor = nonNegative(saved.cursor)
+        tab.selectionAnchor = nonNegative(saved.selectionAnchor ?? saved.cursor)
+        applySavedSelection(tab)
       }
       if (response.session.initialFileId) await openFile(response.session.initialFileId)
       if (response.session.layout.missing.length) {
@@ -150,34 +224,83 @@ export const useWorkspace = defineStore('workspace', () => {
       throw reason
     } finally {
       switching.value = false
+      stopLayoutTimer()
+      lastLayoutSnapshot = layoutSnapshot.value
       resumeDrafts()
     }
   }
 
-  async function saveLayout() {
-    if (!active.value) return
-    try {
-      await call(() => bindings.SaveLayout(new models.LayoutRequest({
-        ...sessionRef(),
-        layout: {
-          tabs: tabs.value.slice(0, 40).map(tab => ({
-            fileId: tab.fileId, mode: tab.mode,
-            editorScroll: Math.max(0, Math.round(tab.editorScroll)),
-            previewScroll: Math.max(0, Math.round(tab.previewScroll)),
-          })),
-          activeId: current.value?.fileId ?? '',
-          sidebarWidth: sidebarWidth.value,
-          assistantWidth: assistantWidth.value,
-        },
-      })))
-    } catch (reason) {
-      error.value = explanation(reason)
+  function nonNegative(value: unknown): number {
+    return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0
+  }
+
+  function clampPosition(value: number, length: number): number {
+    return Math.max(0, Math.min(length, Number.isFinite(value) ? Math.trunc(value) : 0))
+  }
+
+  function applySavedSelection(tab: Tab) {
+    const currentState = state(tab)
+    if (!currentState) return
+    const head = clampPosition(tab.cursor, currentState.doc.length)
+    const anchor = clampPosition(tab.selectionAnchor, currentState.doc.length)
+    states.set(tab.key, currentState.update({ selection: { anchor, head } }).state)
+  }
+
+  function layoutPayload() {
+    const sessionId = active.value?.sessionId
+    const sameAssistant = !!sessionId && assistant.sessionId === sessionId
+    return {
+      tabs: tabs.value.slice(0, 40).map(tab => ({
+        fileId: tab.fileId, mode: tab.mode,
+        editorScroll: nonNegative(tab.editorScroll),
+        previewScroll: nonNegative(tab.previewScroll),
+        cursor: nonNegative(tab.cursor),
+        selectionAnchor: nonNegative(tab.selectionAnchor),
+      })),
+      activeId: current.value?.fileId ?? '',
+      sidebarWidth: sidebarWidth.value,
+      assistantWidth: assistantWidth.value,
+      assistantDraft: {
+        question: sameAssistant ? assistant.persistedQuestion : '',
+        mode: sameAssistant ? assistant.mode : 'question',
+      },
     }
+  }
+
+  function scheduleLayout(delay = 5000) {
+    if (!active.value || switching.value) return
+    stopLayoutTimer()
+    layoutTimer = setTimeout(() => {
+      layoutTimer = undefined
+      void saveLayout()
+    }, delay)
+  }
+
+  async function saveLayout() {
+    stopLayoutTimer()
+    const session = active.value
+    if (!session) return
+    const ref = sessionRef()
+    const layout = layoutPayload()
+    const snapshot = JSON.stringify(layout)
+    const run = async () => {
+      try {
+        await call(() => bindings.SaveLayout(new models.LayoutRequest({ ...ref, layout })))
+        if (active.value?.sessionId === ref.sessionId && layoutSnapshot.value === snapshot) {
+          lastLayoutSnapshot = snapshot
+          stopLayoutTimer()
+        }
+      } catch (reason) {
+        if (active.value?.sessionId === ref.sessionId) error.value = explanation(reason)
+      }
+    }
+    layoutQueue = layoutQueue.then(run, run)
+    await layoutQueue
   }
 
   function rememberScroll(key: string, pane: 'editorScroll' | 'previewScroll', scroll: number) {
     const tab = tabs.value.find(item => item.key === key)
-    if (tab) tab[pane] = scroll
+    if (tab) tab[pane] = nonNegative(scroll)
   }
 
   async function loadFolder(id: string, append = false) {
@@ -211,7 +334,8 @@ export const useWorkspace = defineStore('workspace', () => {
     states.set(key, makeEditorState(doc.text, doc.readOnly))
     tabs.value.push({
       key, path: doc.path, fileId: doc.fileId, base: doc, editSeq: 0, dirty: false,
-      mode: 'read', saving: false, missing: false, uncertain: false, editorScroll: 0, previewScroll: 0,
+      mode: 'read', saving: false, missing: false, uncertain: false, external: false,
+      editorScroll: 0, previewScroll: 0, cursor: 0, selectionAnchor: 0,
     })
     activeKey.value = key
     return tabs.value[tabs.value.length - 1]
@@ -238,6 +362,22 @@ export const useWorkspace = defineStore('workspace', () => {
     }, 2000))
   }
 
+  function scheduleAutoSave(tab: Tab) {
+    stopAutoTimer(tab.key)
+    if (!autoSave.value.enabled) return
+    const delay = Math.min(60, Math.max(2, autoSave.value.delaySeconds)) * 1000
+    autoTimers.set(tab.key, setTimeout(() => {
+      autoTimers.delete(tab.key)
+      void runAutoSave(tab)
+    }, delay))
+  }
+
+  async function runAutoSave(tab: Tab) {
+    if (!live(tab) || !autoSave.value.enabled) return
+    if (!tab.dirty || tab.saving || tab.disk || tab.missing || tab.uncertain || tab.base.readOnly || tab.pendingCell) return
+    await save(tab, '', true)
+  }
+
   async function putDraft(tab: Tab) {
     if (!live(tab) || !tab.dirty || tab.saving || tab.base.readOnly) return
     const ref = sessionRef()
@@ -254,16 +394,27 @@ export const useWorkspace = defineStore('workspace', () => {
 
   function updateEditor(tab: Tab, next: EditorState, changed: boolean) {
     if (!live(tab)) return
+    const previous = states.get(tab.key)?.selection.main
+    const selection = next.selection.main
     states.set(tab.key, next)
+    if (changed || previous?.head !== selection.head || previous?.anchor !== selection.anchor) {
+      tab.cursor = selection.head
+      tab.selectionAnchor = selection.anchor
+      scheduleLayout()
+    }
     if (!changed) return
+    tab.external = false
     tab.editSeq = ++editSequence
     tab.dirty = true
     scheduleDraft(tab)
+    scheduleAutoSave(tab)
   }
 
   function replaceBuffer(tab: Tab, value: string) {
-    const pos = state(tab)?.selection.main.head ?? 0
-    states.set(tab.key, makeEditorState(value, tab.base.readOnly, [], pos))
+    const next = makeEditorState(value, tab.base.readOnly, [], tab.cursor, tab.selectionAnchor)
+    tab.cursor = next.selection.main.head
+    tab.selectionAnchor = next.selection.main.anchor
+    states.set(tab.key, next)
   }
 
   function applyDisk(tab: Tab, doc: vault.Document) {
@@ -282,6 +433,7 @@ export const useWorkspace = defineStore('workspace', () => {
     } else {
       tab.base = doc
       replaceBuffer(tab, doc.text)
+      tab.external = true
       notice.value = 'Версия на диске изменилась. Заметка обновлена.'
     }
   }
@@ -338,7 +490,8 @@ export const useWorkspace = defineStore('workspace', () => {
     await Promise.all([checkDisk(), loadFolder(ref.rootId), ...openFolders.map(id => loadFolder(id))])
   }
 
-  async function save(tab: Tab, normalizeEol = ''): Promise<boolean> {
+  async function save(tab: Tab, normalizeEol = '', auto = false): Promise<boolean> {
+    if (!auto) stopAutoTimer(tab.key)
     if (tab.pendingCell) return false
     if (!tab.dirty) return true
     if (tab.saving || tab.disk || tab.missing || tab.uncertain || tab.base.readOnly) return false
@@ -346,7 +499,7 @@ export const useWorkspace = defineStore('workspace', () => {
     tab.error = undefined
     const request = {
       ...sessionRef(), fileId: tab.fileId, expectedRevision: tab.base.revision, text: text(tab),
-      editSeq: tab.editSeq, operationId: crypto.randomUUID(), normalizeEol,
+      editSeq: tab.editSeq, operationId: crypto.randomUUID(), normalizeEol, auto,
     }
     try {
       let receipt: app.SaveReceipt | undefined
@@ -372,9 +525,10 @@ export const useWorkspace = defineStore('workspace', () => {
         finalNewline: request.text.endsWith('\n'), eol: normalizeEol || tab.base.eol,
       }
       tab.dirty = tab.editSeq !== receipt.editSeq
+      tab.external = false
       tab.draftError = undefined
       if (!tab.dirty) stopTimer(tab.key)
-      git.observeAutoCommit(request.sessionId, request.operationId, tab.path, receipt.autoCommit)
+      git.observeAutoCommit(request.sessionId, request.operationId, tab.path, receipt.autoCommit, auto)
       return !tab.dirty
     } catch (reason) {
       if (!live(tab)) return false
@@ -387,13 +541,17 @@ export const useWorkspace = defineStore('workspace', () => {
     } finally {
       if (live(tab)) {
         tab.saving = false
-        if (tab.dirty) scheduleDraft(tab)
+        if (tab.dirty) {
+          scheduleDraft(tab)
+          scheduleAutoSave(tab)
+        }
       }
     }
   }
 
   async function discard(tab: Tab): Promise<boolean> {
     stopTimer(tab.key)
+    stopAutoTimer(tab.key)
     try {
       await call(() => bindings.DiscardBuffer({ ...sessionRef(), fileId: tab.fileId, editSeq: tab.editSeq }))
       // If the enclosing close or switch is cancelled, keep protecting the
@@ -404,7 +562,10 @@ export const useWorkspace = defineStore('workspace', () => {
       return true
     } catch (reason) {
       tab.error = explanation(reason)
-      if (tab.dirty) scheduleDraft(tab)
+      if (tab.dirty) {
+        scheduleDraft(tab)
+        scheduleAutoSave(tab)
+      }
       return false
     }
   }
@@ -412,11 +573,13 @@ export const useWorkspace = defineStore('workspace', () => {
   function resumeDrafts() {
     for (const tab of tabs.value) {
       if (tab.dirty && !timers.has(tab.key)) scheduleDraft(tab)
+      if (tab.dirty && !autoTimers.has(tab.key) && autoSave.value.enabled) scheduleAutoSave(tab)
     }
   }
 
   function closeTab(tab: Tab) {
     stopTimer(tab.key)
+    stopAutoTimer(tab.key)
     const index = tabs.value.findIndex(item => item.key === tab.key)
     if (index < 0) return
     tabs.value.splice(index, 1)
@@ -431,12 +594,15 @@ export const useWorkspace = defineStore('workspace', () => {
     tab.base = disk
     tab.fileId = disk.fileId
     tab.disk = undefined
+    tab.external = false
     tab.error = undefined
     tab.dirty = keepBuffer
     if (keepBuffer) {
       tab.editSeq = ++editSequence
       scheduleDraft(tab)
+      scheduleAutoSave(tab)
     } else {
+      stopAutoTimer(tab.key)
       replaceBuffer(tab, disk.text)
     }
   }
@@ -483,6 +649,7 @@ export const useWorkspace = defineStore('workspace', () => {
       tab.base = disk
       tab.fileId = disk.fileId
       tab.disk = undefined
+      tab.external = false
       if (tab.mode !== 'live') tab.mode = 'edit'
       editSequence = Math.max(editSequence, restored.draft.editSeq) + 1
       tab.editSeq = editSequence
@@ -493,6 +660,7 @@ export const useWorkspace = defineStore('workspace', () => {
       }
       replaceBuffer(tab, restored.draft.text)
       scheduleDraft(tab)
+      scheduleAutoSave(tab)
       return true
     } catch (reason) {
       if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
@@ -837,11 +1005,23 @@ export const useWorkspace = defineStore('workspace', () => {
     undoPrompt.value = undefined
   }
 
+  watch(layoutSnapshot, next => {
+    if (!active.value || switching.value || next === lastLayoutSnapshot) return
+    scheduleLayout()
+  })
+
+  watch(() => assistant.persistedQuestion, (next, previous) => {
+    if (!active.value || switching.value || assistant.sessionId !== active.value.sessionId) return
+    if (previous && next === '') void saveLayout()
+  })
+
   return {
     active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, switching, recovery,
-    journal, clipboard, undoPrompt,
-    sessionRef, clear, loadRecent, setWorkspace, loadFolder, openFile, state, text, updateEditor,
+    autoSave, journal, clipboard, undoPrompt,
+    sessionRef, clear, loadRecent, loadAutoSaveSettings, applyAutoSaveSettings, setWorkspace, loadFolder, openFile, state, text, updateEditor,
     save, checkDisk, reconcileAfterGit, discard, resumeDrafts, closeTab, useDisk, loadRecovery, loadJournal, restoreDraft, copy, saveLayout, rememberScroll,
+    tabStatus: (tab: Tab) => tabSaveStatus(tab),
+    statusLabel: (tab: Tab) => tabStatusLabel(tabSaveStatus(tab)),
     operationBlockers, previewDelete, renameNode, moveNode, deleteNode, copyToClipboard, previewMove, copyNode, duplicateNode, pasteInto,
     undoLast, undoEntry, acceptUndoPrompt, cancelUndoPrompt,
   }

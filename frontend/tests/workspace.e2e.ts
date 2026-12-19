@@ -558,7 +558,7 @@ test('restoring a draft keeps the active live preview mode', async ({ page }) =>
   await page.getByRole('button', { name: 'Восстановление' }).click()
   await page.getByRole('button', { name: 'Восстановить в редакторе' }).click()
   await expect(page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })).toContainText('Текст из черновика')
-  await expect(page.getByText('Есть правки', { exact: true })).toBeVisible()
+  await expect(page.getByText('Есть изменения', { exact: true })).toBeVisible()
 })
 
 test('restoring a draft checks changes made after the recovery list was loaded', async ({ page }) => {
@@ -650,7 +650,7 @@ test('T03 keeps newer input while the saved edit sequence is in flight', async (
   await source.press('Control+End')
   await page.keyboard.insertText(' и №2')
   await page.evaluate(() => { (window as unknown as MockWindow).atlas.finished = true })
-  await expect(page.getByText('Есть правки', { exact: true })).toBeVisible()
+  await expect(page.getByText('Есть изменения', { exact: true })).toBeVisible()
   await expect(source).toContainText('Правка №1 🌱 и №2')
   await expect.poll(() => page.evaluate(() => (window as unknown as MockWindow).atlas.drafts)).toContainEqual(
     '# Учебная база\n\nЛокальная заметка.\nПравка №1 🌱 и №2',

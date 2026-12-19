@@ -87,6 +87,263 @@ func TestSaveAutoCommitReceipt(t *testing.T) {
 	expectCode(t, a.GetOperation(OperationRequest{ref, req.OperationID}), "SESSION_CLOSED")
 }
 
+func setAutoCommitWindow(t *testing.T, a *App, window time.Duration) {
+	t.Helper()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.current == nil {
+		t.Fatal("session is closed")
+	}
+	a.current.autoCommitBatchWindow = window
+}
+
+func TestAutoCommitBatchesAutoSaves(t *testing.T) {
+	root := t.TempDir()
+	writeGitFixture(t, root, "note.md", "initial\n")
+	writeGitFixture(t, root, "other.md", "other\n")
+	a, ref, request := autoCommitWorkspace(t, root)
+	setAutoCommitWindow(t, a, 2*time.Second)
+	testGit(t, root, "add", "--", "note.md", "other.md")
+	testGit(t, root, "commit", "-m", "initial")
+	initial := testGit(t, root, "rev-parse", "HEAD")
+
+	first := request("note.md", "auto one\n", 1)
+	first.Auto = true
+	firstReceipt := require(t, a.SaveFile(first))
+	if firstReceipt.AutoCommit == nil || firstReceipt.AutoCommit.Status != "pending" {
+		t.Fatalf("batched save receipt: %+v", firstReceipt)
+	}
+	second := request("note.md", "auto two\n", 2)
+	second.Auto = true
+	require(t, a.SaveFile(second))
+	third := request("other.md", "other auto\n", 1)
+	third.Auto = true
+	require(t, a.SaveFile(third))
+
+	if got := awaitAutoCommit(t, a, third); got.Status != "committed" || got.OID == initial {
+		t.Fatalf("batch commit: %+v failure=%+v", got, got.Failure)
+	}
+	if count := testGit(t, root, "rev-list", "--count", "HEAD"); count != "2" {
+		t.Fatalf("batch produced %s commits", count)
+	}
+	if got := testGit(t, root, "show", "HEAD:note.md"); got != "auto two" {
+		t.Fatalf("note committed content: %q", got)
+	}
+	if got := testGit(t, root, "show", "HEAD:other.md"); got != "other auto" {
+		t.Fatalf("other committed content: %q", got)
+	}
+	for _, req := range []SaveRequest{first, second, third} {
+		op := require(t, a.GetOperation(OperationRequest{SessionRef: ref, OperationID: req.OperationID}))
+		if op.Receipt == nil || op.Receipt.AutoCommit == nil || op.Receipt.AutoCommit.Status != "committed" ||
+			op.Receipt.AutoCommit.OID != testGit(t, root, "rev-parse", "HEAD") {
+			t.Fatalf("batched receipt did not settle: %+v", op)
+		}
+	}
+}
+
+func TestExplicitSaveFlushesAutoCommitBatch(t *testing.T) {
+	root := t.TempDir()
+	writeGitFixture(t, root, "note.md", "initial\n")
+	writeGitFixture(t, root, "other.md", "other\n")
+	a, ref, request := autoCommitWorkspace(t, root)
+	setAutoCommitWindow(t, a, 5*time.Second)
+	testGit(t, root, "add", "--", "note.md", "other.md")
+	testGit(t, root, "commit", "-m", "initial")
+
+	batched := request("other.md", "other batched\n", 1)
+	batched.Auto = true
+	require(t, a.SaveFile(batched))
+	explicit := request("note.md", "explicit note\n", 1)
+	started := time.Now()
+	receipt := require(t, a.SaveFile(explicit))
+	if receipt.AutoCommit == nil || receipt.AutoCommit.Status != "pending" {
+		t.Fatalf("explicit receipt: %+v", receipt)
+	}
+	if got := awaitAutoCommit(t, a, explicit); got.Status != "committed" {
+		t.Fatalf("explicit flush: %+v", got)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("explicit save waited for the batch window: %s", elapsed)
+	}
+	if count := testGit(t, root, "rev-list", "--count", "HEAD"); count != "2" {
+		t.Fatalf("explicit flush produced %s commits", count)
+	}
+	if got := testGit(t, root, "show", "HEAD:note.md"); got != "explicit note" {
+		t.Fatalf("explicit content: %q", got)
+	}
+	if got := testGit(t, root, "show", "HEAD:other.md"); got != "other batched" {
+		t.Fatalf("batched content: %q", got)
+	}
+	op := require(t, a.GetOperation(OperationRequest{SessionRef: ref, OperationID: batched.OperationID}))
+	if op.Receipt == nil || op.Receipt.AutoCommit == nil || op.Receipt.AutoCommit.Status != "committed" {
+		t.Fatalf("old batch receipt: %+v", op)
+	}
+}
+
+func TestAutoCommitBatchSkipsStagedOrStaleWithoutRetry(t *testing.T) {
+	for _, scenario := range []string{"staged", "stale"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			writeGitFixture(t, root, "note.md", "initial\n")
+			a, _, request := autoCommitWorkspace(t, root)
+			setAutoCommitWindow(t, a, 300*time.Millisecond)
+			testGit(t, root, "add", "--", "note.md")
+			testGit(t, root, "commit", "-m", "initial")
+			initial := testGit(t, root, "rev-parse", "HEAD")
+			req := request("note.md", "saved before skip\n", 1)
+			req.Auto = true
+			require(t, a.SaveFile(req))
+			if scenario == "staged" {
+				writeGitFixture(t, root, "foreign.md", "foreign staged\n")
+				testGit(t, root, "add", "--", "foreign.md")
+			} else {
+				writeGitFixture(t, root, "note.md", "external write during window\n")
+			}
+			got := awaitAutoCommit(t, a, req)
+			if got.Status != "skipped" || got.Failure == nil {
+				t.Fatalf("expected skipped batch: %+v", got)
+			}
+			if scenario == "staged" && got.Failure.Code != "GIT_STAGED" {
+				t.Fatalf("staged failure: %+v", got.Failure)
+			}
+			if scenario == "stale" && got.Failure.Code != "GIT_PLAN_STALE" {
+				t.Fatalf("stale failure: %+v", got.Failure)
+			}
+			if testGit(t, root, "rev-parse", "HEAD") != initial {
+				t.Fatal("skipped batch created a commit")
+			}
+			if scenario == "staged" {
+				if staged := testGit(t, root, "diff", "--cached", "--name-only"); staged != "foreign.md" {
+					t.Fatalf("foreign staged entry changed: %q", staged)
+				}
+			} else if disk, err := os.ReadFile(filepath.Join(root, "note.md")); err != nil || string(disk) != "external write during window\n" {
+				t.Fatalf("external write lost: %q, %v", disk, err)
+			}
+			time.Sleep(600 * time.Millisecond)
+			if testGit(t, root, "rev-parse", "HEAD") != initial {
+				t.Fatal("batch retried automatically")
+			}
+		})
+	}
+}
+
+func TestAutoCommitBatchSkipsWhileGitBusy(t *testing.T) {
+	root := t.TempDir()
+	writeGitFixture(t, root, "note.md", "initial\n")
+	writeGitFixture(t, root, "other.md", "other\n")
+	a, opened, request := autoCommitWorkspace(t, root)
+	setAutoCommitWindow(t, a, 300*time.Millisecond)
+	testGit(t, root, "add", "--", "note.md", "other.md")
+	testGit(t, root, "commit", "-m", "initial")
+	initial := testGit(t, root, "rev-parse", "HEAD")
+	hooks := filepath.Join(root, ".git", "atlas-test-hooks")
+	if err := os.Mkdir(hooks, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeGitFixture(t, hooks, "pre-commit", "#!/bin/sh\n: > .git/hook-started\nwhile test ! -f .git/hook-release; do sleep 0.1; done\n")
+	explicit := request("note.md", "explicit while hook\n", 1)
+	require(t, a.SaveFile(explicit))
+	limit := time.Now().Add(8 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(root, ".git", "hook-started")); err == nil {
+			break
+		}
+		if time.Now().After(limit) {
+			t.Fatal("autocommit hook did not start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	batched := request("other.md", "auto while busy\n", 1)
+	batched.Auto = true
+	require(t, a.SaveFile(batched))
+	got := awaitAutoCommit(t, a, batched)
+	if got.Status != "skipped" || got.Failure == nil || got.Failure.Code != "GIT_BUSY" {
+		t.Fatalf("busy batch: %+v", got)
+	}
+	writeGitFixture(t, root, filepath.Join(".git", "hook-release"), "")
+	if committed := awaitAutoCommit(t, a, explicit); committed.Status != "committed" {
+		t.Fatalf("explicit commit after busy batch: %+v", committed)
+	}
+	if testGit(t, root, "rev-list", "--count", "HEAD") != "2" {
+		t.Fatal("busy batch was retried")
+	}
+	if head := testGit(t, root, "rev-parse", "HEAD"); head == initial {
+		t.Fatal("explicit commit missing")
+	}
+	if status := testGit(t, root, "status", "--porcelain=v1"); !strings.Contains(status, "other.md") {
+		// git show verifies whether other.md was committed; it must remain only on disk.
+		t.Fatalf("unexpected status after busy batch: %q", status)
+	}
+	if got := testGit(t, root, "show", "HEAD:other.md"); got != "other" {
+		t.Fatalf("busy batch committed after skip: %q", got)
+	}
+	_ = opened
+}
+
+func TestAutoCommitBatchDroppedOnClose(t *testing.T) {
+	root := t.TempDir()
+	writeGitFixture(t, root, "note.md", "initial\n")
+	a, ref, request := autoCommitWorkspace(t, root)
+	setAutoCommitWindow(t, a, 1*time.Second)
+	testGit(t, root, "add", "--", "note.md")
+	testGit(t, root, "commit", "-m", "initial")
+	initial := testGit(t, root, "rev-parse", "HEAD")
+	req := request("note.md", "saved before close\n", 1)
+	req.Auto = true
+	require(t, a.SaveFile(req))
+	pending := require(t, a.AutoCommitBatch(ref))
+	if !pending.Pending || len(pending.Paths) != 1 || pending.Paths[0] != "note.md" ||
+		pending.OperationID != req.OperationID || pending.Path != "note.md" {
+		t.Fatalf("pending batch: %+v", pending)
+	}
+	require(t, a.CloseVault(ref))
+	expectCode(t, a.GetOperation(OperationRequest{ref, req.OperationID}), "SESSION_CLOSED")
+	time.Sleep(1300 * time.Millisecond)
+	if testGit(t, root, "rev-parse", "HEAD") != initial || testGit(t, root, "rev-list", "--count", "HEAD") != "1" {
+		t.Fatal("closed session committed the pending batch")
+	}
+	if disk, err := os.ReadFile(filepath.Join(root, "note.md")); err != nil || string(disk) != "saved before close\n" {
+		t.Fatalf("saved file after closure: %q, %v", disk, err)
+	}
+	reopened := require(t, a.OpenRecent(RecentRequest{firstVaultID(t, a)})).Session
+	_ = reopened
+}
+
+func TestAutoCommitBatchFlush(t *testing.T) {
+	root := t.TempDir()
+	writeGitFixture(t, root, "note.md", "initial\n")
+	a, ref, request := autoCommitWorkspace(t, root)
+	setAutoCommitWindow(t, a, 5*time.Second)
+	testGit(t, root, "add", "--", "note.md")
+	testGit(t, root, "commit", "-m", "initial")
+	req := request("note.md", "flushed batch\n", 1)
+	req.Auto = true
+	require(t, a.SaveFile(req))
+	started := time.Now()
+	flushed := require(t, a.FlushAutoCommitBatch(ref))
+	if flushed.Pending || flushed.OperationID != req.OperationID || flushed.Path != "note.md" || len(flushed.Paths) != 1 {
+		t.Fatalf("flush status: %+v", flushed)
+	}
+	if got := awaitAutoCommit(t, a, req); got.Status != "committed" {
+		t.Fatalf("flushed commit: %+v", got)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("flush waited for the window: %s", elapsed)
+	}
+	if got := testGit(t, root, "show", "HEAD:note.md"); got != "flushed batch" {
+		t.Fatalf("flushed content: %q", got)
+	}
+}
+
+func firstVaultID(t *testing.T, a *App) string {
+	t.Helper()
+	recent := require(t, a.RecentProfiles())
+	if len(recent) == 0 {
+		t.Fatal("recent profile missing")
+	}
+	return recent[0].VaultID
+}
+
 func TestSaveAutoCommitConcurrency(t *testing.T) {
 	root := t.TempDir()
 	writeGitFixture(t, root, "note.md", "initial\n")

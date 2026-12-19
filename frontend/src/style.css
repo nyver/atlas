@@ -184,6 +184,10 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .tab.active-tab { background: white; color: var(--accent); box-shadow: inset 0 2px var(--accent); }
 .close-tab { font-size: 17px; color: var(--muted); }
 .dirty-dot { display: inline-block; border-radius: 50%; width: 7px; height: 7px; margin-left: 7px; background: var(--accent); }
+.save-state { display: inline-block; margin-left: 6px; font-size: 12px; line-height: 1; }
+.save-state.saved { color: #2c7a4b; }
+.save-state.modified { color: var(--accent); }
+.save-state.external { color: #b94a36; font-weight: 700; }
 .document-toolbar { min-height: 54px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 17px; border-bottom: 1px solid var(--border); }
 .document-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }

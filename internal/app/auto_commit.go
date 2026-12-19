@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 )
 
 const autoCommitTimeout = 30 * time.Second
+
+var autoCommitBatchWindow = 60 * time.Second
 
 type AutoCommitStatus struct {
 	Status  string   `json:"status"`
@@ -25,6 +28,13 @@ type AutoCommitEvent struct {
 	OperationID string           `json:"operationId,omitempty"`
 	Path        string           `json:"path"`
 	Outcome     AutoCommitStatus `json:"outcome"`
+}
+
+type AutoCommitBatchStatus struct {
+	Pending     bool     `json:"pending"`
+	Paths       []string `json:"paths"`
+	OperationID string   `json:"operationId,omitempty"`
+	Path        string   `json:"path,omitempty"`
 }
 
 type SaveReceipt struct {
@@ -49,6 +59,22 @@ type autoCommitRequest struct {
 	at       time.Time
 	template string
 	attempt  *autoCommitAttempt
+}
+
+type autoCommitBatchEntry struct {
+	path     string
+	revision string
+}
+
+type autoCommitBatch struct {
+	entries     map[string]autoCommitBatchEntry
+	primaryID   string
+	primaryPath string
+	at          time.Time
+	template    string
+	timer       *time.Timer
+	done        chan struct{}
+	attempts    []*autoCommitAttempt
 }
 
 func (s *active) saveReceipt(receipt vault.Receipt, id string) SaveReceipt {
@@ -105,7 +131,8 @@ func (a *App) SaveFile(req SaveRequest) Result[SaveReceipt] {
 			return result(SaveReceipt{}, err)
 		}
 		file, _ := s.vault.GitFilePath(req.FileID)
-		if task := s.gitTask; task != nil && task.autoPath != "" && strings.EqualFold(task.autoPath, file) {
+		if task := s.gitTask; task != nil && task.autoPath != "" &&
+			(strings.EqualFold(task.autoPath, file) || task.autoPaths[strings.ToLower(file)]) {
 			a.mu.Unlock()
 			select {
 			case <-task.done:
@@ -122,7 +149,7 @@ func (a *App) SaveFile(req SaveRequest) Result[SaveReceipt] {
 				receipt.IndexState = "queued"
 			}
 			if receipt.Revision != req.ExpectedRevision {
-				a.startAutoCommit(s, req.OperationID, file, receipt.Revision, savedAt)
+				a.startAutoCommit(s, req.OperationID, file, receipt.Revision, savedAt, req.Auto)
 			}
 		}
 		out := s.saveReceipt(receipt, req.OperationID)
@@ -144,7 +171,7 @@ func (a *App) GetOperation(req OperationRequest) Result[SaveOperation] {
 }
 
 // startAutoCommit reserves the session's Git slot while a save holds App.mu.
-func (a *App) startAutoCommit(s *active, id, file, revision string, savedAt time.Time) {
+func (a *App) startAutoCommit(s *active, id, file, revision string, savedAt time.Time, auto bool) {
 	settings, err := s.git.AutoCommitSettings()
 	if err == nil && !settings.AutoCommit && !settings.AutoCommitAll {
 		return
@@ -162,10 +189,46 @@ func (a *App) startAutoCommit(s *active, id, file, revision string, savedAt time
 	attempt := &autoCommitAttempt{}
 	s.autoCommits[id] = attempt
 	if err == nil && settings.AutoCommitAll {
+		attempt.result = AutoCommitStatus{Status: "pending"}
 		a.scheduleAllAutoCommit(s, autoCommitRequest{
 			id: id, roots: []string{file}, primary: file, at: savedAt, template: settings.AutoCommitTemplate, attempt: attempt,
 		}, settings, nil)
 		return
+	}
+	if auto {
+		switch {
+		case err != nil:
+		case file == "":
+			err = gitversion.ErrDirty
+		case !settings.Available:
+			err = gitversion.ErrUnavailable
+		}
+		if err != nil {
+			attempt.result = failedAutoCommit(err, false)
+			a.emitAutoCommit(s, AutoCommitEvent{SessionID: s.id, OperationID: id, Path: file, Outcome: attempt.result})
+			return
+		}
+		if s.autoBatch == nil {
+			s.autoBatch = &autoCommitBatch{entries: map[string]autoCommitBatchEntry{}, done: make(chan struct{})}
+		}
+		batch := s.autoBatch
+		batch.entries[strings.ToLower(file)] = autoCommitBatchEntry{path: file, revision: revision}
+		batch.primaryID, batch.primaryPath, batch.at = id, file, savedAt
+		batch.template = settings.AutoCommitTemplate
+		attempt.result = AutoCommitStatus{Status: "pending"}
+		attempt.done = batch.done
+		batch.attempts = append(batch.attempts, attempt)
+		a.resetAutoCommitBatchTimerLocked(s, batch)
+		return
+	}
+	var oldBatch *autoCommitBatch
+	if s.autoBatch != nil {
+		oldBatch = s.autoBatch
+		if oldBatch.timer != nil {
+			oldBatch.timer.Stop()
+			oldBatch.timer = nil
+		}
+		s.autoBatch = nil
 	}
 	switch {
 	case err != nil:
@@ -177,16 +240,110 @@ func (a *App) startAutoCommit(s *active, id, file, revision string, savedAt time
 		err = gitversion.ErrBusy
 	}
 	if err != nil {
-		attempt.result = failedAutoCommit(err, false)
-		a.emitAutoCommit(s, AutoCommitEvent{SessionID: s.id, OperationID: id, Path: file, Outcome: attempt.result})
+		result := failedAutoCommit(err, false)
+		if oldBatch != nil {
+			for _, attempt := range oldBatch.attempts {
+				attempt.result = result
+			}
+			close(oldBatch.done)
+		}
+		attempt.result = result
+		a.emitAutoCommit(s, AutoCommitEvent{SessionID: s.id, OperationID: id, Path: file, Outcome: result})
+		return
+	}
+	revisions := make(map[string]string)
+	if oldBatch != nil {
+		for _, entry := range oldBatch.entries {
+			revisions[entry.path] = entry.revision
+		}
+	}
+	if file != "" {
+		revisions[file] = revision
+	}
+	a.startRevisedAutoTaskLocked(s, id, file, settings.AutoCommitTemplate, savedAt, revisions, attempt, oldBatch)
+}
+
+func (a *App) resetAutoCommitBatchTimerLocked(s *active, batch *autoCommitBatch) {
+	if batch.timer != nil {
+		batch.timer.Stop()
+	}
+	delay := s.autoCommitBatchWindow
+	if delay <= 0 {
+		delay = autoCommitBatchWindow
+	}
+	batch.timer = time.AfterFunc(delay, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.fireAutoCommitBatchLocked(s, batch)
+	})
+}
+
+// fireAutoCommitBatchLocked commits or skips the pending batch exactly once.
+// App.mu must be held.
+func (a *App) fireAutoCommitBatchLocked(s *active, batch *autoCommitBatch) {
+	if a.current != s || s.ctx.Err() != nil || s.autoBatch != batch {
+		return
+	}
+	s.autoBatch = nil
+	if batch.timer != nil {
+		batch.timer.Stop()
+		batch.timer = nil
+	}
+	if len(batch.entries) == 0 {
+		a.resolveAutoBatchLocked(s, batch, failedAutoCommit(gitversion.ErrAutoCommitNoChanges, false))
+		return
+	}
+	if s.gitTask != nil {
+		a.resolveAutoBatchLocked(s, batch, failedAutoCommit(gitversion.ErrBusy, false))
+		return
+	}
+	if s.gitUnsafe {
+		a.resolveAutoBatchLocked(s, batch, failedAutoCommit(gitversion.ErrUncertain, false))
+		return
+	}
+	revisions := make(map[string]string, len(batch.entries))
+	for _, entry := range batch.entries {
+		revisions[entry.path] = entry.revision
+	}
+	a.startRevisedAutoTaskLocked(s, batch.primaryID, batch.primaryPath, batch.template, batch.at, revisions, nil, batch)
+}
+
+func (a *App) resolveAutoBatchLocked(s *active, batch *autoCommitBatch, result AutoCommitStatus) {
+	for _, attempt := range batch.attempts {
+		attempt.result = result
+	}
+	close(batch.done)
+	a.emitAutoCommit(s, AutoCommitEvent{SessionID: s.id, OperationID: batch.primaryID, Path: batch.primaryPath, Outcome: result})
+}
+
+func (a *App) startRevisedAutoTaskLocked(s *active, id, primary, template string, at time.Time, revisions map[string]string, attempt *autoCommitAttempt, pendingBatch *autoCommitBatch) {
+	if a.current != s || s.ctx.Err() != nil {
+		result := failedAutoCommit(context.Canceled, false)
+		if attempt != nil {
+			attempt.result = result
+		}
+		if pendingBatch != nil {
+			for _, old := range pendingBatch.attempts {
+				old.result = result
+			}
+			close(pendingBatch.done)
+		}
+		a.emitAutoCommit(s, AutoCommitEvent{SessionID: s.id, OperationID: id, Path: primary, Outcome: result})
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, autoCommitTimeout)
-	task := &gitTask{id: id, done: make(chan struct{}), cancel: cancel, autoPath: file}
-	attempt.done, s.gitTask = task.done, task
+	task := &gitTask{id: id, done: make(chan struct{}), cancel: cancel, autoPath: primary, autoPaths: make(map[string]bool, len(revisions))}
+	for path := range revisions {
+		task.autoPaths[strings.ToLower(path)] = true
+	}
+	if attempt != nil {
+		attempt.result = AutoCommitStatus{Status: "pending"}
+		attempt.done = task.done
+	}
+	s.gitTask = task
 	publisher := s.publishAutoCommit
 	go func() {
-		value, err := s.git.AutoCommit(ctx, file, revision, settings.AutoCommitTemplate, savedAt)
+		value, err := s.git.AutoCommitRevisions(ctx, revisions, primary, template, at)
 		cancel()
 		var result AutoCommitStatus
 		if err == nil {
@@ -194,9 +351,17 @@ func (a *App) startAutoCommit(s *active, id, file, revision string, savedAt time
 		} else {
 			result = failedAutoCommit(err, value.Staged)
 		}
-		attempt.result = result
+		if attempt != nil {
+			attempt.result = result
+		}
+		if pendingBatch != nil {
+			for _, old := range pendingBatch.attempts {
+				old.result = result
+			}
+			close(pendingBatch.done)
+		}
 		if publisher != nil {
-			publisher(AutoCommitEvent{SessionID: s.id, OperationID: id, Path: file, Outcome: result})
+			publisher(AutoCommitEvent{SessionID: s.id, OperationID: id, Path: primary, Outcome: result})
 		}
 		// Stop can wait with App.mu held. Publish the outcome before releasing it.
 		close(task.done)
@@ -207,6 +372,40 @@ func (a *App) startAutoCommit(s *active, id, file, revision string, savedAt time
 		a.startNextAutoCommitLocked(s)
 		a.mu.Unlock()
 	}()
+}
+
+func (a *App) AutoCommitBatch(ref SessionRef) Result[AutoCommitBatchStatus] {
+	return within(a, ref, func(s *active) (AutoCommitBatchStatus, error) {
+		status := AutoCommitBatchStatus{Paths: []string{}}
+		batch := s.autoBatch
+		if batch == nil || len(batch.entries) == 0 {
+			return status, nil
+		}
+		status.Pending = true
+		for _, entry := range batch.entries {
+			status.Paths = append(status.Paths, entry.path)
+		}
+		slices.Sort(status.Paths)
+		status.OperationID, status.Path = batch.primaryID, batch.primaryPath
+		return status, nil
+	})
+}
+
+func (a *App) FlushAutoCommitBatch(ref SessionRef) Result[AutoCommitBatchStatus] {
+	return within(a, ref, func(s *active) (AutoCommitBatchStatus, error) {
+		status := AutoCommitBatchStatus{Paths: []string{}}
+		batch := s.autoBatch
+		if batch == nil {
+			return status, nil
+		}
+		for _, entry := range batch.entries {
+			status.Paths = append(status.Paths, entry.path)
+		}
+		slices.Sort(status.Paths)
+		status.OperationID, status.Path = batch.primaryID, batch.primaryPath
+		a.fireAutoCommitBatchLocked(s, batch)
+		return status, nil
+	})
 }
 
 // scheduleVaultAutoCommit is called for successful vault mutations while
