@@ -485,9 +485,15 @@ async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
       <label v-if="mode === 'generate'">Тип документа
         <select v-model="docType">
           <option value="hld">HLD</option>
+          <option value="lld">LLD</option>
           <option value="adr">ADR</option>
+          <option value="rfc">RFC</option>
           <option value="api">Спецификация API</option>
+          <option value="spec">Функциональная спецификация</option>
           <option value="requirements">Технические требования</option>
+          <option value="data-model">Модель данных</option>
+          <option value="glossary">Глоссарий терминов</option>
+          <option value="faq">FAQ</option>
         </select>
       </label>
       <label v-if="commands.length || commandId">Команда

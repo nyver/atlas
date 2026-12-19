@@ -27,7 +27,7 @@ export const useAssistant = defineStore('assistant', () => {
   const overview = ref(false)
   const mode = ref<TaskMode>('question')
   const engine = ref<'mermaid' | 'plantuml'>('mermaid')
-  const docType = ref<'hld' | 'adr' | 'api' | 'requirements'>('hld')
+  const docType = ref<'hld' | 'lld' | 'adr' | 'rfc' | 'api' | 'spec' | 'requirements' | 'data-model' | 'glossary' | 'faq'>('hld')
   const commandId = ref('')
   const commands = ref<assistant.CommandView[]>([])
   const commandsError = ref('')

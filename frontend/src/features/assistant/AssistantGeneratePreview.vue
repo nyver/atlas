@@ -7,7 +7,10 @@ const props = defineProps<{ sessionId: string; requestId: string; document: assi
 const emit = defineEmits<{ generated: [node: vault.Node] }>()
 const workspace = useWorkspace()
 
-const typeNames: Record<string, string> = { hld: 'HLD', adr: 'ADR', api: 'Спецификация API', requirements: 'Технические требования' }
+const typeNames: Record<string, string> = {
+  hld: 'HLD', lld: 'LLD', adr: 'ADR', rfc: 'RFC', api: 'Спецификация API', spec: 'Функциональная спецификация',
+  requirements: 'Технические требования', 'data-model': 'Модель данных', glossary: 'Глоссарий терминов', faq: 'FAQ',
+}
 const name = ref(typeNames[props.document.type] ?? 'Новый документ')
 const folderId = ref('')
 const folders = ref<{ id: string; path: string }[]>([])
