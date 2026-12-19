@@ -76,6 +76,11 @@ func runGit[T any](a *App, req JobRequest, prepare func(*active) (func(context.C
 	close(task.done)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	defer func() {
+		if s.gitTask == nil {
+			a.startNextAutoCommitLocked(s)
+		}
+	}()
 	if a.current != s || s.ctx.Err() != nil {
 		return result(empty, errClosed)
 	}
@@ -138,12 +143,13 @@ func (a *App) SetGitRemote(req GitRemoteRequest) Result[gitversion.Settings] {
 type GitAutoCommitRequest struct {
 	JobRequest
 	Enabled  bool   `json:"enabled"`
+	All      bool   `json:"all"`
 	Template string `json:"template"`
 }
 
 func (a *App) SetGitAutoCommit(req GitAutoCommitRequest) Result[gitversion.Settings] {
 	return gitCommand(a, req.JobRequest, func(ctx context.Context, git *gitversion.Repository) (gitversion.Settings, error) {
-		return git.SetAutoCommit(ctx, req.Enabled, req.Template)
+		return git.SetAutoCommit(ctx, req.Enabled, req.All, req.Template)
 	})
 }
 
@@ -256,8 +262,11 @@ func (a *App) GitRestore(req GitShowRequest) Result[vault.Node] {
 			return vault.Node{}, err
 		}
 		node, err := s.vault.RestoreVersion(s.ctx, source.Value.path, source.Value.raw)
-		if err == nil && s.index != nil {
-			s.index.Notify(node.Path)
+		if err == nil {
+			if s.index != nil {
+				s.index.Notify(node.Path)
+			}
+			a.scheduleVaultAutoCommit(s, node.Path, node.Path)
 		}
 		return node, err
 	})

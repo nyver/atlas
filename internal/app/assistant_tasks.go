@@ -65,8 +65,16 @@ func (a *App) ApplyEdit(req ApplyEditRequest) Result[[]EditApplyResult] {
 			return nil, err
 		}
 		results := make([]EditApplyResult, 0, len(edits))
+		var applied []string
 		for _, edit := range edits {
-			results = append(results, applyOneEdit(s, edit))
+			result := applyOneEdit(s, edit)
+			results = append(results, result)
+			if result.Status == "applied" {
+				applied = append(applied, result.Path)
+			}
+		}
+		if len(applied) != 0 {
+			a.scheduleVaultAutoCommit(s, applied[0], applied...)
 		}
 		return results, nil
 	})
@@ -149,6 +157,7 @@ func (a *App) ConfirmGenerate(req GenerateConfirmRequest) Result[GenerateConfirm
 		if s.index != nil {
 			s.index.Notify(node.Path)
 		}
+		a.scheduleVaultAutoCommit(s, node.Path, node.Path)
 		return GenerateConfirmResponse{Node: node, Revision: receipt.Revision}, nil
 	})
 }

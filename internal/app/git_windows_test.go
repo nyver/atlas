@@ -82,8 +82,8 @@ func TestGitAutoCommitProfile(t *testing.T) {
 	}
 	const template = "{file} — {date}"
 	require(t, a.SetGitRemote(GitRemoteRequest{job(), true}))
-	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, template}))
-	expectCode(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, "{bad}"}), "GIT_TEMPLATE_SYNTAX")
+	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, false, template}))
+	expectCode(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, false, "{bad}"}), "GIT_TEMPLATE_SYNTAX")
 	if got := require(t, a.PreviewGitAutoCommit(GitTemplateRequest{ref, template})); got.Message != "Проект.md — 2026-12-17" {
 		t.Fatal(got)
 	}
@@ -101,20 +101,42 @@ func TestGitAutoCommitProfile(t *testing.T) {
 	if actual := require(t, a.GitSettings(ref)); !actual.AutoCommit || !actual.Remote || actual.AutoCommitTemplate != template {
 		t.Fatal(actual)
 	}
-	if actual := require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), false, template})); actual.AutoCommit {
+	if actual := require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), false, false, template})); actual.AutoCommit {
 		t.Fatal(actual)
 	}
-	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, template}))
+	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, false, template}))
 	require(t, a.TrustRepository(GitTrustRequest{job(), root, false}))
 	if actual := require(t, a.TrustRepository(GitTrustRequest{job(), root, true})); actual.AutoCommit || actual.AutoCommitTemplate != gitversion.DefaultAutoCommitTemplate {
 		t.Fatal(actual)
 	}
-	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, template}))
+	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, false, template}))
 	if err := os.Rename(filepath.Join(root, ".git"), filepath.Join(root, "old-repo")); err != nil {
 		t.Fatal(err)
 	}
 	if actual := require(t, a.InitRepository(GitInitRequest{job(), root, "main"})); actual.AutoCommit || actual.AutoCommitTemplate != gitversion.DefaultAutoCommitTemplate {
 		t.Fatal(actual)
+	}
+}
+
+func TestGitAutoCommitAllProfile(t *testing.T) {
+	root := t.TempDir()
+	a, _, job := openGit(t, root, false)
+	require(t, a.InitRepository(GitInitRequest{job(), root, "main"}))
+	gitIdentity(t, root)
+	const template = "{file} - {date}"
+	settings := require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, true, template}))
+	if settings.AutoCommit || !settings.AutoCommitAll || settings.AutoCommitTemplate != template {
+		t.Fatalf("all-mode settings: %+v", settings)
+	}
+	settings = require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, false, template}))
+	if !settings.AutoCommit || settings.AutoCommitAll {
+		t.Fatalf("save-only settings: %+v", settings)
+	}
+	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), false, true, template}))
+	require(t, a.TrustRepository(GitTrustRequest{job(), root, false}))
+	if actual := require(t, a.TrustRepository(GitTrustRequest{job(), root, true})); actual.AutoCommit || actual.AutoCommitAll ||
+		actual.AutoCommitTemplate != gitversion.DefaultAutoCommitTemplate {
+		t.Fatalf("trust reset kept auto-commit: %+v", actual)
 	}
 }
 

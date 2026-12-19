@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { autoCommitOutcome, bindings, call, type AutoCommitOutcome, type gitversion } from '../../bridge'
+import { autoCommitOutcome, bindings, call, type AutoCommitEvent, type AutoCommitOutcome, type gitversion } from '../../bridge'
 
 export const useGit = defineStore('git', () => {
   const sessionId = ref('')
@@ -74,6 +74,16 @@ export const useGit = defineStore('git', () => {
     })
   }
 
+  function receiveAutoCommit(event: AutoCommitEvent) {
+    if (sessionId.value !== event.sessionId) return
+    autoCommit.value = { file: event.path, outcome: event.outcome }
+    if (event.outcome.status !== 'pending') {
+      if (event.outcome.status === 'committed' || (event.outcome.staged && event.outcome.status !== 'uncertain')) {
+        refreshing = refreshAfterAutoCommit(event.sessionId)
+      }
+    }
+  }
+
   async function trackAutoCommit(id: string, operationId: string, file: string, signal: AbortSignal): Promise<boolean> {
     for (let elapsed = 0; elapsed < 37_000 && !signal.aborted; elapsed += 250) {
       await new Promise<void>(resolve => setTimeout(resolve, 250))
@@ -115,5 +125,5 @@ export const useGit = defineStore('git', () => {
     return done
   }
 
-  return { settings, status, commit, sync, autoCommit, autoCommitJob, autoCommitLabel, bind, ready, observeAutoCommit, finishAutoCommit }
+  return { settings, status, commit, sync, autoCommit, autoCommitJob, autoCommitLabel, bind, ready, observeAutoCommit, receiveAutoCommit, finishAutoCommit }
 })

@@ -4500,6 +4500,7 @@ export namespace gitversion {
 	    initBranch: string;
 	    readOnly: boolean;
 	    autoCommit: boolean;
+	    autoCommitAll: boolean;
 	    autoCommitTemplate: string;
 	
 	    static createFrom(source: any = {}) {
@@ -4517,6 +4518,7 @@ export namespace gitversion {
 	        this.initBranch = source["initBranch"];
 	        this.readOnly = source["readOnly"];
 	        this.autoCommit = source["autoCommit"];
+	        this.autoCommitAll = source["autoCommitAll"];
 	        this.autoCommitTemplate = source["autoCommitTemplate"];
 	    }
 	}

@@ -21,6 +21,7 @@ const selected = ref<string[]>([])
 const message = ref('')
 const defaultTemplate = '{date} {time}'
 const autoEnabled = ref(false)
+const autoAll = ref(false)
 const autoTemplate = ref(defaultTemplate)
 const autoPreview = ref('')
 const autoTemplateError = ref('')
@@ -40,6 +41,7 @@ const omittedImages = computed(() => unstaged.value.filter(change => !selected.v
   /\.(svg|png|jpe?g|gif|webp)$/i.test(change.path)))
 const locked = computed(() => !!pending.value || !!commit.value || !!sync.value || !!setup.value)
 const autoChanged = computed(() => autoEnabled.value !== !!settings.value?.autoCommit ||
+  autoAll.value !== !!settings.value?.autoCommitAll ||
   autoTemplate.value !== (settings.value?.autoCommitTemplate ?? defaultTemplate))
 const syncLabels = { fetch: 'Fetch', pull: 'Pull', push: 'Push' } as const
 let alive = true
@@ -47,11 +49,17 @@ let previous: HTMLElement | null = null
 
 type Job = { sessionId: string; jobId: string }
 
-watch([() => settings.value?.autoCommit, () => settings.value?.autoCommitTemplate, () => settings.value?.trusted],
-  ([enabled, template]) => {
+watch([() => settings.value?.autoCommit, () => settings.value?.autoCommitAll,
+  () => settings.value?.autoCommitTemplate, () => settings.value?.trusted],
+  ([enabled, all, template]) => {
     autoEnabled.value = !!enabled
+    autoAll.value = !!all
     autoTemplate.value = template || defaultTemplate
   }, { immediate: true })
+
+watch(autoAll, all => {
+  if (all) autoEnabled.value = false
+})
 
 watch([autoTemplate, () => settings.value?.trusted && !!settings.value?.autoCommitTemplate], ([template, ready], _, onCleanup) => {
   autoPreview.value = ''
@@ -78,7 +86,9 @@ watch(() => autoCommit.value?.outcome.oid, oid => {
 
 function saveAutoCommit() {
   void run(async job => {
-    const saved = await call(() => bindings.SetGitAutoCommit({ ...job, enabled: autoEnabled.value, template: autoTemplate.value }))
+    const saved = await call(() => bindings.SetGitAutoCommit({
+      ...job, enabled: autoEnabled.value, all: autoAll.value, template: autoTemplate.value,
+    }))
     if (alive) settings.value = saved
   })
 }
@@ -356,7 +366,9 @@ onBeforeUnmount(() => {
         </div>
         <form class="git-section git-form git-auto-form" aria-label="Автокоммит" @submit.prevent="saveAutoCommit">
           <h3>Автокоммит</h3>
-          <label class="git-checkbox"><input v-model="autoEnabled" type="checkbox" :disabled="locked || !!autoCommitJob"> Коммитить при сохранении</label>
+          <label class="git-checkbox"><input v-model="autoEnabled" type="checkbox" :disabled="locked || !!autoCommitJob || autoAll"> Коммитить при сохранении</label>
+          <label class="git-checkbox"><input v-model="autoAll" type="checkbox" :disabled="locked || !!autoCommitJob"> Коммитить любые изменения</label>
+          <p class="git-help">Любые изменения, внесённые в Атласе: сохранение, создание, перемещение, копирование, удаление, отмена, генерация и правки ассистента, импорт изображений и восстановление версии.</p>
           <label for="git-auto-template">Шаблон сообщения автокоммита</label>
           <textarea
             id="git-auto-template" v-model="autoTemplate" rows="2" :disabled="locked || !!autoCommitJob"

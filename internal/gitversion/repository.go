@@ -49,6 +49,7 @@ type Settings struct {
 	InitBranch         string `json:"initBranch"`
 	ReadOnly           bool   `json:"readOnly"`
 	AutoCommit         bool   `json:"autoCommit"`
+	AutoCommitAll      bool   `json:"autoCommitAll"`
 	AutoCommitTemplate string `json:"autoCommitTemplate"`
 	gitID              string
 }
@@ -59,6 +60,7 @@ type preferences struct {
 	GitID              string `json:"gitId"`
 	Remote             bool   `json:"remoteEnabled"`
 	AutoCommit         bool   `json:"autoCommit,omitempty"`
+	AutoCommitAll      bool   `json:"autoCommitAll,omitempty"`
 	AutoCommitTemplate string `json:"autoCommitTemplate,omitempty"`
 }
 
@@ -139,6 +141,7 @@ func (r *Repository) Settings() (Settings, error) {
 	state.Remote = state.Trusted && pref.Remote
 	if state.Trusted {
 		state.AutoCommit = pref.AutoCommit
+		state.AutoCommitAll = pref.AutoCommitAll
 		if pref.AutoCommitTemplate != "" {
 			state.AutoCommitTemplate = pref.AutoCommitTemplate
 		}
@@ -146,7 +149,7 @@ func (r *Repository) Settings() (Settings, error) {
 	return state, nil
 }
 
-func (r *Repository) SetAutoCommit(ctx context.Context, enabled bool, template string) (Settings, error) {
+func (r *Repository) SetAutoCommit(ctx context.Context, enabled, all bool, template string) (Settings, error) {
 	state, err := r.Settings()
 	if err != nil {
 		return Settings{}, err
@@ -157,10 +160,13 @@ func (r *Repository) SetAutoCommit(ctx context.Context, enabled bool, template s
 	if _, err := PreviewAutoCommit(template); err != nil {
 		return Settings{}, err
 	}
-	if enabled {
+	if enabled || all {
 		if err := r.verifyTop(ctx, state.gitID); err != nil {
 			return Settings{}, err
 		}
+	}
+	if all {
+		enabled = false
 	}
 	pref, err := r.preferences()
 	if err != nil {
@@ -173,7 +179,7 @@ func (r *Repository) SetAutoCommit(ctx context.Context, enabled bool, template s
 	if checked.gitID != state.gitID || !checked.Trusted || pref.RootID != r.rootID || pref.GitID != state.gitID {
 		return Settings{}, ErrStale
 	}
-	pref.AutoCommit, pref.AutoCommitTemplate = enabled, template
+	pref.AutoCommit, pref.AutoCommitAll, pref.AutoCommitTemplate = enabled, all, template
 	if err := vault.WriteJSON(r.preferencesPath(), pref); err != nil {
 		return Settings{}, err
 	}
@@ -182,7 +188,7 @@ func (r *Repository) SetAutoCommit(ctx context.Context, enabled bool, template s
 
 func (r *Repository) AutoCommitSettings() (Settings, error) {
 	pref, err := r.preferences()
-	if err != nil || !pref.AutoCommit {
+	if err != nil || (!pref.AutoCommit && !pref.AutoCommitAll) {
 		return Settings{}, err
 	}
 	return r.Settings()

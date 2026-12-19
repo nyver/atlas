@@ -3,9 +3,12 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"atlas/internal/assistant"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
@@ -16,7 +19,7 @@ func autoCommitWorkspace(t *testing.T, root string) (*App, SessionRef, func(stri
 	ref := SessionRef{opened.SessionID}
 	settings := require(t, a.InitRepository(GitInitRequest{job(), root, "main"}))
 	gitIdentity(t, root)
-	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, "{file} — {date}"}))
+	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), true, false, "{file} — {date}"}))
 	if !settings.Trusted {
 		t.Fatal(settings)
 	}
@@ -166,5 +169,143 @@ func TestSaveAutoCommitTimeoutAndClose(t *testing.T) {
 	require(t, a.CloseVault(ref))
 	if got, err := os.ReadFile(filepath.Join(root, "note.md")); err != nil || string(got) != "saved again\n" {
 		t.Fatalf("saved file after closure: %q, %v", got, err)
+	}
+}
+
+func openAllAutoCommit(t *testing.T, root string, fts bool, configure func(*App)) (*App, *SessionInfo, func() JobRequest, chan AutoCommitEvent) {
+	t.Helper()
+	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, fts)
+	t.Cleanup(func() { Shutdown(a) })
+	if configure != nil {
+		configure(a)
+	}
+	events := make(chan AutoCommitEvent, 64)
+	SetAutoCommitPublisher(a, func(event AutoCommitEvent) { events <- event })
+	opened := require(t, a.ChooseVault(ChooseRequest{})).Session
+	ref := SessionRef{opened.SessionID}
+	if !require(t, a.GitSettings(ref)).Available {
+		t.Skip("Git for Windows unavailable")
+	}
+	job := func() JobRequest { return JobRequest{SessionRef{opened.SessionID}, uuid.NewString()} }
+	require(t, a.InitRepository(GitInitRequest{job(), root, "main"}))
+	gitIdentity(t, root)
+	require(t, a.SetGitAutoCommit(GitAutoCommitRequest{job(), false, true, "{file} - {date}"}))
+	return a, opened, job, events
+}
+
+func awaitAutoCommitEvent(t *testing.T, events <-chan AutoCommitEvent) AutoCommitEvent {
+	t.Helper()
+	select {
+	case event := <-events:
+		return event
+	case <-time.After(20 * time.Second):
+		t.Fatal("auto-commit event did not arrive")
+		return AutoCommitEvent{}
+	}
+}
+
+func gitTreeHas(t *testing.T, root, path string) bool {
+	t.Helper()
+	for _, entry := range strings.Split(testGit(t, root, "ls-tree", "-r", "--name-only", "-z", "HEAD"), "\x00") {
+		if entry == path {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAutoCommitAllQueuesOperations(t *testing.T) {
+	root := t.TempDir()
+	a, opened, _, events := openAllAutoCommit(t, root, false, nil)
+	ref := SessionRef{opened.SessionID}
+	hooks := filepath.Join(root, ".git", "atlas-test-hooks")
+	if err := os.Mkdir(hooks, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeGitFixture(t, hooks, "pre-commit", "#!/bin/sh\n: > .git/hook-started\nwhile test ! -f .git/hook-release; do sleep 0.1; done\n")
+	require(t, a.CreateNote(CreateRequest{ref, vault.CreateInput{ParentID: opened.RootID, Name: "one", OperationID: uuid.NewString()}}))
+	limit := time.Now().Add(8 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(root, ".git", "hook-started")); err == nil {
+			break
+		}
+		if time.Now().After(limit) {
+			t.Fatal("auto-commit hook did not start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	require(t, a.CreateNote(CreateRequest{ref, vault.CreateInput{ParentID: opened.RootID, Name: "two", OperationID: uuid.NewString()}}))
+	writeGitFixture(t, root, filepath.Join(".git", "hook-release"), "")
+	first, second := awaitAutoCommitEvent(t, events), awaitAutoCommitEvent(t, events)
+	if first.Outcome.Status != "committed" || second.Outcome.Status != "committed" || first.Outcome.OID == second.Outcome.OID {
+		t.Fatalf("queued commits: first=%+v second=%+v", first, second)
+	}
+	if !gitTreeHas(t, root, "one.md") || !gitTreeHas(t, root, "two.md") || testGit(t, root, "rev-list", "--count", "HEAD") != "2" {
+		t.Fatal("queued operations were not committed separately")
+	}
+}
+
+func TestSaveAutoCommitAllReceipt(t *testing.T) {
+	root := t.TempDir()
+	writeGitFixture(t, root, "note.md", "initial\n")
+	a, opened, _, events := openAllAutoCommit(t, root, false, nil)
+	ref := SessionRef{opened.SessionID}
+	page := require(t, a.ListDir(ListRequest{SessionRef: ref, DirID: opened.RootID, Limit: 20}))
+	if len(page.Items) != 1 || page.Items[0].Path != "note.md" {
+		t.Fatalf("fixture listing: %+v", page.Items)
+	}
+	doc := require(t, a.ReadFile(FileRequest{SessionRef: ref, FileID: page.Items[0].ID}))
+	req := SaveRequest{SessionRef: ref, SaveInput: vault.SaveInput{
+		FileID: page.Items[0].ID, ExpectedRevision: doc.Revision, Text: "saved\n", OperationID: uuid.NewString(), EditSeq: 1,
+	}}
+	receipt := require(t, a.SaveFile(req))
+	if receipt.AutoCommit == nil || receipt.AutoCommit.Status != "pending" {
+		t.Fatalf("save receipt: %+v", receipt)
+	}
+	committed := awaitAutoCommit(t, a, req)
+	event := awaitAutoCommitEvent(t, events)
+	if committed.Status != "committed" || event.Outcome.Status != "committed" || event.Outcome.OID != committed.OID {
+		t.Fatalf("save auto-commit: %+v event=%+v", committed, event)
+	}
+	if testGit(t, root, "show", "HEAD:note.md") != "saved" {
+		t.Fatal("saved content was not committed")
+	}
+}
+
+func TestAutoCommitAllAssistantGenerate(t *testing.T) {
+	root := fixture(t)
+	var calls atomic.Int32
+	a, opened, _, events := openAllAutoCommit(t, root, true, func(a *App) {
+		editTransport(a, "# ADR-test\n\nРешение.", &calls)
+	})
+	ref := SessionRef{opened.SessionID}
+	waitIndex(t, a, ref)
+	config := require(t, a.ModelSettings(ref)).Settings
+	config.Model = "training"
+	require(t, a.SaveProfile(ModelSettingsRequest{ref, config}))
+	plan := require(t, a.PrepareQuestion(QuestionRequest{
+		SessionRef: ref, Question: "pfin-events", Scope: "vault", Mode: assistant.ModeGenerate, DocType: "adr",
+	}))
+	started := require(t, a.Send(planRequest(ref, plan)))
+	answer := answerDone(t, a, AnswerRequest{ref, started.RequestID})
+	if answer.Draft == nil || answer.Draft.Document == nil {
+		t.Fatalf("generate draft: %+v", answer)
+	}
+	created := require(t, a.ConfirmGenerate(GenerateConfirmRequest{
+		SessionRef: ref, RequestID: started.RequestID, ParentID: opened.RootID, Name: "ADR-test",
+	}))
+	event := awaitAutoCommitEvent(t, events)
+	if event.Outcome.Status != "committed" || event.Path != created.Node.Path {
+		t.Fatalf("generate auto-commit: %+v", event)
+	}
+	tree := testGit(t, root, "ls-tree", "-r", "--name-only", "HEAD")
+	if tree != created.Node.Path {
+		t.Fatalf("generated commit included unrelated files: %q", tree)
+	}
+	if got := testGit(t, root, "show", "HEAD:"+created.Node.Path); got != answer.Draft.Document.Text {
+		t.Fatalf("generated content mismatch: %q", got)
+	}
+	if !strings.HasPrefix(testGit(t, root, "log", "-1", "--format=%s"), created.Node.Path+" - ") {
+		t.Fatal("generated commit message mismatch")
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"atlas/internal/vault"
 )
 
 var (
@@ -58,6 +60,136 @@ func (r *Repository) AutoCommit(ctx context.Context, filePath, revision, templat
 	return r.commitAutoPath(ctx, plan)
 }
 
+// AutoCommitChanges commits all safe working-tree changes affecting roots.
+// A root matches a changed path or its OldPath exactly or as a directory
+// prefix, which covers renames, folder moves and deletions.
+func (r *Repository) AutoCommitChanges(ctx context.Context, roots []string, primaryPath, template string, at time.Time) (AutoCommitResult, error) {
+	if r.autoCommitUncertain {
+		return AutoCommitResult{}, ErrAutoCommitCheckState
+	}
+	if r.commit != nil || r.sync != nil {
+		return AutoCommitResult{}, ErrBusy
+	}
+	if err := r.requireTrusted(ctx); err != nil {
+		return AutoCommitResult{}, err
+	}
+	normalized, err := normalizeAutoRoots(roots)
+	if err != nil {
+		return AutoCommitResult{}, err
+	}
+	if len(normalized) == 0 {
+		return AutoCommitResult{}, ErrAutoCommitNoChanges
+	}
+	if primaryPath == "" {
+		primaryPath = normalized[0]
+	}
+	if !safePath(primaryPath) {
+		return AutoCommitResult{}, ErrDirty
+	}
+	message, err := expandAutoCommit(template, primaryPath, at)
+	if err != nil {
+		return AutoCommitResult{}, err
+	}
+	state, err := r.readStatus(ctx)
+	if err != nil {
+		return AutoCommitResult{}, err
+	}
+	if err := cleanIndex(state); err != nil {
+		return AutoCommitResult{}, err
+	}
+	selected, err := selectAutoChanges(state, normalized)
+	if err != nil {
+		return AutoCommitResult{}, err
+	}
+	if len(selected) == 0 {
+		return AutoCommitResult{}, ErrAutoCommitNoChanges
+	}
+	paths := autoChangePaths(selected)
+	if len(paths) > 1000 || len(strings.Join(paths, "\x00")) > 16<<10 {
+		return AutoCommitResult{}, vault.ErrExceeded
+	}
+	fingerprint, err := r.fingerprint(ctx, paths)
+	if err != nil {
+		return AutoCommitResult{}, err
+	}
+	r.current, r.files, r.history = Snapshot{}, nil, nil
+	plan := &commitPlan{CommitReview: CommitReview{Branch: state.Branch, Head: state.Head, Paths: paths, Message: message}, fingerprint: fingerprint}
+	plan.tree, err = r.stageAutoCommitPaths(ctx, plan, paths)
+	if err != nil {
+		return r.reconcileAutoCommit(ctx, plan, err, false)
+	}
+	return r.commitAutoPath(ctx, plan)
+}
+
+func normalizeAutoRoots(roots []string) ([]string, error) {
+	seen := make(map[string]bool, len(roots))
+	result := make([]string, 0, len(roots))
+	for _, root := range roots {
+		root = strings.ReplaceAll(root, "\\", "/")
+		root = strings.TrimPrefix(root, "./")
+		root = strings.TrimSuffix(root, "/")
+		if root == "" || root == "." {
+			continue
+		}
+		if !safePath(root) {
+			return nil, ErrDirty
+		}
+		key := strings.ToLower(root)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		result = append(result, root)
+	}
+	slices.Sort(result)
+	return result, nil
+}
+
+func pathAffectedByRoot(root, candidate string) bool {
+	if candidate == "" {
+		return false
+	}
+	lowerRoot := strings.ToLower(root)
+	lowerCandidate := strings.ToLower(candidate)
+	return lowerCandidate == lowerRoot || strings.HasPrefix(lowerCandidate, lowerRoot+"/")
+}
+
+func selectAutoChanges(state Snapshot, roots []string) ([]Change, error) {
+	var selected []Change
+	for _, change := range state.Changes {
+		matched := false
+		for _, root := range roots {
+			if pathAffectedByRoot(root, change.Path) || pathAffectedByRoot(root, change.OldPath) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if !change.Allowed || change.Conflict || change.Staged != "." {
+			return nil, ErrDirty
+		}
+		if change.Unstaged == "." {
+			continue
+		}
+		selected = append(selected, change)
+	}
+	return selected, nil
+}
+
+func autoChangePaths(changes []Change) []string {
+	paths := make([]string, 0, len(changes)*2)
+	for _, change := range changes {
+		paths = append(paths, change.Path)
+		if change.OldPath != "" {
+			paths = append(paths, change.OldPath)
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
 func (r *Repository) autoCommitPath(ctx context.Context, state Snapshot, filePath string) error {
 	if !safePath(filePath) {
 		return ErrDirty
@@ -81,7 +213,15 @@ func (r *Repository) autoCommitPath(ctx context.Context, state Snapshot, filePat
 }
 
 func (r *Repository) stageAutoCommit(ctx context.Context, plan *commitPlan) (string, error) {
-	if _, err := r.run(ctx, MaxDiff, "add", "--", plan.Paths[0]); err != nil {
+	return r.stageAutoCommitPaths(ctx, plan, plan.Paths)
+}
+
+func (r *Repository) stageAutoCommitPaths(ctx context.Context, plan *commitPlan, addPaths []string) (string, error) {
+	if len(addPaths) == 0 {
+		return "", ErrAutoCommitNoChanges
+	}
+	args := append([]string{"add", "-A", "--"}, addPaths...)
+	if _, err := r.run(ctx, MaxDiff, args...); err != nil {
 		return "", err
 	}
 	paths, err := r.stagedPaths(ctx)
@@ -123,7 +263,10 @@ func (r *Repository) reconcileAutoCommit(ctx context.Context, plan *commitPlan, 
 		return AutoCommitResult{}, ErrUncertain
 	}
 	out := AutoCommitResult{Staged: slices.ContainsFunc(state.Changes, func(change Change) bool {
-		return change.Path == plan.Paths[0] && change.Staged != "."
+		if change.Staged == "." {
+			return false
+		}
+		return slices.Contains(plan.Paths, change.Path) || (change.OldPath != "" && slices.Contains(plan.Paths, change.OldPath))
 	})}
 	if !attempted || (state.Branch == plan.Branch && state.Head == plan.Head && cause != nil) {
 		return out, cause

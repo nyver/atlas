@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -207,5 +208,95 @@ func TestAutoCommitConcurrentExternalIndex(t *testing.T) {
 	}
 	if git("rev-parse", "HEAD") != head {
 		t.Fatal("unexpected retry")
+	}
+}
+
+func TestAutoCommitChangesMultiPaths(t *testing.T) {
+	r, git := autoCommitRepo(t)
+	if err := os.Mkdir(filepath.Join(r.root, "folder"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	autoCommitFile(t, r, "folder/a.md", "a\n")
+	autoCommitFile(t, r, "folder/b.md", "b\n")
+	autoCommitFile(t, r, "other.md", "other\n")
+	git("add", "--", "folder/a.md", "folder/b.md", "other.md")
+	git("commit", "-m", "initial")
+	initial := git("rev-parse", "HEAD")
+	saved := time.Date(2026, 12, 17, 14, 35, 9, 0, time.Local)
+
+	// An unrelated external edit and an untracked file must stay outside the commit.
+	autoCommitFile(t, r, "other.md", "external\n")
+	autoCommitFile(t, r, "outside.md", "outside\n")
+	if err := os.Mkdir(filepath.Join(r.root, "moved"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.md", "b.md"} {
+		if err := os.Rename(filepath.Join(r.root, "folder", name), filepath.Join(r.root, "moved", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(r.root, "folder")); err != nil {
+		t.Fatal(err)
+	}
+	result, err := r.AutoCommitChanges(t.Context(), []string{"folder", "moved"}, "moved", "#{file} {path}", saved)
+	if err != nil || result.OID == "" || result.OID == initial || result.OID != git("rev-parse", "HEAD") {
+		t.Fatalf("multi-path commit: %+v, %v", result, err)
+	}
+	if message := git("log", "-1", "--format=%s"); message != "#moved moved" {
+		t.Fatalf("message = %q", message)
+	}
+	tree := git("ls-tree", "-r", "--name-only", "HEAD")
+	for _, want := range []string{"moved/a.md", "moved/b.md", "other.md"} {
+		if !strings.Contains(tree, want) {
+			t.Fatalf("tree missing %s: %q", want, tree)
+		}
+	}
+	if strings.Contains(tree, "folder/") {
+		t.Fatalf("old folder path remained in tree: %q", tree)
+	}
+	if git("show", "HEAD:other.md") != "other" {
+		t.Fatal("unrelated external edit was committed")
+	}
+	if git("diff", "--cached", "--name-only") != "" {
+		t.Fatal("staged changes remained after commit")
+	}
+	state, err := r.Status(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := make([]string, 0, len(state.Changes))
+	for _, change := range state.Changes {
+		paths = append(paths, change.Path)
+	}
+	if !slices.Contains(paths, "other.md") || !slices.Contains(paths, "outside.md") {
+		t.Fatalf("unrelated working changes disappeared: %+v", state.Changes)
+	}
+
+	// Deletion is committed for an explicit path root.
+	if err := os.Remove(filepath.Join(r.root, "moved", "a.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.AutoCommitChanges(t.Context(), []string{"moved/a.md"}, "moved/a.md", "{file}", saved); err != nil {
+		t.Fatalf("delete commit: %v", err)
+	}
+	if strings.Contains(git("ls-tree", "-r", "--name-only", "HEAD"), "moved/a.md") {
+		t.Fatal("deleted file remained in HEAD")
+	}
+	if message := git("log", "-1", "--format=%s"); message != "a.md" {
+		t.Fatalf("delete message = %q", message)
+	}
+
+	// A pre-existing staged file blocks the any-change commit.
+	head := git("rev-parse", "HEAD")
+	autoCommitFile(t, r, "other.md", "staged external\n")
+	git("add", "--", "other.md")
+	if _, err := r.AutoCommitChanges(t.Context(), []string{"moved"}, "moved", DefaultAutoCommitTemplate, saved); !errors.Is(err, ErrStaged) {
+		t.Fatalf("staged file accepted: %v", err)
+	}
+	if git("rev-parse", "HEAD") != head || git("diff", "--cached", "--name-only") != "other.md" {
+		t.Fatal("staged refusal changed Git state")
+	}
+	if _, err := r.AutoCommitChanges(t.Context(), []string{"missing.md"}, "missing.md", DefaultAutoCommitTemplate, saved); !errors.Is(err, ErrStaged) {
+		t.Fatalf("missing root with staged index: %v", err)
 	}
 }

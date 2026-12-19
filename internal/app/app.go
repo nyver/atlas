@@ -43,6 +43,7 @@ type App struct {
 	fts5                   bool
 	publish                func(index.Event)
 	publishAnswer          func(assistant.Event)
+	publishAutoCommit      func(AutoCommitEvent)
 	assistantTransport     http.RoundTripper
 	forget                 *forgetApproval
 	removeProfileSecrets   func(string) error
@@ -50,27 +51,35 @@ type App struct {
 }
 
 type active struct {
-	id            string
-	ctx           context.Context
-	cancel        context.CancelFunc
-	vault         *vault.Workspace
-	index         *index.Service
-	overviewReads map[string]context.CancelFunc
-	renders       *render.Queue
-	previews      *render.Cache
-	git           *gitversion.Repository
-	gitTask       *gitTask
-	autoCommits   map[string]*autoCommitAttempt
-	gitUnsafe     bool
-	assistant     *assistant.Service
-	log           *diagnosticLog
-	report        DiagnosticReport
+	id                string
+	ctx               context.Context
+	cancel            context.CancelFunc
+	vault             *vault.Workspace
+	index             *index.Service
+	overviewReads     map[string]context.CancelFunc
+	renders           *render.Queue
+	previews          *render.Cache
+	git               *gitversion.Repository
+	gitTask           *gitTask
+	autoCommits       map[string]*autoCommitAttempt
+	autoQueue         []autoCommitRequest
+	publishAutoCommit func(AutoCommitEvent)
+	gitUnsafe         bool
+	assistant         *assistant.Service
+	log               *diagnosticLog
+	report            DiagnosticReport
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.publish = publish
+}
+
+func SetAutoCommitPublisher(a *App, publish func(AutoCommitEvent)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.publishAutoCommit = publish
 }
 
 func Shutdown(a *App) {
@@ -342,7 +351,8 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 		a.current.stop()
 	}
 	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w,
-		git: gitversion.New(w, rasterizeGitSVG), renders: render.NewQueue(ctx), previews: render.NewCache(w.DataDir)}
+		git: gitversion.New(w, rasterizeGitSVG), renders: render.NewQueue(ctx), previews: render.NewCache(w.DataDir),
+		publishAutoCommit: a.publishAutoCommit}
 	log := &diagnosticLog{profile: w.DataDir, limit: 5 << 20}
 	a.current.log = log
 	layout := w.ReadLayout()
@@ -501,20 +511,23 @@ func (a *App) ResolveLink(req LinkRequest) Result[vault.Node] {
 }
 
 func (a *App) CreateDir(req CreateRequest) Result[vault.Node] {
-	return within(a, req.SessionRef, func(s *active) (vault.Node, error) { return create(s, req.CreateInput, true) })
+	return within(a, req.SessionRef, func(s *active) (vault.Node, error) { return a.create(s, req.CreateInput, true) })
 }
 
 func (a *App) CreateNote(req CreateRequest) Result[vault.Node] {
-	return within(a, req.SessionRef, func(s *active) (vault.Node, error) { return create(s, req.CreateInput, false) })
+	return within(a, req.SessionRef, func(s *active) (vault.Node, error) { return a.create(s, req.CreateInput, false) })
 }
 
-func create(s *active, input vault.CreateInput, folder bool) (vault.Node, error) {
+func (a *App) create(s *active, input vault.CreateInput, folder bool) (vault.Node, error) {
 	if err := s.allowVaultWrite(); err != nil {
 		return vault.Node{}, err
 	}
 	node, err := s.vault.Create(s.ctx, input, folder)
-	if err == nil && s.index != nil {
-		s.index.Notify(node.Path)
+	if err == nil {
+		if s.index != nil {
+			s.index.Notify(node.Path)
+		}
+		a.scheduleVaultAutoCommit(s, node.Path, node.Path)
 	}
 	return node, err
 }

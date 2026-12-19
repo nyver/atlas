@@ -13,6 +13,7 @@ async function setup(page: Page, initial = '# Проект\n') {
     const path = 'Проект.md'
     const defaults = '{date} {time}'
     let enabled = false
+    let all = false
     let template = defaults
     let text = initial
     let revision = 'r1'
@@ -20,7 +21,8 @@ async function setup(page: Page, initial = '# Проект\n') {
     let receipt: Record<string, unknown> | undefined
     const state = bridge.atlas = { status: 'pending', lost: false, blocked: false, saves: 0, cancel: 0, closed: 0, settingsRejected: false }
     const settings = () => ({ available: true, exists: true, trusted: true, remoteEnabled: false, readOnly: false,
-      root: 'C:\\Atlas-Fixture\\' + 'LongFolderName'.repeat(35), parent: '', initBranch: 'main', autoCommit: enabled, autoCommitTemplate: template })
+      root: 'C:\\Atlas-Fixture\\' + 'LongFolderName'.repeat(35), parent: '', initBranch: 'main',
+      autoCommit: enabled, autoCommitAll: all, autoCommitTemplate: template })
     const doc = () => ok({ fileId: 'note', path, text, revision, eol: 'LF', readOnly: false, finalNewline: true })
     const status = () => {
       if (state.status === 'committed') {
@@ -38,6 +40,7 @@ async function setup(page: Page, initial = '# Проект\n') {
         layout: { tabs: [], missing: [], activeId: '', sidebarWidth: 280 },
       } }),
       ListDrafts: () => ok({ drafts: [], uncertain: [], unreadable: 0 }),
+      OperationsJournal: () => ok([]),
       ListDir: () => ok({ items: [{ id: 'note', path, name: path, kind: 'note' }], nextCursor: '', skipped: 0 }),
       ReadFile: doc, RefreshFile: doc, PutDraft: () => ok({}), SaveLayout: () => ok({}),
       GitSettings: () => ok(settings()),
@@ -49,7 +52,8 @@ async function setup(page: Page, initial = '# Проект\n') {
         : ok({ message: String(request?.template).replace('{file}', path).replace('{date}', '2026-12-17').replace('{time}', '14:35:09') }),
       SetGitAutoCommit: request => {
         if (state.settingsRejected) return failure('GIT_REJECTED', 'Не удалось сохранить настройки.')
-        enabled = !!request?.enabled
+        all = !!request?.all
+        enabled = all ? false : !!request?.enabled
         template = String(request?.template)
         return ok(settings())
       },
@@ -60,7 +64,7 @@ async function setup(page: Page, initial = '# Проект\n') {
         revision += '-saved'
         receipt = { fileId: 'note', revision, editSeq: request?.editSeq, indexState: 'pendingRescan' }
         if (state.lost) throw new Error('lost response')
-        return ok({ ...receipt, autoCommit: enabled ? status() : undefined })
+        return ok({ ...receipt, autoCommit: (enabled || all) ? status() : undefined })
       },
       GetOperation: () => ok({ status: 'saved', receipt: { ...receipt, autoCommit: status() } }),
       CancelGit: () => {
@@ -122,6 +126,27 @@ test('configures and validates a per-profile auto-commit template', async ({ pag
   await panel.getByRole('button', { name: 'Закрыть Git' }).click()
   await openGit(page)
   await expect(checkbox).not.toBeChecked()
+})
+
+test('enables auto-commit for any Atlas change and disables save-only mode', async ({ page }) => {
+  await setup(page)
+  let panel = await openGit(page)
+  const saveOnly = panel.getByRole('checkbox', { name: 'Коммитить при сохранении' })
+  const allChanges = panel.getByRole('checkbox', { name: 'Коммитить любые изменения' })
+  const apply = panel.getByRole('button', { name: 'Сохранить настройки автокоммита' })
+  await saveOnly.check()
+  await expect(saveOnly).toBeChecked()
+  await allChanges.check()
+  await expect(allChanges).toBeChecked()
+  await expect(saveOnly).not.toBeChecked()
+  await expect(saveOnly).toBeDisabled()
+  await expect(panel.getByText(/Любые изменения, внесённые в Атласе/)).toBeVisible()
+  await apply.click()
+  await expect(apply).toBeDisabled()
+  await panel.getByRole('button', { name: 'Закрыть Git' }).click()
+  panel = await openGit(page)
+  await expect(panel.getByRole('checkbox', { name: 'Коммитить любые изменения' })).toBeChecked()
+  await expect(panel.getByRole('checkbox', { name: 'Коммитить при сохранении' })).not.toBeChecked()
 })
 
 test('lays out auto-commit fields and actions at desktop window sizes', async ({ page }) => {

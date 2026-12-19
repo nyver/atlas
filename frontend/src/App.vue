@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { bindings, BridgeError, call, confirmForget, explanation, onAnswer, onClose, previewForget, type app, type index as indexModels, type vault } from './bridge'
+import { bindings, BridgeError, call, confirmForget, explanation, onAnswer, onAutoCommit, onClose, previewForget, type app, type index as indexModels, type vault } from './bridge'
 import { useWorkspace, type Tab } from './features/workspace/store'
 import { useWorkspaceTransition } from './features/workspace/transition'
 import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
@@ -135,6 +135,7 @@ let completeModal: ((action: 'cancel' | 'primary' | 'alternative') => void) | un
 let returnFocus: HTMLElement | null = null
 let unsubscribe: (() => void) | undefined
 let unsubscribeAnswer: (() => void) | undefined
+let unsubscribeAutoCommit: (() => void) | undefined
 let ticker: ReturnType<typeof setInterval> | undefined
 
 async function ask(options: Modal) {
@@ -807,6 +808,7 @@ onMounted(() => {
   void store.loadRecent()
   unsubscribe = onClose(() => { void closeVault(true) })
   unsubscribeAnswer = onAnswer(assistant.receive)
+  unsubscribeAutoCommit = onAutoCommit(git.receiveAutoCommit)
   ticker = setInterval(() => { void store.checkDisk() }, 3500)
   window.addEventListener('keydown', keys, true)
   window.addEventListener('focus', store.checkDisk)
@@ -814,6 +816,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unsubscribe?.()
   unsubscribeAnswer?.()
+  unsubscribeAutoCommit?.()
   assistant.bind('')
   git.bind('')
   clearInterval(ticker)

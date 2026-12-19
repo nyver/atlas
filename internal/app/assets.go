@@ -74,8 +74,11 @@ func (a *App) ImportImage(req ImportRequest) Result[ImportResponse] {
 			return ImportResponse{}, err
 		}
 		attachment, err := s.vault.ImportImage(s.ctx, req.FromID, data)
-		if err == nil && s.index != nil {
-			s.index.Notify(attachment.Path)
+		if err == nil {
+			if s.index != nil {
+				s.index.Notify(attachment.Path)
+			}
+			a.scheduleVaultAutoCommit(s, attachment.Path, attachment.Path)
 		}
 		return ImportResponse{Attachment: &attachment}, err
 	})

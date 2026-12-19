@@ -111,6 +111,29 @@ export function onClose(callback: () => void): () => void {
   return EventsOn('workspace.close', callback)
 }
 
+export interface AutoCommitEvent {
+  sessionId: string
+  operationId?: string
+  path: string
+  outcome: AutoCommitOutcome
+}
+
+export function onAutoCommit(callback: (event: AutoCommitEvent) => void): () => void {
+  if (!('runtime' in window)) return () => {}
+  return EventsOn('git.autocommit', (value: unknown) => {
+    if (!record(value) || typeof value.sessionId !== 'string' || typeof value.path !== 'string' ||
+      (value.operationId !== undefined && typeof value.operationId !== 'string')) return
+    const outcome = autoCommitOutcome(value.outcome)
+    if (!outcome) return
+    callback({
+      sessionId: value.sessionId,
+      operationId: typeof value.operationId === 'string' ? value.operationId : undefined,
+      path: value.path,
+      outcome,
+    })
+  })
+}
+
 function isIndexStatus(value: unknown): value is index.Status {
   return record(value) && typeof value.jobId === 'string' && typeof value.state === 'string' &&
     typeof value.code === 'string' && typeof value.available === 'boolean' &&

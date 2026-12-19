@@ -120,6 +120,9 @@ func main() {
 			app.SetAnswerPublisher(facade, func(event assistant.Event) {
 				runtime.EventsEmit(wailsContext, event.Topic, event)
 			})
+			app.SetAutoCommitPublisher(facade, func(event app.AutoCommitEvent) {
+				runtime.EventsEmit(wailsContext, "git.autocommit", event)
+			})
 		},
 		OnBeforeClose: func(wailsContext context.Context) bool {
 			if picker.quit.Load() {
