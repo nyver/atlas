@@ -113,8 +113,13 @@ watch(() => {
 }, async () => {
   await nextTick()
   const area = scrollArea.value
-  if (area) area.scrollTop = area.scrollHeight
+  if (area && !settingsOpen.value) area.scrollTop = area.scrollHeight
 }, { flush: 'post' })
+watch(settingsOpen, async open => {
+  await nextTick()
+  const area = scrollArea.value
+  if (area) area.scrollTop = open ? 0 : area.scrollHeight
+})
 watchEffect(() => { store.validateReview() })
 watch(() => !!review.value, async (open, wasOpen) => {
   await nextTick()
