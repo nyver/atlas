@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from
 import { storeToRefs } from 'pinia'
 import { bindings, BridgeError, call, explanation, type gitversion, type vault } from '../../bridge'
 import { useGit } from './store'
+import CommitDiff from './CommitDiff.vue'
+import { defaultCommitTemplate, formatCommitMessage } from './commitMessage'
 
 const props = defineProps<{
   sessionId: string
@@ -19,7 +21,9 @@ const notice = ref('')
 const setup = ref<'trust' | 'init' | 'remote'>()
 const selected = ref<string[]>([])
 const message = ref('')
-const defaultTemplate = '{date} {time}'
+const messageEdited = ref(false)
+let messageAuto = ''
+const defaultTemplate = defaultCommitTemplate
 const autoEnabled = ref(false)
 const autoAll = ref(false)
 const autoTemplate = ref(defaultTemplate)
@@ -34,6 +38,8 @@ const restoreReview = ref(false)
 const staged = computed(() => status.value?.changes.filter(change => change.staged !== '.') ?? [])
 const unstaged = computed(() => status.value?.changes.filter(change => change.unstaged !== '.') ?? [])
 const selectedChanges = computed(() => unstaged.value.filter(change => selected.value.includes(change.path)))
+const messageTemplate = computed(() => settings.value?.autoCommitTemplate || defaultTemplate)
+const messagePath = computed(() => selectedChanges.value[0]?.path ?? '')
 const unsavedSelection = computed(() => props.dirty.filter(item => selectedChanges.value.some(change =>
   [change.path, change.oldPath].some(path => path.toLowerCase() === item.path.toLowerCase()),
 )))
@@ -60,6 +66,26 @@ watch([() => settings.value?.autoCommit, () => settings.value?.autoCommitAll,
 watch(autoAll, all => {
   if (all) autoEnabled.value = false
 })
+
+function syncCommitMessage() {
+  if (messageEdited.value) return
+  const next = formatCommitMessage(messageTemplate.value, new Date(), messagePath.value)
+  messageAuto = next
+  message.value = next
+}
+
+function refreshCommitMessage() {
+  messageEdited.value = false
+  syncCommitMessage()
+}
+
+function onMessageInput(event: Event) {
+  const target = event.target as HTMLTextAreaElement | null
+  message.value = target?.value ?? ''
+  messageEdited.value = message.value !== messageAuto
+}
+
+watch([messageTemplate, messagePath], syncCommitMessage, { immediate: true })
 
 watch([autoTemplate, () => settings.value?.trusted && !!settings.value?.autoCommitTemplate], ([template, ready], _, onCleanup) => {
   autoPreview.value = ''
@@ -229,7 +255,7 @@ function confirmCommit() {
     status.value = result.status
     commit.value = undefined
     selected.value = []
-    message.value = ''
+    refreshCommitMessage()
     comparison.value = undefined
     notice.value = 'Коммит ' + result.oid
     emit('refresh')
@@ -404,9 +430,11 @@ onBeforeUnmount(() => {
 
           <section v-if="commit" class="git-section" aria-label="Подготовленный коммит">
             <h3>{{ cancelled ? 'Подготовленные изменения' : 'Проверьте коммит' }}</h3>
-            <p>{{ commit.branch }} · {{ commit.message }}</p>
-            <ul class="git-list"><li v-for="path in commit.paths" :key="path">{{ path }}</li></ul>
-            <pre class="git-code">{{ commit.diff }}</pre>
+            <div class="git-commit-meta">
+              <span class="git-branch">{{ commit.branch }}</span>
+              <p class="git-commit-message">{{ commit.message }}</p>
+            </div>
+            <CommitDiff :diff="commit.diff" :paths="commit.paths" />
             <div class="row-actions">
               <button v-if="!cancelled" class="button primary" :disabled="!!pending" @click="confirmCommit">Подтвердить коммит</button>
               <button v-if="!cancelled" class="ghost" :disabled="!!pending" @click="cancelCommit('keep')">Отменить коммит</button>
@@ -449,7 +477,14 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <form v-if="!commit && unstaged.length" class="git-form" @submit.prevent="prepareCommit">
-              <label>Сообщение коммита <textarea v-model="message" rows="2" maxlength="16000" :disabled="locked" required /></label>
+              <label>
+                Сообщение коммита
+                <textarea
+                  :value="message" rows="2" maxlength="16000" :disabled="locked" required
+                  aria-describedby="git-commit-message-hint" @input="onMessageInput"
+                />
+              </label>
+              <p id="git-commit-message-hint" class="git-help">Сообщение подставлено по шаблону из настроек Git. Его можно изменить вручную.</p>
               <p v-if="unsavedSelection.length">Сохраните выбранные вкладки перед коммитом. {{ unsavedSelection.map(item => item.path).join(', ') }}</p>
               <p v-else-if="dirty.length">Есть несохранённые вкладки. В Git попадут сохранённые версии.</p>
               <p v-if="selectedChanges.length && omittedImages.length">Проверьте ссылки на изображения вне списка коммита. {{ omittedImages.map(item => item.path).join(', ') }}</p>
