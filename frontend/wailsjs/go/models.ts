@@ -30,6 +30,20 @@ export namespace app {
 	        this.expectedRevision = source["expectedRevision"];
 	    }
 	}
+	export class AnswerEditOperationsRequest {
+	    sessionId: string;
+	    requestId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AnswerEditOperationsRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.requestId = source["requestId"];
+	    }
+	}
 	export class AnswerRequest {
 	    sessionId: string;
 	    requestId: string;
@@ -46,6 +60,9 @@ export namespace app {
 	}
 	export class AnswerStarted {
 	    requestId: string;
+	    chatId?: string;
+	    title?: string;
+	    ordinal?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new AnswerStarted(source);
@@ -54,12 +71,17 @@ export namespace app {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.requestId = source["requestId"];
+	        this.chatId = source["chatId"];
+	        this.title = source["title"];
+	        this.ordinal = source["ordinal"];
 	    }
 	}
 	export class ApplyEditRequest {
 	    sessionId: string;
 	    requestId: string;
+	    confirmationId?: string;
 	    paths: string[];
+	    buffers?: vault.OpenNoteBuffer[];
 	
 	    static createFrom(source: any = {}) {
 	        return new ApplyEditRequest(source);
@@ -69,8 +91,28 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionId = source["sessionId"];
 	        this.requestId = source["requestId"];
+	        this.confirmationId = source["confirmationId"];
 	        this.paths = source["paths"];
+	        this.buffers = this.convertValues(source["buffers"], vault.OpenNoteBuffer);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class AssetRequest {
 	    sessionId: string;
@@ -615,6 +657,168 @@ export namespace app {
 	        this.toCommit = source["toCommit"];
 	    }
 	}
+	export class ChatExchangesRequest {
+	    sessionId: string;
+	    chatId: string;
+	    cursor: string;
+	    limit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatExchangesRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.chatId = source["chatId"];
+	        this.cursor = source["cursor"];
+	        this.limit = source["limit"];
+	    }
+	}
+	export class ChatExportRequest {
+	    sessionId: string;
+	    exportId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatExportRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.exportId = source["exportId"];
+	    }
+	}
+	export class ChatFeedbackRequest {
+	    sessionId: string;
+	    requestId: string;
+	    sourceId?: string;
+	    active: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatFeedbackRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.requestId = source["requestId"];
+	        this.sourceId = source["sourceId"];
+	        this.active = source["active"];
+	    }
+	}
+	export class ChatListRequest {
+	    sessionId: string;
+	    cursor: string;
+	    limit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatListRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.cursor = source["cursor"];
+	        this.limit = source["limit"];
+	    }
+	}
+	export class ChatPinRequest {
+	    sessionId: string;
+	    chatId: string;
+	    pinned: boolean;
+	    version: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatPinRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.chatId = source["chatId"];
+	        this.pinned = source["pinned"];
+	        this.version = source["version"];
+	    }
+	}
+	export class ChatRenameRequest {
+	    sessionId: string;
+	    chatId: string;
+	    title: string;
+	    version: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatRenameRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.chatId = source["chatId"];
+	        this.title = source["title"];
+	        this.version = source["version"];
+	    }
+	}
+	export class ChatRequest {
+	    sessionId: string;
+	    chatId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.chatId = source["chatId"];
+	    }
+	}
+	export class ChatSearchRequest {
+	    sessionId: string;
+	    query: string;
+	    cursor: string;
+	    limit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatSearchRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.query = source["query"];
+	        this.cursor = source["cursor"];
+	        this.limit = source["limit"];
+	    }
+	}
+	export class ChatVerifyJobRequest {
+	    sessionId: string;
+	    jobId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatVerifyJobRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.jobId = source["jobId"];
+	    }
+	}
+	export class ChatVerifyRequest {
+	    sessionId: string;
+	    chatId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatVerifyRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.chatId = source["chatId"];
+	    }
+	}
 	export class ChooseRequest {
 	    rebind: boolean;
 	    resetProfiles: boolean;
@@ -761,6 +965,24 @@ export namespace app {
 	        this.cursor = source["cursor"];
 	    }
 	}
+	export class ContinuityPlanRequest {
+	    sessionId: string;
+	    planId: string;
+	    digest: string;
+	    continuityDigest?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContinuityPlanRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.planId = source["planId"];
+	        this.digest = source["digest"];
+	        this.continuityDigest = source["continuityDigest"];
+	    }
+	}
 	export class CopyNodeRequest {
 	    sessionId: string;
 	    nodeId: string;
@@ -869,6 +1091,22 @@ export namespace app {
 	        this.id = source["id"];
 	    }
 	}
+	export class DiagnosticAssistant {
+	    available: boolean;
+	    state: string;
+	    chats: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticAssistant(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.available = source["available"];
+	        this.state = source["state"];
+	        this.chats = source["chats"];
+	    }
+	}
 	export class DiagnosticEngine {
 	    name: string;
 	    version?: string;
@@ -933,6 +1171,7 @@ export namespace app {
 	    application: string;
 	    engines: DiagnosticEngine[];
 	    index: index.Diagnostics;
+	    assistant: DiagnosticAssistant;
 	    cacheBytes: number;
 	    renderPending: number;
 	    warnings: string[];
@@ -946,6 +1185,7 @@ export namespace app {
 	        this.application = source["application"];
 	        this.engines = this.convertValues(source["engines"], DiagnosticEngine);
 	        this.index = this.convertValues(source["index"], index.Diagnostics);
+	        this.assistant = this.convertValues(source["assistant"], DiagnosticAssistant);
 	        this.cacheBytes = source["cacheBytes"];
 	        this.renderPending = source["renderPending"];
 	        this.warnings = source["warnings"];
@@ -1018,6 +1258,7 @@ export namespace app {
 	    fileId?: string;
 	    status: string;
 	    revision?: string;
+	    operationId?: string;
 	    error?: Failure;
 	
 	    static createFrom(source: any = {}) {
@@ -1030,7 +1271,92 @@ export namespace app {
 	        this.fileId = source["fileId"];
 	        this.status = source["status"];
 	        this.revision = source["revision"];
+	        this.operationId = source["operationId"];
 	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EditUndoCancelRequest {
+	    sessionId: string;
+	    previewId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EditUndoCancelRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.previewId = source["previewId"];
+	    }
+	}
+	export class EditUndoPreviewRequest {
+	    sessionId: string;
+	    operationId: string;
+	    buffers?: vault.OpenNoteBuffer[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EditUndoPreviewRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.operationId = source["operationId"];
+	        this.buffers = this.convertValues(source["buffers"], vault.OpenNoteBuffer);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EditUndoRequest {
+	    sessionId: string;
+	    operationId: string;
+	    previewId: string;
+	    buffers?: vault.OpenNoteBuffer[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EditUndoRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.operationId = source["operationId"];
+	        this.previewId = source["previewId"];
+	        this.buffers = this.convertValues(source["buffers"], vault.OpenNoteBuffer);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -1247,6 +1573,7 @@ export namespace app {
 	    name: string;
 	    drafts: string[];
 	    recovery: string[];
+	    assistantHistory: boolean;
 	    unreadable: number;
 	    forgetPending: boolean;
 	    filesRemain: boolean;
@@ -1263,6 +1590,7 @@ export namespace app {
 	        this.name = source["name"];
 	        this.drafts = source["drafts"];
 	        this.recovery = source["recovery"];
+	        this.assistantHistory = source["assistantHistory"];
 	        this.unreadable = source["unreadable"];
 	        this.forgetPending = source["forgetPending"];
 	        this.filesRemain = source["filesRemain"];
@@ -2921,6 +3249,8 @@ export namespace app {
 	    fromCommit: string;
 	    toCommit: string;
 	    commandId: string;
+	    chatId?: string;
+	    contextRequestIds?: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new QuestionRequest(source);
@@ -2940,6 +3270,8 @@ export namespace app {
 	        this.fromCommit = source["fromCommit"];
 	        this.toCommit = source["toCommit"];
 	        this.commandId = source["commandId"];
+	        this.chatId = source["chatId"];
+	        this.contextRequestIds = source["contextRequestIds"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -3409,6 +3741,40 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.value = this.convertValues(source["value"], assistant.CommandView);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result___atlas_internal_assistant_EditOperation_ {
+	    ok: boolean;
+	    value?: assistant.EditOperation[];
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result___atlas_internal_assistant_EditOperation_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], assistant.EditOperation);
 	        this.error = this.convertValues(source["error"], Failure);
 	    }
 	
@@ -5228,6 +5594,346 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class Result_atlas_internal_assistant_ChatExportPreview_ {
+	    ok: boolean;
+	    value?: assistant.ChatExportPreview;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_assistant_ChatExportPreview_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], assistant.ChatExportPreview);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_assistant_ChatExportResult_ {
+	    ok: boolean;
+	    value?: assistant.ChatExportResult;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_assistant_ChatExportResult_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], assistant.ChatExportResult);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_assistant_ChatPage_ {
+	    ok: boolean;
+	    value?: assistant.ChatPage;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_assistant_ChatPage_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], assistant.ChatPage);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_assistant_ChatSearchPage_ {
+	    ok: boolean;
+	    value?: assistant.ChatSearchPage;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_assistant_ChatSearchPage_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], assistant.ChatSearchPage);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_assistant_ChatVerifyStatus_ {
+	    ok: boolean;
+	    value?: assistant.ChatVerifyStatus;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_assistant_ChatVerifyStatus_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], assistant.ChatVerifyStatus);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_assistant_Chat_ {
+	    ok: boolean;
+	    value?: assistant.Chat;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_assistant_Chat_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], assistant.Chat);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_assistant_EditUndoPreview_ {
+	    ok: boolean;
+	    value?: assistant.EditUndoPreview;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_assistant_EditUndoPreview_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], assistant.EditUndoPreview);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_assistant_EditUndoResult_ {
+	    ok: boolean;
+	    value?: assistant.EditUndoResult;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_assistant_EditUndoResult_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], assistant.EditUndoResult);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_assistant_ExchangePage_ {
+	    ok: boolean;
+	    value?: assistant.ExchangePage;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_assistant_ExchangePage_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], assistant.ExchangePage);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_assistant_HistoryStatus_ {
+	    ok: boolean;
+	    value?: assistant.HistoryStatus;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_assistant_HistoryStatus_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], assistant.HistoryStatus);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Result_atlas_internal_assistant_ModelList_ {
 	    ok: boolean;
 	    value?: assistant.ModelList;
@@ -6884,6 +7590,8 @@ export namespace assistant {
 	}
 	export class Answer {
 	    requestId: string;
+	    chatId?: string;
+	    ordinal?: number;
 	    seq: number;
 	    status: string;
 	    mode: string;
@@ -6895,6 +7603,7 @@ export namespace assistant {
 	    retryAfter: string;
 	    draft?: Draft;
 	    draftError?: string;
+	    saveError?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Answer(source);
@@ -6903,6 +7612,8 @@ export namespace assistant {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.requestId = source["requestId"];
+	        this.chatId = source["chatId"];
+	        this.ordinal = source["ordinal"];
 	        this.seq = source["seq"];
 	        this.status = source["status"];
 	        this.mode = source["mode"];
@@ -6914,6 +7625,7 @@ export namespace assistant {
 	        this.retryAfter = source["retryAfter"];
 	        this.draft = this.convertValues(source["draft"], Draft);
 	        this.draftError = source["draftError"];
+	        this.saveError = source["saveError"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -6935,6 +7647,266 @@ export namespace assistant {
 		}
 	}
 	
+	export class Chat {
+	    id: string;
+	    version: number;
+	    title: string;
+	    pinned: boolean;
+	    createdAt: number;
+	    updatedAt: number;
+	    lastOrdinal: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Chat(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.version = source["version"];
+	        this.title = source["title"];
+	        this.pinned = source["pinned"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	        this.lastOrdinal = source["lastOrdinal"];
+	    }
+	}
+	export class ChatExportPreview {
+	    exportId: string;
+	    chatId: string;
+	    title: string;
+	    defaultName: string;
+	    markdown: string;
+	    bytes: number;
+	    included: number;
+	    excluded: number;
+	    warnings: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatExportPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.exportId = source["exportId"];
+	        this.chatId = source["chatId"];
+	        this.title = source["title"];
+	        this.defaultName = source["defaultName"];
+	        this.markdown = source["markdown"];
+	        this.bytes = source["bytes"];
+	        this.included = source["included"];
+	        this.excluded = source["excluded"];
+	        this.warnings = source["warnings"];
+	    }
+	}
+	export class ChatExportResult {
+	    saved: boolean;
+	    cancelled?: boolean;
+	    name?: string;
+	    bytes?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatExportResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.saved = source["saved"];
+	        this.cancelled = source["cancelled"];
+	        this.name = source["name"];
+	        this.bytes = source["bytes"];
+	    }
+	}
+	export class ChatPage {
+	    chats: Chat[];
+	    nextCursor: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.chats = this.convertValues(source["chats"], Chat);
+	        this.nextCursor = source["nextCursor"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ChatSearchHit {
+	    chatId: string;
+	    chatTitle: string;
+	    requestId: string;
+	    ordinal: number;
+	    kind: string;
+	    snippet: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatSearchHit(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.chatId = source["chatId"];
+	        this.chatTitle = source["chatTitle"];
+	        this.requestId = source["requestId"];
+	        this.ordinal = source["ordinal"];
+	        this.kind = source["kind"];
+	        this.snippet = source["snippet"];
+	    }
+	}
+	export class ChatSearchPage {
+	    hits: ChatSearchHit[];
+	    nextCursor: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatSearchPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hits = this.convertValues(source["hits"], ChatSearchHit);
+	        this.nextCursor = source["nextCursor"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ContinuationIssue {
+	    requestId: string;
+	    ordinal: number;
+	    state: string;
+	    reason: string;
+	    path?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContinuationIssue(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.requestId = source["requestId"];
+	        this.ordinal = source["ordinal"];
+	        this.state = source["state"];
+	        this.reason = source["reason"];
+	        this.path = source["path"];
+	    }
+	}
+	export class ChatVerification {
+	    chatId: string;
+	    digest: string;
+	    issues: ContinuationIssue[];
+	    checkedSources: number;
+	    uniqueSources: number;
+	    running: boolean;
+	    cancelled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatVerification(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.chatId = source["chatId"];
+	        this.digest = source["digest"];
+	        this.issues = this.convertValues(source["issues"], ContinuationIssue);
+	        this.checkedSources = source["checkedSources"];
+	        this.uniqueSources = source["uniqueSources"];
+	        this.running = source["running"];
+	        this.cancelled = source["cancelled"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ChatVerifyStatus {
+	    jobId: string;
+	    chatId: string;
+	    status: string;
+	    done: number;
+	    total: number;
+	    verification?: ChatVerification;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatVerifyStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.jobId = source["jobId"];
+	        this.chatId = source["chatId"];
+	        this.status = source["status"];
+	        this.done = source["done"];
+	        this.total = source["total"];
+	        this.verification = this.convertValues(source["verification"], ChatVerification);
+	        this.error = source["error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class CommandView {
 	    path: string;
 	    name: string;
@@ -6959,44 +7931,235 @@ export namespace assistant {
 	        this.reason = source["reason"];
 	    }
 	}
-	
-	
-	
-	
-	
-	
-	export class ModelList {
-	    models: string[];
+	export class ContextReply {
+	    requestId: string;
+	    ordinal: number;
+	    question: string;
+	    answer: string;
+	    masked?: boolean;
 	
 	    static createFrom(source: any = {}) {
-	        return new ModelList(source);
+	        return new ContextReply(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.models = source["models"];
+	        this.requestId = source["requestId"];
+	        this.ordinal = source["ordinal"];
+	        this.question = source["question"];
+	        this.answer = source["answer"];
+	        this.masked = source["masked"];
 	    }
 	}
-	export class ModelProfileView {
-	    id: string;
-	    baseUrl: string;
-	    model: string;
-	    contextTokens: number;
-	    outputTokens: number;
-	    hasSecret: boolean;
+	
+	export class ContinuityWarning {
+	    digest: string;
+	    issues: ContinuationIssue[];
 	
 	    static createFrom(source: any = {}) {
-	        return new ModelProfileView(source);
+	        return new ContinuityWarning(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.digest = source["digest"];
+	        this.issues = this.convertValues(source["issues"], ContinuationIssue);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	
+	export class EditOperationFile {
+	    path: string;
+	    status: string;
+	    undoStatus: string;
+	    error?: string;
+	    undoError?: string;
+	    beforeRevision?: string;
+	    expectedRevision?: string;
+	    actualRevision?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EditOperationFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.status = source["status"];
+	        this.undoStatus = source["undoStatus"];
+	        this.error = source["error"];
+	        this.undoError = source["undoError"];
+	        this.beforeRevision = source["beforeRevision"];
+	        this.expectedRevision = source["expectedRevision"];
+	        this.actualRevision = source["actualRevision"];
+	    }
+	}
+	export class EditOperation {
+	    id: string;
+	    requestId: string;
+	    status: string;
+	    createdAt: number;
+	    updatedAt: number;
+	    undoneAt?: number;
+	    files: EditOperationFile[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EditOperation(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
-	        this.baseUrl = source["baseUrl"];
-	        this.model = source["model"];
-	        this.contextTokens = source["contextTokens"];
-	        this.outputTokens = source["outputTokens"];
-	        this.hasSecret = source["hasSecret"];
+	        this.requestId = source["requestId"];
+	        this.status = source["status"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	        this.undoneAt = source["undoneAt"];
+	        this.files = this.convertValues(source["files"], EditOperationFile);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class EditUndoFile {
+	    path: string;
+	    eligible: boolean;
+	    status: string;
+	    reason?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EditUndoFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.eligible = source["eligible"];
+	        this.status = source["status"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class EditUndoPreview {
+	    previewId: string;
+	    operationId: string;
+	    files: EditUndoFile[];
+	    operation: EditOperation;
+	
+	    static createFrom(source: any = {}) {
+	        return new EditUndoPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.previewId = source["previewId"];
+	        this.operationId = source["operationId"];
+	        this.files = this.convertValues(source["files"], EditUndoFile);
+	        this.operation = this.convertValues(source["operation"], EditOperation);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EditUndoResult {
+	    operationId: string;
+	    previewId: string;
+	    operation: EditOperation;
+	    files: EditUndoFile[];
+	    restored: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EditUndoResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.operationId = source["operationId"];
+	        this.previewId = source["previewId"];
+	        this.operation = this.convertValues(source["operation"], EditOperation);
+	        this.files = this.convertValues(source["files"], EditUndoFile);
+	        this.restored = source["restored"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class StoredFeedback {
+	    answer: boolean;
+	    sources: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new StoredFeedback(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.answer = source["answer"];
+	        this.sources = source["sources"];
 	    }
 	}
 	export class RequestPreview {
@@ -7063,6 +8226,9 @@ export namespace assistant {
 	    partial: boolean;
 	    expiresAt: number;
 	    preview?: RequestPreview;
+	    chatId?: string;
+	    context?: ContextReply[];
+	    continuity?: ContinuityWarning;
 	
 	    static createFrom(source: any = {}) {
 	        return new Plan(source);
@@ -7079,6 +8245,9 @@ export namespace assistant {
 	        this.partial = source["partial"];
 	        this.expiresAt = source["expiresAt"];
 	        this.preview = this.convertValues(source["preview"], RequestPreview);
+	        this.chatId = source["chatId"];
+	        this.context = this.convertValues(source["context"], ContextReply);
+	        this.continuity = this.convertValues(source["continuity"], ContinuityWarning);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -7099,6 +8268,143 @@ export namespace assistant {
 		    return a;
 		}
 	}
+	export class HistoryExchange {
+	    question: string;
+	    plan: Plan;
+	    answer: Answer;
+	    chatId: string;
+	    ordinal: number;
+	    createdAt?: number;
+	    updatedAt?: number;
+	    contextRequestIds: string[];
+	    feedback: StoredFeedback;
+	    operations?: EditOperation[];
+	
+	    static createFrom(source: any = {}) {
+	        return new HistoryExchange(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.question = source["question"];
+	        this.plan = this.convertValues(source["plan"], Plan);
+	        this.answer = this.convertValues(source["answer"], Answer);
+	        this.chatId = source["chatId"];
+	        this.ordinal = source["ordinal"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	        this.contextRequestIds = source["contextRequestIds"];
+	        this.feedback = this.convertValues(source["feedback"], StoredFeedback);
+	        this.operations = this.convertValues(source["operations"], EditOperation);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ExchangePage {
+	    exchanges: HistoryExchange[];
+	    nextCursor: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExchangePage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.exchanges = this.convertValues(source["exchanges"], HistoryExchange);
+	        this.nextCursor = source["nextCursor"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	
+	
+	export class HistoryStatus {
+	    available: boolean;
+	    noticeRequired: boolean;
+	    chats: number;
+	    reason?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new HistoryStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.available = source["available"];
+	        this.noticeRequired = source["noticeRequired"];
+	        this.chats = source["chats"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class ModelList {
+	    models: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ModelList(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.models = source["models"];
+	    }
+	}
+	export class ModelProfileView {
+	    id: string;
+	    baseUrl: string;
+	    model: string;
+	    contextTokens: number;
+	    outputTokens: number;
+	    hasSecret: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ModelProfileView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.baseUrl = source["baseUrl"];
+	        this.model = source["model"];
+	        this.contextTokens = source["contextTokens"];
+	        this.outputTokens = source["outputTokens"];
+	        this.hasSecret = source["hasSecret"];
+	    }
+	}
+	
 	
 	export class Selection {
 	    text: string;
@@ -7200,6 +8506,7 @@ export namespace assistant {
 		    return a;
 		}
 	}
+	
 
 }
 

@@ -54,11 +54,15 @@ func makeRequest(settings Settings, question string) requestBody {
 
 func sourceBlock(source Source) string { return "\n\n[" + source.ID + "]\n" + source.Text }
 
-func makeReview(settings Settings, question Question, questionMasked bool, sources []Source) ([]byte, *RequestPreview, error) {
-	body := makeTaskRequest(settings, question, systemFor(question))
+func makeReview(settings Settings, question Question, questionMasked bool, sources []Source, contextMessages []message, contextReplies []ContextReply) ([]byte, *RequestPreview, error) {
+	body := makeTaskRequestWithContext(settings, question, systemFor(question), contextMessages)
 	masked := questionMasked
+	for _, reply := range contextReplies {
+		masked = masked || reply.Masked
+	}
+	current := len(body.Messages) - 1
 	for _, source := range sources {
-		body.Messages[1].Content += sourceBlock(source)
+		body.Messages[current].Content += sourceBlock(source)
 		masked = masked || source.original != ""
 	}
 	payload, err := json.Marshal(body)

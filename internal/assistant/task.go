@@ -122,9 +122,14 @@ func instructionPrefix(mode string) string {
 }
 
 func makeTaskRequest(settings Settings, question Question, system string) requestBody {
-	return requestBody{Model: settings.Model, Stream: true, MaxTokens: settings.OutputTokens,
-		Messages: []message{{Role: "system", Content: system},
-			{Role: "user", Content: instructionPrefix(question.Mode) + question.Text}}}
+	return makeTaskRequestWithContext(settings, question, system, nil)
+}
+
+func makeTaskRequestWithContext(settings Settings, question Question, system string, contextMessages []message) requestBody {
+	messages := []message{{Role: "system", Content: system}}
+	messages = append(messages, contextMessages...)
+	messages = append(messages, message{Role: "user", Content: instructionPrefix(question.Mode) + question.Text})
+	return requestBody{Model: settings.Model, Stream: true, MaxTokens: settings.OutputTokens, Messages: messages}
 }
 
 // validateTask checks mode-specific inputs before any retrieval or model call.

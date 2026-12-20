@@ -6,7 +6,8 @@ import AssistantEditPreview from './AssistantEditPreview.vue'
 import AssistantGeneratePreview from './AssistantGeneratePreview.vue'
 import AssistantDiagramPreview from './AssistantDiagramPreview.vue'
 import AssistantFindings from './AssistantFindings.vue'
-import type { Exchange } from './store'
+import AssistantOperations from './AssistantOperations.vue'
+import { useAssistant, type Exchange } from './store'
 import type { app, vault } from '../../bridge'
 
 const props = defineProps<{ exchange: Exchange; sessionId: string }>()
@@ -17,6 +18,9 @@ const emit = defineEmits<{
   applied: [results: app.EditApplyResult[]]
   generated: [node: vault.Node]
 }>()
+const store = useAssistant()
+const sourceFeedback = computed(() => new Set(props.exchange.feedback?.sources ?? []))
+const canSelectContext = computed(() => props.exchange.answer.status === 'complete')
 
 const modeLabels: Record<string, string> = {
   question: 'Вопрос', edit: 'Правка', review: 'Ревизия', generate: 'Генерация', diagram: 'Диаграмма', 'change-review': 'Анализ изменений',
@@ -98,12 +102,27 @@ const providerMessages: Record<string, string> = {
         <div v-for="source in exchange.plan.sources" :key="source.id" class="assistant-context">
           <p>{{ source.id }} · {{ source.path }} · строки {{ source.firstLine }}–{{ source.lastLine }}<span v-if="source.draft"> · Черновик</span></p>
           <pre>{{ source.text }}</pre>
+          <button
+            type="button" class="ghost" :aria-pressed="sourceFeedback.has(source.id)"
+            :aria-label="'Источник не подходит: ' + source.id"
+            :disabled="exchange.answer.status === 'running'"
+            @click="store.setSourceFeedback(exchange.answer.requestId, source.id, !sourceFeedback.has(source.id))"
+          >{{ sourceFeedback.has(source.id) ? 'Источник отмечен' : 'Источник не подходит' }}</button>
         </div>
       </details>
+      <p v-if="exchange.answer.status === 'interrupted'" role="status">
+        Генерация была прервана. Сохранённая часть ответа доступна для чтения; автоматическая отправка и применение правки отключены.
+      </p>
       <p v-if="exchange.answer.status === 'cancelled'" role="status">
         Генерация остановлена.<span v-if="exchange.plan.preview"> Уже переданные сведения остаются у провайдера.</span>
       </p>
       <p v-if="exchange.answer.status === 'partial'" role="status">Ответ неполный.</p>
+      <p v-if="exchange.answer.saveError" class="message error" role="alert">
+        {{ exchange.answer.saveError }}
+        <button type="button" class="button" :disabled="store.busy || exchange.answer.status === 'running'" @click="store.retrySave(exchange.answer.requestId)">
+          Повторить сохранение
+        </button>
+      </p>
       <p v-if="exchange.answer.code" role="alert">
         {{ providerMessages[exchange.answer.code] }}
         <span v-if="exchange.answer.retryAfter"> Retry-After {{ exchange.answer.retryAfter }}.</span>
@@ -145,7 +164,19 @@ const providerMessages: Record<string, string> = {
           <pre>{{ file.diff }}</pre>
         </details>
       </section>
+      <AssistantOperations :session-id="sessionId" :request-id="exchange.answer.requestId" :exchange="exchange" />
       <div v-if="exchange.answer.status !== 'running'" class="row-actions">
+        <label v-if="canSelectContext" class="assistant-context-choice">
+          <input
+            type="checkbox" :checked="store.isContextSelected(exchange.answer.requestId)" :disabled="store.busy"
+            @change="store.toggleContext(exchange.answer.requestId)"
+          >
+          Включить реплику в контекст
+        </label>
+        <button
+          type="button" class="ghost" :aria-pressed="!!exchange.feedback?.answer"
+          @click="store.setAnswerFeedback(exchange.answer.requestId, !exchange.feedback?.answer)"
+        >{{ exchange.feedback?.answer ? 'Ответ отмечен' : 'Ответ не решил задачу' }}</button>
         <button type="button" class="ghost" @click="emit('repeat')">Повторить вопрос</button>
       </div>
     </article>

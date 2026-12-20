@@ -6,6 +6,10 @@ export function AcknowledgeCapture(arg1) {
   return window['go']['app']['App']['AcknowledgeCapture'](arg1);
 }
 
+export function AcknowledgeHistoryNotice(arg1) {
+  return window['go']['app']['App']['AcknowledgeHistoryNotice'](arg1);
+}
+
 export function AddPrivateFolder(arg1) {
   return window['go']['app']['App']['AddPrivateFolder'](arg1);
 }
@@ -58,8 +62,20 @@ export function CancelAttachmentScan(arg1) {
   return window['go']['app']['App']['CancelAttachmentScan'](arg1);
 }
 
+export function CancelChatExport(arg1) {
+  return window['go']['app']['App']['CancelChatExport'](arg1);
+}
+
+export function CancelChatVerification(arg1) {
+  return window['go']['app']['App']['CancelChatVerification'](arg1);
+}
+
 export function CancelCommit(arg1) {
   return window['go']['app']['App']['CancelCommit'](arg1);
+}
+
+export function CancelEditUndo(arg1) {
+  return window['go']['app']['App']['CancelEditUndo'](arg1);
 }
 
 export function CancelExportTask(arg1) {
@@ -110,6 +126,10 @@ export function ChangeRange(arg1) {
   return window['go']['app']['App']['ChangeRange'](arg1);
 }
 
+export function ChatVerifyStatus(arg1) {
+  return window['go']['app']['App']['ChatVerifyStatus'](arg1);
+}
+
 export function ChooseAttachmentFiles(arg1) {
   return window['go']['app']['App']['ChooseAttachmentFiles'](arg1);
 }
@@ -134,8 +154,16 @@ export function CloseVault(arg1) {
   return window['go']['app']['App']['CloseVault'](arg1);
 }
 
+export function ConfirmChatExport(arg1) {
+  return window['go']['app']['App']['ConfirmChatExport'](arg1);
+}
+
 export function ConfirmCommit(arg1) {
   return window['go']['app']['App']['ConfirmCommit'](arg1);
+}
+
+export function ConfirmEditUndo(arg1) {
+  return window['go']['app']['App']['ConfirmEditUndo'](arg1);
 }
 
 export function ConfirmExportPlan(arg1) {
@@ -148,6 +176,10 @@ export function ConfirmGenerate(arg1) {
 
 export function ConfirmQuestion(arg1) {
   return window['go']['app']['App']['ConfirmQuestion'](arg1);
+}
+
+export function ConfirmQuestionWithContinuity(arg1) {
+  return window['go']['app']['App']['ConfirmQuestionWithContinuity'](arg1);
 }
 
 export function ConfirmSync(arg1) {
@@ -174,6 +206,10 @@ export function CreateNote(arg1) {
   return window['go']['app']['App']['CreateNote'](arg1);
 }
 
+export function DeleteChat(arg1) {
+  return window['go']['app']['App']['DeleteChat'](arg1);
+}
+
 export function DeleteNamedSearch(arg1) {
   return window['go']['app']['App']['DeleteNamedSearch'](arg1);
 }
@@ -196,6 +232,10 @@ export function DiscardBuffer(arg1) {
 
 export function DuplicateNode(arg1) {
   return window['go']['app']['App']['DuplicateNode'](arg1);
+}
+
+export function EditOperations(arg1) {
+  return window['go']['app']['App']['EditOperations'](arg1);
 }
 
 export function ExportTaskStatus(arg1) {
@@ -242,6 +282,10 @@ export function GitStatus(arg1) {
   return window['go']['app']['App']['GitStatus'](arg1);
 }
 
+export function HistoryStatus(arg1) {
+  return window['go']['app']['App']['HistoryStatus'](arg1);
+}
+
 export function ImportAttachment(arg1) {
   return window['go']['app']['App']['ImportAttachment'](arg1);
 }
@@ -268,6 +312,14 @@ export function LinkProblems(arg1) {
 
 export function ListBrokenLinks(arg1) {
   return window['go']['app']['App']['ListBrokenLinks'](arg1);
+}
+
+export function ListChatExchanges(arg1) {
+  return window['go']['app']['App']['ListChatExchanges'](arg1);
+}
+
+export function ListChats(arg1) {
+  return window['go']['app']['App']['ListChats'](arg1);
 }
 
 export function ListCommands(arg1) {
@@ -310,6 +362,10 @@ export function NavigationSettings(arg1) {
   return window['go']['app']['App']['NavigationSettings'](arg1);
 }
 
+export function NewChat(arg1) {
+  return window['go']['app']['App']['NewChat'](arg1);
+}
+
 export function NoteLinksPage(arg1) {
   return window['go']['app']['App']['NoteLinksPage'](arg1);
 }
@@ -340,6 +396,10 @@ export function OperationsJournal(arg1) {
 
 export function OrphanNotes(arg1) {
   return window['go']['app']['App']['OrphanNotes'](arg1);
+}
+
+export function PinChat(arg1) {
+  return window['go']['app']['App']['PinChat'](arg1);
 }
 
 export function PrepareAttachment(arg1) {
@@ -376,6 +436,14 @@ export function PrepareTemplate(arg1) {
 
 export function PreviewAttachmentSettings(arg1) {
   return window['go']['app']['App']['PreviewAttachmentSettings'](arg1);
+}
+
+export function PreviewChatExport(arg1) {
+  return window['go']['app']['App']['PreviewChatExport'](arg1);
+}
+
+export function PreviewEditUndo(arg1) {
+  return window['go']['app']['App']['PreviewEditUndo'](arg1);
 }
 
 export function PreviewForget(arg1) {
@@ -466,6 +534,10 @@ export function RemovePrivateFolder(arg1) {
   return window['go']['app']['App']['RemovePrivateFolder'](arg1);
 }
 
+export function RenameChat(arg1) {
+  return window['go']['app']['App']['RenameChat'](arg1);
+}
+
 export function RenameNode(arg1) {
   return window['go']['app']['App']['RenameNode'](arg1);
 }
@@ -522,6 +594,10 @@ export function RetryExportPlan(arg1) {
   return window['go']['app']['App']['RetryExportPlan'](arg1);
 }
 
+export function RetrySaveAnswer(arg1) {
+  return window['go']['app']['App']['RetrySaveAnswer'](arg1);
+}
+
 export function SaveCopy(arg1) {
   return window['go']['app']['App']['SaveCopy'](arg1);
 }
@@ -550,8 +626,20 @@ export function Search(arg1) {
   return window['go']['app']['App']['Search'](arg1);
 }
 
+export function SearchChats(arg1) {
+  return window['go']['app']['App']['SearchChats'](arg1);
+}
+
 export function Send(arg1) {
   return window['go']['app']['App']['Send'](arg1);
+}
+
+export function SendWithContinuity(arg1) {
+  return window['go']['app']['App']['SendWithContinuity'](arg1);
+}
+
+export function SetAnswerFeedback(arg1) {
+  return window['go']['app']['App']['SetAnswerFeedback'](arg1);
 }
 
 export function SetAttachmentSettings(arg1) {
@@ -586,6 +674,10 @@ export function SetSecret(arg1) {
   return window['go']['app']['App']['SetSecret'](arg1);
 }
 
+export function SetSourceFeedback(arg1) {
+  return window['go']['app']['App']['SetSourceFeedback'](arg1);
+}
+
 export function SkipExportIssues(arg1) {
   return window['go']['app']['App']['SkipExportIssues'](arg1);
 }
@@ -596,6 +688,10 @@ export function StageDiagramEdit(arg1) {
 
 export function StartAttachmentScan(arg1) {
   return window['go']['app']['App']['StartAttachmentScan'](arg1);
+}
+
+export function StartChatVerification(arg1) {
+  return window['go']['app']['App']['StartChatVerification'](arg1);
 }
 
 export function StartMentions(arg1) {

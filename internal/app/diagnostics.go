@@ -19,12 +19,21 @@ type DiagnosticEngine struct {
 }
 
 type DiagnosticSnapshot struct {
-	Application   string             `json:"application"`
-	Engines       []DiagnosticEngine `json:"engines"`
-	Index         index.Diagnostics  `json:"index"`
-	CacheBytes    int64              `json:"cacheBytes"`
-	RenderPending int                `json:"renderPending"`
-	Warnings      []string           `json:"warnings"`
+	Application   string              `json:"application"`
+	Engines       []DiagnosticEngine  `json:"engines"`
+	Index         index.Diagnostics   `json:"index"`
+	Assistant     DiagnosticAssistant `json:"assistant"`
+	CacheBytes    int64               `json:"cacheBytes"`
+	RenderPending int                 `json:"renderPending"`
+	Warnings      []string            `json:"warnings"`
+}
+
+// DiagnosticAssistant intentionally carries only health and counts. Chat text,
+// source snippets, provider keys and operation bytes never enter diagnostics.
+type DiagnosticAssistant struct {
+	Available bool   `json:"available"`
+	State     string `json:"state"`
+	Chats     int    `json:"chats"`
 }
 
 type DiagnosticRequest struct {
@@ -91,6 +100,15 @@ func (a *App) diagnostics(s *active, settings RendererSettings) DiagnosticSnapsh
 			plantEngine("PlantUML", settings.Version),
 			plantEngine("Graphviz", settings.GraphvizVersion),
 		},
+	}
+	snapshot.Assistant = DiagnosticAssistant{State: "unavailable"}
+	if s.assistant != nil {
+		status, _ := s.assistant.HistoryStatus()
+		snapshot.Assistant.Available = status.Available
+		snapshot.Assistant.Chats = status.Chats
+		if status.Available {
+			snapshot.Assistant.State = "available"
+		}
 	}
 	snapshot.Index.Issues = []index.DiagnosticIssue{}
 	if s.index != nil {

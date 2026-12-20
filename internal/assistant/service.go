@@ -33,36 +33,48 @@ const (
 )
 
 type Plan struct {
-	ID        string          `json:"planId"`
-	Digest    string          `json:"digest"`
-	Model     string          `json:"model"`
-	Mode      string          `json:"mode"`
-	Sources   []Source        `json:"sources"`
-	Total     int             `json:"total"`
-	Partial   bool            `json:"partial"`
-	ExpiresAt int64           `json:"expiresAt"`
-	Preview   *RequestPreview `json:"preview,omitempty"`
+	ID         string             `json:"planId"`
+	Digest     string             `json:"digest"`
+	Model      string             `json:"model"`
+	Mode       string             `json:"mode"`
+	Sources    []Source           `json:"sources"`
+	Total      int                `json:"total"`
+	Partial    bool               `json:"partial"`
+	ExpiresAt  int64              `json:"expiresAt"`
+	Preview    *RequestPreview    `json:"preview,omitempty"`
+	ChatID     string             `json:"chatId,omitempty"`
+	Context    []ContextReply     `json:"context,omitempty"`
+	Continuity *ContinuityWarning `json:"continuity,omitempty"`
 }
 
 type prepared struct {
-	plan           Plan
-	payload        []byte
-	scope          Question
-	profile        profile
-	version        uint64
-	questionMasked bool
-	system         string
-	targets        []editTarget
-	docType        string
-	engine         string
-	changeFiles    []DiffFile
-	fromCommit     string
-	toCommit       string
-	question       Question
+	plan            Plan
+	payload         []byte
+	scope           Question
+	profile         profile
+	version         uint64
+	questionMasked  bool
+	system          string
+	targets         []editTarget
+	docType         string
+	engine          string
+	changeFiles     []DiffFile
+	fromCommit      string
+	toCommit        string
+	question        Question
+	chatID          string
+	contextMessages []message
+	contextReplies  []ContextReply
+	contextIDs      []string
+	contextPaths    []string
+	privacy         string
+	continuity      *ContinuityWarning
 }
 
 type Answer struct {
 	RequestID    string   `json:"requestId"`
+	ChatID       string   `json:"chatId,omitempty"`
+	Ordinal      int      `json:"ordinal,omitempty"`
 	Seq          uint64   `json:"seq"`
 	Status       string   `json:"status"`
 	Mode         string   `json:"mode"`
@@ -74,6 +86,7 @@ type Answer struct {
 	RetryAfter   string   `json:"retryAfter"`
 	Draft        *Draft   `json:"draft,omitempty"`
 	DraftError   string   `json:"draftError,omitempty"`
+	SaveError    string   `json:"saveError,omitempty"`
 }
 
 type Event struct {
@@ -93,6 +106,10 @@ type EventData struct {
 	FinishReason string   `json:"finishReason,omitempty"`
 	Draft        *Draft   `json:"draft,omitempty"`
 	DraftError   string   `json:"draftError,omitempty"`
+	Done         int      `json:"done,omitempty"`
+	Total        int      `json:"total,omitempty"`
+	Code         string   `json:"code,omitempty"`
+	Message      string   `json:"message,omitempty"`
 }
 
 type Citation struct {
@@ -106,13 +123,20 @@ type Citation struct {
 }
 
 type response struct {
-	answer  Answer
-	text    strings.Builder
-	sources []Source
-	cancel  context.CancelFunc
-	planID  string
-	task    prepared
-	staged  []FileEdit
+	answer       Answer
+	text         strings.Builder
+	sources      []Source
+	cancel       context.CancelFunc
+	planID       string
+	task         prepared
+	staged       []FileEdit
+	chatID       string
+	persistMu    sync.Mutex
+	lastPersist  time.Time
+	persistedLen int
+	saveErr      string
+	finished     bool
+	finalStatus  string
 }
 
 // commandSource lists the user AI commands observed by the index scan pass.
@@ -147,18 +171,37 @@ type Service struct {
 	planTimer          *time.Timer
 	active             *response
 	history            []*response
+
+	store       *historyStore
+	historyErr  error
+	historyCfg  historyConfig
+	options     serviceOptions
+	closeOnce   sync.Once
+	exportPlans map[string]*chatExportPlan
+	undoPlans   map[string]*editUndoPlan
+	verifyJobs  map[string]*chatVerifyJob
+	verifyMu    sync.Mutex
 }
 
 func New(ctx context.Context, session string, profiles Profiles, source files, catalogue evidenceIndex,
-	commands commandSource, changes changeSource, publish func(Event), transport http.RoundTripper) *Service {
+	commands commandSource, changes changeSource, publish func(Event), transport http.RoundTripper, options ...Option) *Service {
 	ctx, cancel := context.WithCancel(ctx)
 	client := newChatProvider()
 	if transport != nil {
 		client.client.Transport = transport
 	}
-	return &Service{ctx: ctx, cancel: cancel, session: session, profiles: profiles, provider: client,
+	service := &Service{ctx: ctx, cancel: cancel, session: session, profiles: profiles, provider: client,
 		retrieval: retrieval{index: catalogue, files: source}, commands: commands, changes: changes,
-		publish: publish, clock: time.Now}
+		publish: publish, clock: time.Now, exportPlans: map[string]*chatExportPlan{}, undoPlans: map[string]*editUndoPlan{}, verifyJobs: map[string]*chatVerifyJob{}}
+	for _, option := range options {
+		option(&service.options)
+	}
+	if service.options.historyDir != "" {
+		service.historyCfg = historyConfig{hooks: service.options.historyHooks}
+		service.store, service.historyErr = openHistory(historyPath(service.options.historyDir),
+			historyIdentity{vaultID: service.options.vaultID, rootIdentity: service.options.rootIdentity}, nil, withHistoryHooks(service.options.historyHooks))
+	}
+	return service
 }
 
 func (s *Service) Close() {
@@ -168,6 +211,11 @@ func (s *Service) Close() {
 	s.history = nil
 	s.mu.Unlock()
 	s.work.Wait()
+	s.closeOnce.Do(func() {
+		if s.store != nil {
+			_ = s.store.Close()
+		}
+	})
 }
 
 func (s *Service) Settings() (SettingsView, error) {
@@ -326,11 +374,19 @@ func (s *Service) prepare(question Question, override *profile, system string) (
 		s.preparing = false
 		s.mu.Unlock()
 	}()
+	if err := s.startPlanChat(&question); err != nil {
+		return Plan{}, err
+	}
 	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 	defer cancel()
 	if err := s.retrieval.restrict(ctx, &question, config); err != nil {
 		return Plan{}, err
 	}
+	privacyState, privacyValid := s.currentPrivacy()
+	task := prepared{scope: Question{Folder: question.Folder, File: question.File, paths: question.paths, ChatID: question.ChatID},
+		profile: config, version: version, system: system, chatID: question.ChatID,
+		privacy: privacyFingerprint(privacyState, privacyValid),
+		docType: question.DocType, engine: question.Engine, fromCommit: question.FromCommit, toCommit: question.ToCommit}
 	text := question.Text
 	var questionMasked bool
 	if config.ProfileID == RouterProfile {
@@ -339,9 +395,14 @@ func (s *Service) prepare(question Question, override *profile, system string) (
 			return Plan{}, err
 		}
 	}
-	task := prepared{scope: Question{Folder: question.Folder, File: question.File, paths: question.paths},
-		profile: config, version: version, questionMasked: questionMasked, system: system,
-		docType: question.DocType, engine: question.Engine, fromCommit: question.FromCommit, toCommit: question.ToCommit}
+	bundle, err := s.buildContext(ctx, question, config)
+	if err != nil {
+		return Plan{}, err
+	}
+	task.contextMessages = bundle.messages
+	task.contextReplies = bundle.replies
+	task.contextIDs = bundle.ids
+	task.contextPaths = bundle.dependencyPaths
 	if system == "" {
 		task.system = systemFor(question)
 	}
@@ -357,25 +418,32 @@ func (s *Service) prepare(question Question, override *profile, system string) (
 	masked := question
 	masked.Text = text
 	task.question = masked
-	payload, sources, err := budget(config.Settings, makeTaskRequest(config.Settings, masked, task.system), sources)
+	body := makeTaskRequestWithContext(config.Settings, masked, task.system, bundle.messages)
+	payload, sources, err := budget(config.Settings, body, sources)
 	if err != nil {
 		return Plan{}, err
 	}
 	var preview *RequestPreview
 	if config.ProfileID == RouterProfile {
-		payload, preview, err = makeReview(config.Settings, masked, questionMasked, sources)
+		payload, preview, err = makeReview(config.Settings, masked, questionMasked, sources, bundle.messages, bundle.replies)
 		if err != nil {
 			return Plan{}, err
 		}
 	}
+	continuity, err := s.chatContinuity(ctx, question.ChatID)
+	if err != nil {
+		return Plan{}, err
+	}
 	plan := Plan{Model: config.Model, Mode: question.Mode, Preview: preview,
-		Sources: sources, Total: total, Partial: partial, ExpiresAt: s.clock().Add(120 * time.Second).UnixMilli()}
+		Sources: sources, Total: total, Partial: partial, ExpiresAt: s.clock().Add(120 * time.Second).UnixMilli(),
+		ChatID: question.ChatID, Context: bundle.replies, Continuity: continuity}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if version != s.version || s.ctx.Err() != nil {
 		return Plan{}, ErrStale
 	}
 	task.plan = plan
+	task.continuity = continuity
 	task.payload = payload
 	return s.installPlan(&task), nil
 }
@@ -488,16 +556,17 @@ func budget(settings Settings, body requestBody, candidates []Source) ([]byte, [
 	}
 	var selected []Source
 	var payload []byte
+	current := len(body.Messages) - 1
 	for _, source := range candidates {
 		source.ID = fmt.Sprintf("S%d", len(selected)+1)
-		previous := body.Messages[1].Content
-		body.Messages[1].Content += sourceBlock(source)
+		previous := body.Messages[current].Content
+		body.Messages[current].Content += sourceBlock(source)
 		data, err := json.Marshal(body)
 		if err != nil {
 			return nil, nil, ErrContext
 		}
 		if len(data) > limit {
-			body.Messages[1].Content = previous
+			body.Messages[current].Content = previous
 			continue
 		}
 		selected = append(selected, source)
@@ -549,9 +618,15 @@ func (s *Service) installPlan(plan *prepared) Plan {
 	})
 	view := plan.plan
 	view.Sources = slices.Clone(view.Sources)
+	view.Context = slices.Clone(view.Context)
 	if view.Preview != nil {
 		preview := *view.Preview
 		view.Preview = &preview
+	}
+	if view.Continuity != nil {
+		continuity := *view.Continuity
+		continuity.Issues = slices.Clone(continuity.Issues)
+		view.Continuity = &continuity
 	}
 	return view
 }
@@ -565,11 +640,19 @@ func (s *Service) discardPlan() {
 }
 
 func (s *Service) Send(id, digest string) (string, error) {
-	return s.send(id, digest, false)
+	return s.send(id, digest, false, "")
+}
+
+func (s *Service) SendWithContinuity(id, digest, continuity string) (string, error) {
+	return s.send(id, digest, false, continuity)
 }
 
 func (s *Service) Confirm(id, digest string) (string, error) {
-	return s.send(id, digest, true)
+	return s.send(id, digest, true, "")
+}
+
+func (s *Service) ConfirmWithContinuity(id, digest, continuity string) (string, error) {
+	return s.send(id, digest, true, continuity)
 }
 
 func (s *Service) Refine(id, digest string, keep []string) (Plan, error) {
@@ -593,6 +676,12 @@ func (s *Service) Refine(id, digest string, keep []string) (Plan, error) {
 	if len(keep) != len(selected) {
 		return Plan{}, ErrQuestion
 	}
+	for _, source := range current.plan.Sources {
+		if !slices.Contains(keep, source.ID) && s.contextUsesPath(current, source.Path) {
+			s.discardPlan()
+			return Plan{}, ErrContextExcluded
+		}
+	}
 	next := *current
 	next.plan.Sources = selected
 	next.targets = slices.DeleteFunc(slices.Clone(next.targets), func(target editTarget) bool {
@@ -602,14 +691,14 @@ func (s *Service) Refine(id, digest string, keep []string) (Plan, error) {
 		return !slices.ContainsFunc(selected, func(source Source) bool { return source.Path == file.Path })
 	})
 	next.payload, next.plan.Preview, err = makeReview(config.Settings, current.question,
-		current.questionMasked, selected)
+		current.questionMasked, selected, current.contextMessages, current.contextReplies)
 	if err != nil {
 		return Plan{}, err
 	}
 	return s.installPlan(&next), nil
 }
 
-func (s *Service) send(id, digest string, confirmed bool) (string, error) {
+func (s *Service) send(id, digest string, confirmed bool, continuity string) (string, error) {
 	s.mu.Lock()
 	if !confirmed {
 		config, err := s.profiles.load()
@@ -653,6 +742,14 @@ func (s *Service) send(id, digest string, confirmed bool) (string, error) {
 		}
 		return "", err
 	}
+	if err := s.verifyContinuityForPlan(ctx, plan); err != nil {
+		s.CancelPlan(id)
+		return "", err
+	}
+	if plan.continuity != nil && continuity != plan.continuity.Digest {
+		s.CancelPlan(id)
+		return "", ErrContinuityRequired
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.plan != plan || !s.matches(plan, id, digest) {
@@ -664,22 +761,40 @@ func (s *Service) send(id, digest string, confirmed bool) (string, error) {
 		return "", ErrStale
 	}
 	secret, err := s.profiles.secret(config)
-	s.discardPlan()
+	if err != nil {
+		s.discardPlan()
+		return "", err
+	}
+	requestID := uuid.NewString()
+	startResult, err := s.startExchange(plan, requestID)
 	if err != nil {
 		return "", err
 	}
+	s.discardPlan()
 	ctx, stop := context.WithCancel(s.ctx)
-	requestID := uuid.NewString()
-	answer := &response{answer: Answer{RequestID: requestID, Status: "running", Mode: plan.plan.Mode,
-		CitedIDs: []string{}, UnknownIDs: []string{}}, sources: plan.plan.Sources, cancel: stop, planID: id, task: *plan}
+	answer := &response{answer: Answer{RequestID: requestID, ChatID: plan.chatID, Ordinal: startResult.Ordinal,
+		Status: "running", Mode: plan.plan.Mode, CitedIDs: []string{}, UnknownIDs: []string{}},
+		sources: plan.plan.Sources, cancel: stop, planID: id, task: *plan, chatID: plan.chatID}
 	s.active = answer
-	if len(s.history) == historyLimit {
+	if len(s.history) >= historyLimit {
+		for index, item := range s.history {
+			if item.statusFinished() && item.saveErr == "" {
+				s.history = slices.Delete(s.history, index, index+1)
+				break
+			}
+		}
+	}
+	if len(s.history) >= historyLimit {
 		s.history = slices.Delete(s.history, 0, 1)
 	}
 	s.history = append(s.history, answer)
 	s.work.Add(1)
 	go s.generate(ctx, answer, preparedRequest{settings: config.Settings, body: plan.payload, secret: secret})
 	return requestID, nil
+}
+
+func (r *response) statusFinished() bool {
+	return r.answer.Status != "" && r.answer.Status != "running"
 }
 
 func (s *Service) matches(plan *prepared, id, digest string) bool {
@@ -690,6 +805,9 @@ func (s *Service) matches(plan *prepared, id, digest string) bool {
 func (s *Service) checkSources(ctx context.Context, plan *prepared) error {
 	scope := plan.scope
 	if err := s.retrieval.restrict(ctx, &scope, plan.profile); err != nil {
+		return err
+	}
+	if err := s.recheckPreparedContext(ctx, plan); err != nil {
 		return err
 	}
 	if plan.plan.Mode == ModeChangeReview {
@@ -751,13 +869,15 @@ func (s *Service) find(id string) *response {
 
 func (s *Service) Snapshot(id string) (Answer, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if response := s.find(id); response != nil {
 		snapshot := response.answer
 		snapshot.Text = response.text.String()
+		snapshot.SaveError = response.saveErr
+		s.mu.Unlock()
 		return snapshot, nil
 	}
-	return Answer{}, ErrAnswer
+	s.mu.Unlock()
+	return s.snapshotStored(id)
 }
 
 func (s *Service) Stop(id string) error {
@@ -775,9 +895,19 @@ func (s *Service) Citation(requestID, sourceID string) (Citation, error) {
 	response := s.find(requestID)
 	if response == nil || !slices.Contains(response.answer.CitedIDs, sourceID) || s.ctx.Err() != nil {
 		s.mu.Unlock()
+		if response == nil || s.ctx.Err() == nil {
+			if stored, err := s.citationStored(requestID, sourceID); err == nil || !errors.Is(err, ErrAnswer) {
+				return stored, err
+			}
+		}
 		return Citation{}, ErrAnswer
 	}
-	source := response.sources[slices.IndexFunc(response.sources, func(source Source) bool { return source.ID == sourceID })]
+	index := slices.IndexFunc(response.sources, func(source Source) bool { return source.ID == sourceID })
+	if index < 0 {
+		s.mu.Unlock()
+		return Citation{}, ErrAnswer
+	}
+	source := response.sources[index]
 	if response.answer.Mode == ModeChangeReview {
 		s.mu.Unlock()
 		return Citation{Source: source, State: "current", Line: source.FirstLine, Column: source.Column,
@@ -841,12 +971,18 @@ func (s *Service) generate(ctx context.Context, answer *response, request prepar
 
 func (s *Service) appendDelta(ctx context.Context, answer *response, text string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if ctx.Err() != nil {
+		s.mu.Unlock()
 		return
 	}
 	answer.text.WriteString(text)
 	s.event(answer, "answer.delta", EventData{Text: text})
+	seq := answer.answer.Seq
+	full := answer.text.String()
+	s.mu.Unlock()
+	if s.store != nil && answer.chatID != "" {
+		s.persistProgress(answer, seq, full)
+	}
 }
 
 var citationPattern = regexp.MustCompile(`\[(S[0-9]+)\]`)
@@ -870,7 +1006,8 @@ func (s *Service) finish(ctx context.Context, response *response, final completi
 	case final.reason != "stop":
 		answer.Status = "partial"
 	}
-	for _, match := range citationPattern.FindAllStringSubmatch(response.text.String(), -1) {
+	text := response.text.String()
+	for _, match := range citationPattern.FindAllStringSubmatch(text, -1) {
 		id := match[1]
 		if slices.ContainsFunc(response.sources, func(source Source) bool { return source.ID == id }) {
 			if !slices.Contains(answer.CitedIDs, id) {
@@ -881,6 +1018,14 @@ func (s *Service) finish(ctx context.Context, response *response, final completi
 		}
 	}
 	s.buildDraft(response, answer)
+	if s.store != nil && response.chatID != "" {
+		snap := finalSnapshot{status: answer.Status, seq: answer.Seq + 1, text: text,
+			finishReason: answer.FinishReason, code: answer.Code, retryAfter: answer.RetryAfter,
+			cited: append([]string(nil), answer.CitedIDs...), unknown: append([]string(nil), answer.UnknownIDs...)}
+		response.finalStatus = answer.Status
+		s.persistFinal(response, snap)
+		answer.SaveError = response.saveErr
+	}
 	s.event(response, "answer.done", EventData{Status: answer.Status, Mode: answer.Mode, CitedIDs: answer.CitedIDs,
 		UnknownIDs: answer.UnknownIDs, FinishReason: answer.FinishReason, Draft: answer.Draft, DraftError: answer.DraftError})
 }

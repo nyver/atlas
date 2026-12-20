@@ -565,6 +565,9 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 			publishAnswer(event)
 		}
 	}, a.assistantTransport)
+	if err := a.current.assistant.ReconcileEditOperations(); err != nil {
+		_ = log.write(assistantModule, diagnosticFailed, 0, 0, 0)
+	}
 	return result(OpenResponse{Session: &SessionInfo{
 		SessionID: a.current.id, VaultID: profile.VaultID, Name: profile.Name, RootID: w.RootID,
 		InitialFileID: initial, FTS5: a.fts5, Layout: layout,

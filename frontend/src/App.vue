@@ -260,7 +260,7 @@ const hotkeyModalOpen = computed(() => !!modal.value || gitOpen.value || diagnos
   commandsOpen.value || refactorOpen.value || rendererSettingsOpen.value || autoSaveSettingsOpen.value ||
   notesSettingsOpen.value || attachmentSettingsOpen.value || exportOpen.value || privacySettingsOpen.value ||
   templateOpen.value || searchMode.value !== undefined || forgetting.value ||
-  !!assistant.review || !!pdfTarget.value || !!imageForm.value || !!attachmentBatch.value?.running)
+  !!assistant.review || !!assistant.continuity || !!assistant.exportPreview || !!pdfTarget.value || !!imageForm.value || !!attachmentBatch.value?.running)
 
 async function ask(options: Modal) {
   if (completeModal) return 'cancel'
@@ -1783,7 +1783,7 @@ async function navigateCitation(citation: app.CitationResponse) {
 function keys(event: KeyboardEvent) {
   if (workspaceLocked.value) return
   if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value || diagnosticsOpen.value ||
-    commandsOpen.value || refactorOpen.value || exportOpen.value || privacySettingsOpen.value || assistant.review) return
+    commandsOpen.value || refactorOpen.value || exportOpen.value || privacySettingsOpen.value || assistant.review || assistant.continuity || assistant.exportPreview) return
   const tab = current.value
   const code = (!event.code || event.code === 'Unidentified') && /^[a-z]$/iu.test(event.key)
     ? 'Key' + event.key.toUpperCase() : event.code
@@ -2293,6 +2293,10 @@ onBeforeUnmount(() => {
           <template v-if="modal.forget.recovery.length">
             <h3>Восстановление</h3>
             <ul><li v-for="(path, index) in modal.forget.recovery" :key="index">{{ path }}</li></ul>
+          </template>
+          <template v-if="modal.forget.assistantHistory">
+            <h3>История ассистента</h3>
+            <p>Локальная история чатов профиля (вопросы, ответы, снимки цитат, отметки и данные отмены правок) будет удалена вместе с профилем.</p>
           </template>
           <p v-if="modal.forget.unreadable">Записей, которые не удалось прочитать: {{ modal.forget.unreadable }}.</p>
         </div>

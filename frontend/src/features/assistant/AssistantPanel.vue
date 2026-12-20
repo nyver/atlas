@@ -19,10 +19,20 @@ const workspace = useWorkspace()
 const store = useAssistant()
 const { sessionId, question, scope, overview, mode, engine, docType, commandId, commands, commandsError,
   settings, models, settingsError, chats, activeChatId, activeChat, busy, preparing, stopping, running,
-  error, review, refining } = storeToRefs(store)
+  error, review, refining, reviewContinuityAck, continuity, historyAvailable, historyNoticeRequired, historyError: historyStoreError,
+  verifying, verifyProgress, verifyError, activeVerification, searchQuery, searchHits, searchCursor, searchError,
+  searchLoading, searchAttempted, exportPreview, exportError, exportNotice, exporting, chatDeleteBlocked,
+  scrollTarget, chatsError, chatsCursor, loadingChats } = storeToRefs(store)
 const input = useTemplateRef('question')
 const reviewDialog = useTemplateRef<HTMLDialogElement>('reviewDialog')
+const deleteDialog = useTemplateRef<HTMLDialogElement>('deleteDialog')
+const exportDialog = useTemplateRef<HTMLDialogElement>('exportDialog')
 const scrollArea = useTemplateRef('scroll')
+const renaming = ref(false)
+const renameTitle = ref('')
+const renameInput = useTemplateRef<HTMLInputElement>('renameInput')
+const deleteBusy = ref(false)
+const deleteError = ref('')
 const settingsOpen = ref(false)
 const settingsBusy = ref(false)
 const checked = ref(false)
@@ -101,6 +111,30 @@ watch(activeChatId, () => {
   citationError.value = ''
   citationLoading.value = false
   citationRequestId.value = ''
+  renaming.value = false
+  deleteError.value = ''
+})
+watch(exportPreview, async preview => {
+  await nextTick()
+  const dialog = exportDialog.value
+  if (preview && dialog && !dialog.open) dialog.showModal()
+  if (!preview && dialog?.open) dialog.close()
+})
+watch(scrollTarget, async target => {
+  if (!target) return
+  await nextTick()
+  if (target.chatId !== activeChatId.value) return
+  const area = scrollArea.value
+  if (!area) return
+  if (!target.requestId) {
+    area.scrollTop = 0
+    return
+  }
+  const node = area.querySelector<HTMLElement>(`[data-request-id="${target.requestId}"]`)
+  if (node) {
+    node.scrollIntoView({ block: 'center' })
+    node.focus?.()
+  }
 })
 watch([sessionId, activeChatId], () => {
   copyVersion++
@@ -121,6 +155,7 @@ watch(settingsOpen, async open => {
   if (area) area.scrollTop = open ? 0 : area.scrollHeight
 })
 watchEffect(() => { store.validateReview() })
+watchEffect(() => { store.validateContinuity() })
 watch(() => !!review.value, async (open, wasOpen) => {
   await nextTick()
   if (open && review.value && !reviewDialog.value?.open) reviewDialog.value?.showModal()
@@ -168,8 +203,109 @@ async function loadRange() {
   }
 }
 
-async function taskApplied(results: app.EditApplyResult[]) {
+async function taskApplied(requestId: string, results: app.EditApplyResult[]) {
   if (results.some(item => item.status === 'applied')) await workspace.checkDisk()
+  await store.refreshOperations(requestId)
+}
+
+async function loadOlderMessages() {
+  const area = scrollArea.value
+  const previousHeight = area?.scrollHeight ?? 0
+  const previousTop = area?.scrollTop ?? 0
+  await store.loadOlderExchanges()
+  await nextTick()
+  if (area) area.scrollTop = area.scrollHeight - previousHeight + previousTop
+}
+
+function onScroll() {
+  const area = scrollArea.value
+  if (!area || area.scrollTop > 48 || !activeChat.value?.nextCursor || activeChat.value.loadingOlder) return
+  void loadOlderMessages()
+}
+
+function startRename() {
+  const chat = activeChat.value
+  if (!chat) return
+  renameTitle.value = chat.title
+  renaming.value = true
+  void nextTick(() => { renameInput.value?.focus(); renameInput.value?.select() })
+}
+
+function cancelRename() {
+  renaming.value = false
+  renameTitle.value = ''
+}
+
+async function saveRename() {
+  const chat = activeChat.value
+  if (!chat || !renameTitle.value.trim()) return
+  const ok = await store.renameChat(chat.id, renameTitle.value)
+  if (ok) cancelRename()
+}
+
+async function openDelete() {
+  deleteError.value = ''
+  if (deleteDialog.value && !deleteDialog.value.open) deleteDialog.value.showModal()
+}
+
+function closeDelete() {
+  if (deleteBusy.value) return
+  if (deleteDialog.value?.open) deleteDialog.value.close()
+}
+
+async function confirmDelete() {
+  const chat = activeChat.value
+  if (!chat || deleteBusy.value) return
+  deleteBusy.value = true
+  deleteError.value = ''
+  try {
+    const removed = await store.deleteChat(chat.id)
+    if (removed) {
+      if (deleteDialog.value?.open) deleteDialog.value.close()
+    } else {
+      deleteError.value = store.error || 'Не удалось удалить чат.'
+    }
+  } finally {
+    deleteBusy.value = false
+  }
+}
+
+function setReviewAck(event: Event) {
+  store.toggleReviewContinuityAck(event.target instanceof HTMLInputElement && event.target.checked)
+}
+
+async function submitSearch() {
+  await store.search()
+}
+
+function closeSearch() {
+  store.clearSearch()
+}
+
+async function runSearchAgain() {
+  await store.search()
+}
+
+async function loadMoreSearch() {
+  await store.search(false)
+}
+
+async function openExportDialog() {
+  exportError.value = ''
+  await store.openExport()
+}
+
+async function cancelExportDialog() {
+  if (exporting.value) return
+  await store.cancelExport()
+}
+
+async function confirmExportDialog() {
+  await store.confirmExport()
+}
+
+async function retryVerification() {
+  await store.startChatVerification()
 }
 
 async function taskGenerated(node: vault.Node) {
@@ -198,8 +334,10 @@ onMounted(() => {
 })
 
 async function submit() {
-  if (busy.value || !ready.value || dirty.value || modeBlocked.value || !question.value.trim()) return
+  if (busy.value || !ready.value || dirty.value || modeBlocked.value || !question.value.trim() ||
+    !historyAvailable.value || historyNoticeRequired.value) return
   const ref = sessionId.value
+  const selectedChatId = activeChatId.value
   const modelSettings = settings.value
   const textBefore = question.value
   const selectedScope = mode.value === 'change-review' ? 'vault' : scope.value
@@ -216,7 +354,7 @@ async function submit() {
   const selectedFolder = workspace.selectedFolder
   const isOverview = overview.value
   const isCurrent = () => {
-    if (sessionId.value !== ref || settings.value !== modelSettings || question.value !== textBefore ||
+    if (sessionId.value !== ref || activeChatId.value !== selectedChatId || settings.value !== modelSettings || question.value !== textBefore ||
       scope.value !== selectedScope || overview.value !== isOverview || mode.value !== selectedMode ||
       engine.value !== selectedEngine || docType.value !== selectedDocType || commandId.value !== selectedCommandId ||
       fromCommit.value !== selectedFrom || toCommit.value !== selectedTo) return false
@@ -373,16 +511,62 @@ async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
     </header>
     <div class="assistant-chats">
       <label>Чат
-        <select v-model="chatSelection">
-          <option v-for="chat in chats" :key="chat.id" :value="chat.id">{{ chat.title }}</option>
+        <select v-model="chatSelection" :disabled="!historyAvailable || historyNoticeRequired">
+          <option v-for="chat in chats" :key="chat.id" :value="chat.id">{{ chat.pinned ? '★ ' : '' }}{{ chat.title }}</option>
         </select>
       </label>
-      <button class="ghost" type="button" @click="store.newChat()">Новый чат</button>
+      <button class="ghost" type="button" :disabled="!historyAvailable || historyNoticeRequired" @click="store.newChat()">Новый чат</button>
       <button class="ghost" type="button" :aria-pressed="fullscreen" @click="emit('fullscreen')">
         {{ fullscreen ? 'В колонку' : 'Развернуть' }}
       </button>
+      <div class="row-actions assistant-chat-actions">
+        <button v-if="activeChat" class="ghost" type="button" :disabled="!historyAvailable || historyNoticeRequired || renaming" @click="startRename()">Переименовать</button>
+        <button
+          v-if="activeChat" class="ghost" type="button" :aria-pressed="activeChat.pinned"
+          :disabled="!historyAvailable || historyNoticeRequired" @click="store.pinChat(activeChat.id, !activeChat.pinned)"
+        >{{ activeChat.pinned ? 'Открепить' : 'Закрепить' }}</button>
+        <button
+          v-if="activeChat" class="ghost" type="button" :disabled="!historyAvailable || historyNoticeRequired || chatDeleteBlocked"
+          :title="chatDeleteBlocked ? 'Дождитесь завершения записи или сверки' : ''" @click="openDelete()"
+        >Удалить чат</button>
+        <button v-if="activeChat" class="ghost" type="button" :disabled="!historyAvailable || !!exportPreview || exporting" @click="openExportDialog()">Экспорт чата</button>
+        <button v-if="chatsCursor" class="ghost" type="button" :disabled="loadingChats" @click="store.loadMoreChats()">{{ loadingChats ? 'Загрузка…' : 'Ещё чаты' }}</button>
+      </div>
+      <form v-if="renaming" class="assistant-rename" @submit.prevent="saveRename()">
+        <label>Название чата
+          <input ref="renameInput" v-model="renameTitle" type="text" maxlength="200" required @keydown.esc.stop.prevent="cancelRename()">
+        </label>
+        <button class="button" type="submit" :disabled="!renameTitle.trim()">Сохранить</button>
+        <button class="ghost" type="button" @click="cancelRename()">Отмена</button>
+      </form>
+      <p v-if="chatsError" class="message error" role="alert">{{ chatsError }}</p>
+      <form class="assistant-chat-search" role="search" @submit.prevent="submitSearch()">
+        <label>Поиск по сообщениям
+          <input v-model="searchQuery" type="search" maxlength="512" aria-label="Поиск по сообщениям" placeholder="Слово или фраза">
+        </label>
+        <button class="button" type="submit" :disabled="searchLoading || !historyAvailable">Найти</button>
+        <button v-if="searchAttempted || searchQuery" class="ghost" type="button" @click="closeSearch()">Очистить</button>
+      </form>
+      <p v-if="searchLoading" role="status" class="assistant-muted">Поиск…</p>
+      <p v-else-if="searchError" class="message error" role="alert">
+        {{ searchError }}
+        <button class="button" type="button" @click="runSearchAgain()">Повторить поиск</button>
+      </p>
+      <p v-else-if="searchAttempted && !searchHits.length" role="status" class="assistant-muted">Ничего не найдено.</p>
+      <ul v-if="searchHits.length" class="assistant-search-results" aria-label="Результаты поиска">
+        <li v-for="hit in searchHits" :key="hit.chatId + ':' + hit.requestId + ':' + hit.kind">
+          <button type="button" class="link-button" @click="store.openSearchHit(hit)">
+            {{ hit.chatTitle || 'Чат' }} · {{ hit.kind === 'title' ? 'название' : hit.kind === 'question' ? 'вопрос' : 'ответ' }}
+            <span v-if="hit.ordinal"> · обмен {{ hit.ordinal }}</span>
+          </button>
+          <p class="assistant-muted">{{ hit.snippet }}</p>
+        </li>
+      </ul>
+      <button v-if="searchCursor" class="ghost" type="button" :disabled="searchLoading" @click="loadMoreSearch()">Ещё результаты</button>
+      <p v-if="exportNotice" role="status">{{ exportNotice }}</p>
+      <p v-if="exportError && !exportPreview" class="message error" role="alert">{{ exportError }}</p>
     </div>
-    <div ref="scroll" class="assistant-scroll">
+    <div ref="scroll" class="assistant-scroll" @scroll="onScroll">
       <section v-if="settingsOpen" class="assistant-settings" aria-label="Настройки модели">
         <p v-if="settingsError" class="message error" role="alert">{{ settingsError }}</p>
         <template v-if="config">
@@ -429,17 +613,52 @@ async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
         <button v-else class="button" type="button" @click="store.loadSettings()">Повторить чтение настроек</button>
       </section>
 
+      <section v-if="historyNoticeRequired" class="assistant-notice assistant-draft" role="alertdialog" aria-labelledby="history-notice-title">
+        <h3 id="history-notice-title">История чатов сохраняется в профиле базы</h3>
+        <p>До первой записи Атлас сохраняет вопросы, ответы и использованные фрагменты источников (включая фрагменты черновиков) в локальном файле истории профиля рядом с индексом документов. Данные не синхронизируются через Git и не шифруются отдельно средствами Атласа.</p>
+        <p>Удалить можно отдельный чат (вместе с его снимками, отметками и возможностью отменить правки) или весь профиль базы через «Забыть базу». Документы базы при удалении истории не изменяются.</p>
+        <button class="button primary" type="button" @click="store.acknowledgeHistoryNotice()">Понятно</button>
+      </section>
+      <p v-if="!historyAvailable" class="message error" role="alert">{{ historyStoreError || 'История ассистента недоступна; остальные функции базы продолжают работать.' }}</p>
+      <section v-if="verifying" class="assistant-draft" aria-label="Проверка источников чата">
+        <p role="status">Проверка источников: {{ verifyProgress.done }} из {{ verifyProgress.total || '…' }}</p>
+        <button class="ghost" type="button" @click="store.cancelChatVerification()">Отменить проверку</button>
+      </section>
+      <p v-if="verifyError" class="message error" role="alert">
+        {{ verifyError }}
+        <button class="button" type="button" @click="retryVerification()">Повторить проверку</button>
+      </p>
+      <section v-if="activeVerification?.issues?.length" class="assistant-draft assistant-verification" aria-label="Изменения в источниках">
+        <h3>Изменения в источниках прежних ответов</h3>
+        <p v-if="activeVerification.cancelled" role="status">Проверка отменена; часть источников не проверена.</p>
+        <ul>
+          <li v-for="(issue, index) in activeVerification.issues" :key="index">
+            Обмен {{ issue.ordinal || '—' }}: {{ issue.reason }}<span v-if="issue.path"> · {{ issue.path }}</span>
+          </li>
+        </ul>
+        <p class="assistant-muted">При продолжении будут использованы заново собранные актуальные источники; устаревшие реплики не включаются автоматически.</p>
+      </section>
       <div class="assistant-feed" aria-label="Лента диалога">
+        <p v-if="activeChat?.loading" role="status" class="assistant-muted">Загрузка истории чата…</p>
+        <p v-if="activeChat?.error" class="message error" role="alert">
+          {{ activeChat.error }}
+          <button class="button" type="button" @click="store.reloadActiveChat()">Повторить загрузку</button>
+        </p>
+        <button
+          v-if="activeChat?.nextCursor" class="ghost" type="button" :disabled="activeChat.loadingOlder"
+          @click="loadOlderMessages()"
+        >{{ activeChat.loadingOlder ? 'Загрузка старых сообщений…' : 'Загрузить более ранние сообщения' }}</button>
         <AssistantExchange
           v-for="item in activeChat?.exchanges ?? []" :key="item.answer.requestId"
+          :data-request-id="item.answer.requestId"
           :exchange="item" :session-id="sessionId"
           @cite="sourceId => showCitation(item.answer.requestId, sourceId)"
           @repeat="question = item.question; focus()"
           @copy="copyMessage"
-          @applied="taskApplied"
+          @applied="results => taskApplied(item.answer.requestId, results)"
           @generated="taskGenerated"
         />
-        <p v-if="!activeChat?.exchanges.length" class="assistant-muted">Задайте вопрос, чтобы начать диалог.</p>
+        <p v-if="activeChat && !activeChat.loading && !activeChat.exchanges.length" class="assistant-muted">Задайте вопрос, чтобы начать диалог.</p>
       </div>
       <section v-if="citation" class="assistant-citation" aria-label="Цитата">
         <header><h3>{{ citation.source.id }} · {{ citation.source.path }}</h3><button class="ghost" aria-label="Закрыть цитату" @click="citation = undefined">×</button></header>
@@ -462,6 +681,19 @@ async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
       :role="copyFeedback.failed ? 'alert' : 'status'"
     >{{ copyFeedback.message }}</p>
     <form class="assistant-composer" @submit.prevent="submit">
+      <section v-if="continuity?.continuity?.issues?.length" class="assistant-draft assistant-continuity" aria-label="Предупреждение об источниках">
+        <h3>Перед продолжением чата</h3>
+        <p>Источники прежних ответов изменились. Новый запрос будет использовать заново собранные актуальные источники; устаревшие реплики в него не попадут.</p>
+        <ul>
+          <li v-for="(issue, index) in continuity.continuity.issues" :key="index">
+            Обмен {{ issue.ordinal || '—' }}: {{ issue.reason }}<span v-if="issue.path"> · {{ issue.path }}</span>
+          </li>
+        </ul>
+        <div class="row-actions">
+          <button type="button" class="button primary" :disabled="preparing" @click="store.confirmContinuity()">Ознакомлен, продолжить</button>
+          <button type="button" class="button" :disabled="preparing" @click="store.dismissContinuity('Отправка отменена.')">Отмена</button>
+        </div>
+      </section>
       <p v-if="!ready" class="assistant-muted">
         {{ settings?.mode === 'OFF' ? 'Ассистент выключен для этой базы.' :
           settings?.profileId === 'router' && settings.mode !== 'EXTERNAL_REVIEW' ? 'Политика базы разрешает только локальную модель.' : 'Настройте выбранную модель.' }}
@@ -557,7 +789,7 @@ async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
         <button v-if="running" type="button" class="button" :disabled="stopping" @click="store.stop()">{{ stopping ? 'Останавливается…' : 'Остановить' }}</button>
         <button
           v-else type="submit" class="button primary"
-          :disabled="busy || !ready || dirty || modeBlocked || !question.trim() || (scope === 'selection' && !selection) || (scope === 'document' && !workspace.current)"
+          :disabled="busy || !ready || !historyAvailable || historyNoticeRequired || dirty || modeBlocked || !question.trim() || (scope === 'selection' && !selection) || (scope === 'document' && !workspace.current)"
         >
           {{ preparing ? 'Подготовка…' : settings?.profileId === 'router' ? 'Просмотреть запрос' : mode === 'question' ? 'Задать вопрос' : 'Выполнить задачу' }}
         </button>
@@ -579,6 +811,27 @@ async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
       </details>
       <h3>Вопрос</h3>
       <pre>{{ review.preview.question }}</pre>
+      <section v-if="review.context?.length" aria-label="Включённые реплики">
+        <h3>Включённые реплики истории</h3>
+        <div v-for="reply in review.context" :key="reply.requestId" class="assistant-context">
+          <p>Обмен {{ reply.ordinal }}<span v-if="reply.masked"> · маскировано</span></p>
+          <p class="assistant-muted">Вопрос</p>
+          <pre>{{ reply.question }}</pre>
+          <p class="assistant-muted">Ответ</p>
+          <pre>{{ reply.answer }}</pre>
+        </div>
+      </section>
+      <section v-if="review.continuity?.issues?.length" class="assistant-draft">
+        <h3>Изменения источников прежних ответов</h3>
+        <ul>
+          <li v-for="(issue, index) in review.continuity.issues" :key="index">
+            Обмен {{ issue.ordinal || '—' }}: {{ issue.reason }}<span v-if="issue.path"> · {{ issue.path }}</span>
+          </li>
+        </ul>
+        <label class="assistant-review-source">
+          <input type="checkbox" :checked="reviewContinuityAck" :disabled="preparing" @change="setReviewAck"> Ознакомлен с изменениями источников
+        </label>
+      </section>
       <h3>Источники</h3>
       <p v-if="!review.sources.length" role="status">Для отправки нужен хотя бы один источник.</p>
       <div v-for="source in review.sources" :key="source.id" class="assistant-context">
@@ -594,10 +847,47 @@ async function copyMessage(text: string, kind?: AnswerCopyBlock['kind']) {
       </details>
       <div class="dialog-actions">
         <button type="button" class="button" autofocus @click="store.dismissReview()">Отмена</button>
-        <button type="button" class="button primary" :disabled="refining || preparing || !review.sources.length" @click="store.confirmReview()">
+        <button
+          type="button" class="button primary"
+          :disabled="refining || preparing || !review.sources.length || (!!review.continuity?.issues?.length && !reviewContinuityAck)"
+          @click="store.confirmReview()"
+        >
           Подтвердить и отправить
         </button>
       </div>
+    </dialog>
+    <dialog ref="deleteDialog" class="dialog" aria-labelledby="delete-chat-title" @cancel.prevent="closeDelete()">
+      <h2 id="delete-chat-title">Удалить чат?</h2>
+      <p>Будут удалены сообщения, снимки цитат, результаты поиска, отметки и возможность отменить применённые в этом чате правки. Документы базы останутся без изменений.</p>
+      <p v-if="deleteError" class="message error" role="alert">{{ deleteError }}</p>
+      <div class="dialog-actions">
+        <button type="button" class="button" :disabled="deleteBusy" @click="closeDelete()">Отмена</button>
+        <button type="button" class="button primary" :disabled="deleteBusy || chatDeleteBlocked" @click="confirmDelete()">
+          {{ deleteBusy ? 'Удаление…' : 'Удалить чат' }}
+        </button>
+      </div>
+    </dialog>
+    <dialog ref="exportDialog" class="dialog assistant-review" aria-labelledby="chat-export-title" @cancel.prevent="cancelExportDialog()">
+      <template v-if="exportPreview">
+        <h2 id="chat-export-title">Экспорт чата в Markdown</h2>
+        <p>{{ exportPreview.title }} · {{ exportPreview.bytes }} байт · обменов: {{ exportPreview.included }}<span v-if="exportPreview.excluded"> · исключено: {{ exportPreview.excluded }}</span></p>
+        <p v-if="exportPreview.warnings.length" class="message error" role="alert">
+          Внимание: часть обменов исключена или требует проверки.
+          <ul><li v-for="(warning, index) in exportPreview.warnings" :key="index">{{ warning }}</li></ul>
+        </p>
+        <p class="assistant-muted">Файл сохраняется локально в выбранное место вне базы и профиля. Содержимое снимков источников, ключи провайдера, служебные данные и резервные версии правок в экспорт не включаются. Текст экранирован и не содержит активного HTML.</p>
+        <details open>
+          <summary>Предварительный просмотр</summary>
+          <pre data-testid="chat-export-preview">{{ exportPreview.markdown }}</pre>
+        </details>
+        <p v-if="exportError" class="message error" role="alert">{{ exportError }}</p>
+        <div class="dialog-actions">
+          <button type="button" class="button" :disabled="exporting" @click="cancelExportDialog()">Отмена</button>
+          <button type="button" class="button primary" :disabled="exporting" @click="confirmExportDialog()">
+            {{ exporting ? 'Экспорт…' : 'Подтвердить экспорт' }}
+          </button>
+        </div>
+      </template>
     </dialog>
   </Teleport>
 </template>

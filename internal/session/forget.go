@@ -23,13 +23,14 @@ var (
 )
 
 type ForgetPreview struct {
-	VaultID       string   `json:"vaultId"`
-	Name          string   `json:"name"`
-	Drafts        []string `json:"drafts"`
-	Recovery      []string `json:"recovery"`
-	Unreadable    int      `json:"unreadable"`
-	ForgetPending bool     `json:"forgetPending"`
-	FilesRemain   bool     `json:"filesRemain"`
+	VaultID          string   `json:"vaultId"`
+	Name             string   `json:"name"`
+	Drafts           []string `json:"drafts"`
+	Recovery         []string `json:"recovery"`
+	AssistantHistory bool     `json:"assistantHistory"`
+	Unreadable       int      `json:"unreadable"`
+	ForgetPending    bool     `json:"forgetPending"`
+	FilesRemain      bool     `json:"filesRemain"`
 }
 
 type ForgetPlan struct {
@@ -104,6 +105,28 @@ func (p Profiles) inspectForget(ctx context.Context, data catalogue, id string) 
 	if directory != nil {
 		for _, kind := range []string{"drafts", "recovery"} {
 			if err := scanRecovery(ctx, root, kind, json.NewEncoder(hash), &plan.Preview); err != nil {
+				return ForgetPlan{}, err
+			}
+		}
+		encoder := json.NewEncoder(hash)
+		for _, name := range []string{"assistant.sqlite", "assistant.sqlite-wal", "assistant.sqlite-shm", "assistant.sqlite-journal"} {
+			info, err := directory.Stat(name)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return ForgetPlan{}, err
+			}
+			if info.Directory || info.Links != 1 {
+				return ForgetPlan{}, platform.ErrBoundary
+			}
+			plan.Preview.AssistantHistory = true
+			if err := encoder.Encode(struct {
+				Kind     string
+				Name     string
+				Size     int64
+				Modified int64
+			}{"assistant", name, info.Size, info.Modified}); err != nil {
 				return ForgetPlan{}, err
 			}
 		}

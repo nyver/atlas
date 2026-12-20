@@ -44,17 +44,19 @@ type Selection struct {
 }
 
 type Question struct {
-	Text       string
-	Mode       string
-	Folder     string
-	File       string
-	Overview   bool
-	Selection  *Selection
-	Engine     string
-	DocType    string
-	FromCommit string
-	ToCommit   string
-	paths      *index.EvidencePaths
+	Text              string
+	Mode              string
+	Folder            string
+	File              string
+	Overview          bool
+	Selection         *Selection
+	Engine            string
+	DocType           string
+	FromCommit        string
+	ToCommit          string
+	ChatID            string
+	ContextRequestIDs []string
+	paths             *index.EvidencePaths
 }
 
 func (q Question) permits(name string) bool {

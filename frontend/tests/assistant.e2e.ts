@@ -103,11 +103,13 @@ async function setup(page: Page, external = false) {
     const initialSources = [source, { ...source, id: 'S2', text: 'Дополнительный источник.' }]
     let sources = initialSources
     let planMode = 'question'
+    let lastChatId = 'chat-1'
+    let chatSequence = 0
     function plan() {
       const json = JSON.stringify({ model: active.model, text: sources.map(item => item.text) })
       const id = ++planNumber
       return ok({ planId: `plan${id}`, digest: `digest${id}`, model: active.model, mode: planMode, sources, total: 2, partial: false,
-        expiresAt: Date.now() + 120000, preview: active.id === 'router' ? { provider: 'OpenRouter', system: 'Инструкция.',
+        chatId: lastChatId, expiresAt: Date.now() + 120000, preview: active.id === 'router' ? { provider: 'OpenRouter', system: 'Инструкция.',
           question: 'Вопрос.', json, bytes: new TextEncoder().encode(json).length, masked: false } : undefined })
     }
     let session = 0
@@ -147,14 +149,33 @@ async function setup(page: Page, external = false) {
       GitSettings: () => ok({ trusted: false }),
       PrepareQuestion: request => {
         app.mock.questions.push({ ...request })
+        lastChatId = typeof request?.chatId === 'string' && request.chatId ? request.chatId : lastChatId
         if (app.mock.failure) return failure('NO_EVIDENCE', 'В базе нет подтверждения.')
         sources = request?.scope === 'selection' ? [{ ...source, draft: true }] : active.id === 'router' ? initialSources : [source]
         planMode = typeof request?.mode === 'string' && request.mode ? request.mode : 'question'
         return plan()
       },
+      HistoryStatus: () => ok({ available: true, noticeRequired: false, chats: 0 }),
+      AcknowledgeHistoryNotice: () => ok({}),
+      ListChats: () => ok({ chats: [], nextCursor: '' }),
+      NewChat: () => {
+        const id = 'chat-' + ++chatSequence
+        return ok({ id, version: 1, title: 'Новый чат', pinned: false, createdAt: chatSequence, updatedAt: chatSequence, lastOrdinal: 0 })
+      },
+      ListChatExchanges: () => ok({ exchanges: [], nextCursor: '' }),
+      RenameChat: request => ok({ id: request?.chatId, version: 2, title: request?.title, pinned: false,
+        createdAt: 1, updatedAt: 2, lastOrdinal: 0 }),
+      PinChat: request => ok({ id: request?.chatId, version: 2, title: 'Новый чат', pinned: !!request?.pinned,
+        createdAt: 1, updatedAt: 2, lastOrdinal: 0 }),
+      DeleteChat: () => ok({}),
+      SearchChats: () => ok({ hits: [], nextCursor: '' }),
+      SetAnswerFeedback: () => ok({}),
+      SetSourceFeedback: () => ok({}),
+      EditOperations: () => ok([]),
+      RetrySaveAnswer: () => ok({}),
       Send: () => {
         app.mock.requestId = 'request' + ++app.mock.requests
-        return ok({ requestId: app.mock.requestId })
+        return ok({ requestId: app.mock.requestId, chatId: lastChatId, title: 'Новый чат', ordinal: 1 })
       },
       CancelQuestion: request => {
         app.mock.cancellations.push(String(request?.planId))
@@ -173,9 +194,9 @@ async function setup(page: Page, external = false) {
         app.mock.requestId = 'request' + ++app.mock.requests
         const requestId = app.mock.requestId
         if (app.mock.holdConfirmation) {
-          return new Promise(resolve => { app.mock.finishConfirmation = () => resolve(ok({ requestId })) })
+          return new Promise(resolve => { app.mock.finishConfirmation = () => resolve(ok({ requestId, chatId: lastChatId, ordinal: 1 })) })
         }
-        return ok({ requestId })
+        return ok({ requestId, chatId: lastChatId, ordinal: 1 })
       },
       AnswerSnapshot: request => ok({ requestId: request?.requestId, seq: app.mock.seq, text: app.mock.text, status: app.mock.status,
         mode: app.mock.mode, draft: app.mock.draft, draftError: app.mock.draftError,

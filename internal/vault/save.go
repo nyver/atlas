@@ -64,6 +64,172 @@ func saveFingerprint(input SaveInput) string {
 	return fingerprint(input.FileID, input.ExpectedRevision, input.NormalizeEOL, input.Text, input.EditSeq)
 }
 
+type FileInspection struct {
+	FileID   string `json:"fileId"`
+	Path     string `json:"path"`
+	Identity string `json:"identity"`
+	Revision string `json:"revision"`
+	Text     string `json:"text"`
+	Raw      []byte `json:"-"`
+	BOM      bool   `json:"bom"`
+	EOL      string `json:"eol"`
+	ReadOnly bool   `json:"readOnly"`
+}
+
+// Inspect reads the current raw bytes, revision, and durable identity without
+// registering new nodes or mutating drafts. Callers must still validate the
+// revision before any write.
+func (w *Workspace) Inspect(id string) (FileInspection, error) {
+	node, err := w.node(id)
+	if err != nil {
+		return FileInspection{}, err
+	}
+	dir, err := w.directory(path.Dir(node.Path))
+	if err != nil {
+		return FileInspection{}, err
+	}
+	defer dir.Close()
+	raw, meta, err := boundedRead(dir, path.Base(node.Path), MaxText)
+	if err != nil {
+		return FileInspection{}, err
+	}
+	doc := document(node, raw)
+	return FileInspection{FileID: node.ID, Path: node.Path, Identity: meta.ID, Revision: doc.Revision,
+		Text: doc.Text, Raw: raw, BOM: doc.BOM, EOL: doc.EOL, ReadOnly: doc.ReadOnly || meta.ReadOnly || meta.Links != 1}, nil
+}
+
+// ExpectedRevision applies the same durable encoding Save would use without
+// writing anything. It returns the revision and exact bytes for the next save.
+func (w *Workspace) ExpectedRevision(id, expectedRevision, text, normalizeEOL string) (string, []byte, error) {
+	if !validRevision(expectedRevision) {
+		return "", nil, ErrOperation
+	}
+	node, err := w.node(id)
+	if err != nil {
+		return "", nil, err
+	}
+	if !editable(node) {
+		return "", nil, ErrReadOnly
+	}
+	dir, err := w.directory(path.Dir(node.Path))
+	if err != nil {
+		return "", nil, err
+	}
+	defer dir.Close()
+	raw, meta, err := boundedRead(dir, path.Base(node.Path), MaxText)
+	if err != nil {
+		return "", nil, err
+	}
+	doc := document(node, raw)
+	if doc.Revision != expectedRevision || meta.ID != node.identity || doc.ReadOnly || meta.ReadOnly || meta.Links != 1 {
+		if doc.Revision != expectedRevision || meta.ID != node.identity {
+			return "", nil, ErrConflict
+		}
+		return "", nil, ErrReadOnly
+	}
+	next, err := encode(doc, text, normalizeEOL, raw)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(next) > MaxText {
+		return "", nil, ErrExceeded
+	}
+	return revision(next), next, nil
+}
+
+type RestoreInput struct {
+	FileID           string `json:"fileId"`
+	ExpectedRevision string `json:"expectedRevision"`
+	Raw              []byte `json:"-"`
+	OperationID      string `json:"operationId"`
+}
+
+// Restore publishes exact original bytes through the same recovery journal and
+// revision checks as Save. It never touches editor drafts.
+func (w *Workspace) Restore(ctx context.Context, input RestoreInput) (Receipt, error) {
+	if !validRevision(input.ExpectedRevision) || !validID(input.OperationID) || len(input.Raw) > MaxText {
+		return Receipt{}, ErrOperation
+	}
+	return w.runOperation(input.OperationID,
+		fingerprint("restore", input.FileID, input.ExpectedRevision, revision(input.Raw)),
+		func() (Receipt, error) { return w.restore(ctx, input) })
+}
+
+func (w *Workspace) restore(ctx context.Context, input RestoreInput) (Receipt, error) {
+	node, err := w.node(input.FileID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if !editable(node) {
+		return Receipt{}, ErrReadOnly
+	}
+	dir, err := w.directory(path.Dir(node.Path))
+	if err != nil {
+		return Receipt{}, err
+	}
+	defer dir.Close()
+	name := path.Base(node.Path)
+	raw, meta, err := boundedRead(dir, name, MaxText)
+	if err != nil {
+		return Receipt{}, err
+	}
+	doc := document(node, raw)
+	if doc.Revision != input.ExpectedRevision || meta.ID != node.identity {
+		return Receipt{}, ErrConflict
+	}
+	if doc.ReadOnly || meta.ReadOnly || meta.Links != 1 {
+		return Receipt{}, ErrReadOnly
+	}
+	if w.blocked(node.Path) {
+		return Receipt{}, ErrUncertain
+	}
+	after := revision(input.Raw)
+	if after == doc.Revision {
+		return Receipt{FileID: node.ID, Revision: after, IndexState: "pendingRescan"}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return Receipt{}, err
+	}
+	stem := tempPrefix + uuid.NewString()
+	record := Recovery{ID: input.OperationID, Path: node.Path, ParentID: dir.Info.ID,
+		Before: doc.Revision, After: after, Stage: stem + ".tmp", Backup: stem + ".bak"}
+	if err := w.writeRecovery(record); err != nil {
+		return Receipt{}, err
+	}
+	w.phase("journal")
+	if err := stageFile(dir, record.Stage, input.Raw); err != nil {
+		w.finishRecovery(dir, record)
+		return Receipt{}, err
+	}
+	w.phase("stage")
+	current, now, err := boundedRead(dir, name, MaxText)
+	if err != nil || now.ID != meta.ID || revision(current) != doc.Revision || now.Links != 1 {
+		w.finishRecovery(dir, record)
+		return Receipt{}, ErrConflict
+	}
+	if err := ctx.Err(); err != nil {
+		w.finishRecovery(dir, record)
+		return Receipt{}, err
+	}
+	replaceErr := w.replace(dir, name, record.Stage, record.Backup)
+	w.phase("replace")
+	final, actual, readErr := boundedRead(dir, name, MaxText)
+	prior, _, backupErr := boundedRead(dir, record.Backup, MaxText)
+	switch {
+	case readErr == nil && backupErr == nil && revision(final) == record.After && revision(prior) == record.Before:
+		node.identity = actual.ID
+		w.nodes[node.ID] = node
+		w.phase("cleanup")
+		w.finishRecovery(dir, record)
+		return Receipt{FileID: node.ID, Revision: record.After, IndexState: "pendingRescan"}, nil
+	case replaceErr != nil && readErr == nil && revision(final) == record.Before && errors.Is(backupErr, fs.ErrNotExist):
+		w.finishRecovery(dir, record)
+		return Receipt{}, replaceErr
+	default:
+		return Receipt{}, ErrUncertain
+	}
+}
+
 func (w *Workspace) HasOperation(id string) bool {
 	op, ok := w.operations[id]
 	return ok && time.Since(op.at) <= operationTTL

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -17,18 +18,21 @@ import (
 
 type ApplyEditRequest struct {
 	SessionRef
-	RequestID string   `json:"requestId"`
-	Paths     []string `json:"paths"`
+	RequestID      string                 `json:"requestId"`
+	ConfirmationID string                 `json:"confirmationId,omitempty"`
+	Paths          []string               `json:"paths"`
+	Buffers        []vault.OpenNoteBuffer `json:"buffers,omitempty"`
 }
 
 // EditApplyResult is the per-file outcome of a confirmed multi-edit. A failed
 // file keeps its previous state; the draft stays available for a retry.
 type EditApplyResult struct {
-	Path     string   `json:"path"`
-	FileID   string   `json:"fileId,omitempty"`
-	Status   string   `json:"status"`
-	Revision string   `json:"revision,omitempty"`
-	Error    *Failure `json:"error,omitempty"`
+	Path        string   `json:"path"`
+	FileID      string   `json:"fileId,omitempty"`
+	Status      string   `json:"status"`
+	Revision    string   `json:"revision,omitempty"`
+	OperationID string   `json:"operationId,omitempty"`
+	Error       *Failure `json:"error,omitempty"`
 }
 
 func (a *App) ListCommands(ref SessionRef) Result[[]assistant.CommandView] {
@@ -41,38 +45,40 @@ func (a *App) ApplyEdit(req ApplyEditRequest) Result[[]EditApplyResult] {
 		if err != nil {
 			return nil, err
 		}
-		if len(req.Paths) != 0 {
-			if len(req.Paths) > len(edits) {
-				return nil, assistant.ErrQuestion
-			}
-			var selected []assistant.FileEdit
-			for _, name := range req.Paths {
-				at := -1
-				for i, edit := range edits {
-					if strings.EqualFold(edit.Path, name) {
-						at = i
-						break
-					}
-				}
-				if at < 0 {
-					return nil, assistant.ErrQuestion
-				}
-				selected = append(selected, edits[at])
-			}
-			edits = selected
+		selected, err := selectEditTargets(edits, req.Paths)
+		if err != nil {
+			return nil, err
 		}
 		if err := s.allowVaultWrite(); err != nil {
 			return nil, err
 		}
-		results := make([]EditApplyResult, 0, len(edits))
+		confirmationID := req.ConfirmationID
+		if confirmationID == "" {
+			confirmationID = uuid.NewString()
+		} else if !validOpaqueID(confirmationID) {
+			return nil, vault.ErrOperation
+		}
+		exists, _, stored, err := s.assistant.CreateEditAttempt(confirmationID, req.RequestID)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			return convertStoredEditResults(confirmationID, stored), nil
+		}
+		results := make([]EditApplyResult, 0, len(selected))
 		var applied []string
-		for _, edit := range edits {
-			result := applyOneEdit(s, edit)
+		for index, edit := range selected {
+			result, record := applyEditDurable(s, confirmationID, edit, index, req.Buffers)
 			results = append(results, result)
+			if err := s.assistant.StoreEditResult(confirmationID, record); err != nil && result.Error == nil {
+				failure := failureFor(err)
+				result.Error = &failure
+			}
 			if result.Status == "applied" {
 				applied = append(applied, result.Path)
 			}
 		}
+		_, _ = s.assistant.CompleteEditAttempt(confirmationID)
 		if len(applied) != 0 {
 			a.scheduleVaultAutoCommit(s, applied[0], applied...)
 		}
@@ -80,31 +86,160 @@ func (a *App) ApplyEdit(req ApplyEditRequest) Result[[]EditApplyResult] {
 	})
 }
 
-func applyOneEdit(s *active, edit assistant.FileEdit) EditApplyResult {
+func selectEditTargets(edits []assistant.FileEdit, paths []string) ([]assistant.FileEdit, error) {
+	if len(paths) == 0 {
+		seen := map[string]bool{}
+		var selected []assistant.FileEdit
+		for _, edit := range edits {
+			key := strings.ToLower(edit.Path)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			selected = append(selected, edit)
+		}
+		return selected, nil
+	}
+	seen := map[string]bool{}
+	var selected []assistant.FileEdit
+	for _, name := range paths {
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		at := -1
+		for i, edit := range edits {
+			if strings.EqualFold(edit.Path, name) {
+				at = i
+				break
+			}
+		}
+		if at < 0 {
+			return nil, assistant.ErrQuestion
+		}
+		selected = append(selected, edits[at])
+	}
+	if len(seen) > len(edits) {
+		return nil, assistant.ErrQuestion
+	}
+	return selected, nil
+}
+
+func convertStoredEditResults(operationID string, stored []assistant.EditResult) []EditApplyResult {
+	results := make([]EditApplyResult, 0, len(stored))
+	for _, item := range stored {
+		result := EditApplyResult{Path: item.Path, FileID: item.FileID, Status: item.Status, Revision: item.Revision,
+			OperationID: operationID}
+		if item.Code != "" || item.Message != "" {
+			result.Error = &Failure{Code: item.Code, Message: item.Message,
+				Retryable: item.Status == "failed" || item.Status == "source_changed"}
+		}
+		results = append(results, result)
+	}
+	return results
+}
+
+func dirtyAssistantBuffer(buffers []vault.OpenNoteBuffer, fileID, path string) bool {
+	for _, buffer := range buffers {
+		if strings.EqualFold(buffer.FileID, fileID) {
+			return true
+		}
+	}
+	return false
+}
+
+func applyEditDurable(s *active, confirmationID string, edit assistant.FileEdit, ordinal int, buffers []vault.OpenNoteBuffer) (EditApplyResult, assistant.EditResult) {
+	result := EditApplyResult{Path: edit.Path, OperationID: confirmationID}
+	record := assistant.EditResult{Path: edit.Path, Ordinal: ordinal}
+	fail := func(status, fileID string, failure Failure, err error) (EditApplyResult, assistant.EditResult) {
+		if err != nil && failure.Code == "" {
+			failure = failureFor(err)
+		}
+		result.Status, result.FileID = status, fileID
+		result.Error = &failure
+		record.Path, record.FileID, record.Status = result.Path, fileID, status
+		record.Code, record.Message = failure.Code, failure.Message
+		return result, record
+	}
 	node, err := s.vault.Lookup(edit.Path)
 	if err != nil {
-		failure := failureFor(err)
-		return EditApplyResult{Path: edit.Path, Status: "source_changed", Error: &failure}
-	}
-	doc, err := s.vault.Read(node.ID)
-	if err != nil {
-		failure := failureFor(err)
-		return EditApplyResult{Path: edit.Path, FileID: node.ID, Status: "failed", Error: &failure}
-	}
-	if doc.Revision != edit.Revision {
 		failure := failureFor(assistant.ErrChanged)
-		return EditApplyResult{Path: edit.Path, FileID: node.ID, Status: "source_changed", Error: &failure}
+		return fail("source_changed", "", failure, nil)
 	}
-	receipt, err := s.vault.Save(s.ctx, vault.SaveInput{FileID: node.ID, ExpectedRevision: edit.Revision,
-		Text: edit.After, OperationID: uuid.NewString()})
+	path := node.Path
+	result.Path, record.Path = path, path
+	inspect, err := s.vault.Inspect(node.ID)
 	if err != nil {
-		failure := failureFor(err)
-		return EditApplyResult{Path: edit.Path, FileID: node.ID, Status: "failed", Error: &failure}
+		return fail("failed", node.ID, Failure{}, err)
 	}
-	if s.index != nil {
-		s.index.Notify(node.Path)
+	if inspect.Revision != edit.Revision {
+		failure := failureFor(assistant.ErrChanged)
+		return fail("source_changed", node.ID, failure, nil)
 	}
-	return EditApplyResult{Path: edit.Path, FileID: node.ID, Status: "applied", Revision: receipt.Revision}
+	if dirtyAssistantBuffer(buffers, node.ID, path) {
+		return fail("failed", node.ID, failureFor(vault.ErrBusy), nil)
+	}
+	if inspect.ReadOnly {
+		return fail("failed", node.ID, failureFor(vault.ErrReadOnly), nil)
+	}
+	expected, _, err := s.vault.ExpectedRevision(node.ID, edit.Revision, edit.After, "")
+	if err != nil {
+		if errors.Is(err, vault.ErrConflict) {
+			return fail("source_changed", node.ID, failureFor(assistant.ErrChanged), nil)
+		}
+		return fail("failed", node.ID, Failure{}, err)
+	}
+	pathKey := strings.ToLower(path)
+	saveOperationID := uuid.NewSHA1(uuid.NameSpaceURL, []byte("atlas-edit:"+confirmationID+":"+pathKey)).String()
+	if err := s.assistant.StorePreparedEdit(assistant.PreparedEdit{OperationID: confirmationID,
+		SaveOperationID: saveOperationID, Path: path, PathKey: pathKey, BeforeIdentity: inspect.Identity,
+		BeforeRevision: inspect.Revision, ExpectedRevision: expected, BeforeText: inspect.Text,
+		AfterText: edit.After, SourceBytes: inspect.Raw}); err != nil {
+		return fail("failed", node.ID, Failure{}, err)
+	}
+	_, saveErr := s.vault.Save(s.ctx, vault.SaveInput{FileID: node.ID, ExpectedRevision: edit.Revision,
+		Text: edit.After, OperationID: saveOperationID})
+	afterNode, lookupErr := s.vault.Lookup(path)
+	var after vault.FileInspection
+	var afterErr error
+	if lookupErr == nil {
+		after, afterErr = s.vault.Inspect(afterNode.ID)
+	} else {
+		afterErr = lookupErr
+	}
+	if saveErr == nil && afterErr == nil && after.Revision == expected {
+		if outcomeErr := s.assistant.ApplyEditOutcome(confirmationID, pathKey, "applied", after.Identity, after.Revision, ""); outcomeErr != nil {
+			return fail("uncertain", afterNode.ID, Failure{}, outcomeErr)
+		}
+		if s.index != nil {
+			s.index.Notify(path)
+		}
+		result.Path, result.FileID, result.Status, result.Revision = path, after.FileID, "applied", after.Revision
+		result.Error = nil
+		record.Path, record.FileID, record.Status, record.Revision = path, after.FileID, "applied", after.Revision
+		record.Code, record.Message = "", ""
+		return result, record
+	}
+	beforeUnchanged := afterErr == nil && after.Revision == inspect.Revision && bytes.Equal(after.Raw, inspect.Raw)
+	if beforeUnchanged {
+		_ = s.assistant.ApplyEditOutcome(confirmationID, pathKey, "prepared", "", "", "")
+		if saveErr == nil {
+			saveErr = assistant.ErrChanged
+		}
+		status := "failed"
+		switch {
+		case errors.Is(saveErr, vault.ErrConflict), errors.Is(saveErr, assistant.ErrChanged):
+			status = "source_changed"
+		}
+		return fail(status, node.ID, Failure{}, saveErr)
+	}
+	reason := "Состояние файла после записи не совпадает с исходной и ожидаемой ревизией."
+	_ = s.assistant.ApplyEditOutcome(confirmationID, pathKey, "uncertain", "", "", reason)
+	failure := Failure{Code: "EDIT_UNCERTAIN", Message: reason, Retryable: false}
+	result.Status, result.FileID, result.Error = "uncertain", node.ID, &failure
+	record.Status, record.FileID, record.Code, record.Message = "uncertain", node.ID, failure.Code, failure.Message
+	return result, record
 }
 
 func (a *App) RejectEdit(req AnswerRequest) Result[Done] {

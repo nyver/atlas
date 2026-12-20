@@ -4,6 +4,8 @@ import {app} from '../models';
 
 export function AcknowledgeCapture(arg1:app.AcknowledgeCaptureRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
+export function AcknowledgeHistoryNotice(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_Done_>;
+
 export function AddPrivateFolder(arg1:app.AddPrivateFolderRequest):Promise<app.Result_atlas_internal_app_PrivacyView_>;
 
 export function AnswerSnapshot(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_assistant_Answer_>;
@@ -30,7 +32,13 @@ export function Cancel(arg1:app.JobRequest):Promise<app.Result_atlas_internal_ap
 
 export function CancelAttachmentScan(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
+export function CancelChatExport(arg1:app.ChatExportRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function CancelChatVerification(arg1:app.ChatVerifyJobRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
 export function CancelCommit(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_Snapshot_>;
+
+export function CancelEditUndo(arg1:app.EditUndoCancelRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function CancelExportTask(arg1:app.ExportTaskRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
@@ -56,6 +64,8 @@ export function CaptureText(arg1:app.CaptureRequest):Promise<app.Result_atlas_in
 
 export function ChangeRange(arg1:app.ChangeRangeRequest):Promise<app.Result_atlas_internal_gitversion_Range_>;
 
+export function ChatVerifyStatus(arg1:app.ChatVerifyJobRequest):Promise<app.Result_atlas_internal_assistant_ChatVerifyStatus_>;
+
 export function ChooseAttachmentFiles(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_PickFilesResponse_>;
 
 export function ChooseNoteExportDestination(arg1:app.NoteExportDestinationRequest):Promise<app.Result_atlas_internal_app_ExportDestinationChoice_>;
@@ -68,13 +78,19 @@ export function ChooseVault(arg1:app.ChooseRequest):Promise<app.Result_atlas_int
 
 export function CloseVault(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_Done_>;
 
+export function ConfirmChatExport(arg1:app.ChatExportRequest):Promise<app.Result_atlas_internal_assistant_ChatExportResult_>;
+
 export function ConfirmCommit(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_CommitResult_>;
+
+export function ConfirmEditUndo(arg1:app.EditUndoRequest):Promise<app.Result_atlas_internal_assistant_EditUndoResult_>;
 
 export function ConfirmExportPlan(arg1:app.ExportPlanRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
 
 export function ConfirmGenerate(arg1:app.GenerateConfirmRequest):Promise<app.Result_atlas_internal_app_GenerateConfirmResponse_>;
 
 export function ConfirmQuestion(arg1:app.QuestionPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
+
+export function ConfirmQuestionWithContinuity(arg1:app.ContinuityPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
 
 export function ConfirmSync(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_SyncResult_>;
 
@@ -88,6 +104,8 @@ export function CreateFromTemplate(arg1:app.TemplateCreateRequest):Promise<app.R
 
 export function CreateNote(arg1:app.CreateRequest):Promise<app.Result_atlas_internal_vault_Node_>;
 
+export function DeleteChat(arg1:app.ChatRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
 export function DeleteNamedSearch(arg1:app.DeleteSearchRequest):Promise<app.Result_atlas_internal_app_NavigationView_>;
 
 export function DeleteNode(arg1:app.DeleteNodeRequest):Promise<app.Result_atlas_internal_vault_DeleteReport_>;
@@ -99,6 +117,8 @@ export function Diagnostics(arg1:app.SessionRef):Promise<app.Result_atlas_intern
 export function DiscardBuffer(arg1:app.DiscardRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function DuplicateNode(arg1:app.DuplicateNodeRequest):Promise<app.Result_atlas_internal_vault_CopyResult_>;
+
+export function EditOperations(arg1:app.AnswerEditOperationsRequest):Promise<app.Result___atlas_internal_assistant_EditOperation_>;
 
 export function ExportTaskStatus(arg1:app.ExportTaskRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
 
@@ -122,6 +142,8 @@ export function GitShow(arg1:app.GitShowRequest):Promise<app.Result_atlas_intern
 
 export function GitStatus(arg1:app.JobRequest):Promise<app.Result_atlas_internal_gitversion_Snapshot_>;
 
+export function HistoryStatus(arg1:app.SessionRef):Promise<app.Result_atlas_internal_assistant_HistoryStatus_>;
+
 export function ImportAttachment(arg1:app.AttachmentImportRequest):Promise<app.Result_atlas_internal_app_AttachmentImportResponse_>;
 
 export function ImportImage(arg1:app.ImportRequest):Promise<app.Result_atlas_internal_app_ImportResponse_>;
@@ -135,6 +157,10 @@ export function KnowledgeGraph(arg1:app.GraphRequest):Promise<app.Result_atlas_i
 export function LinkProblems(arg1:app.ProblemsRequest):Promise<app.Result_atlas_internal_app_ProblemPage_>;
 
 export function ListBrokenLinks(arg1:app.SessionRef):Promise<app.Result___atlas_internal_vault_BrokenLink_>;
+
+export function ListChatExchanges(arg1:app.ChatExchangesRequest):Promise<app.Result_atlas_internal_assistant_ExchangePage_>;
+
+export function ListChats(arg1:app.ChatListRequest):Promise<app.Result_atlas_internal_assistant_ChatPage_>;
 
 export function ListCommands(arg1:app.SessionRef):Promise<app.Result___atlas_internal_assistant_CommandView_>;
 
@@ -156,6 +182,8 @@ export function MovePreview(arg1:app.MovePreviewRequest):Promise<app.Result_atla
 
 export function NavigationSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_NavigationView_>;
 
+export function NewChat(arg1:app.SessionRef):Promise<app.Result_atlas_internal_assistant_Chat_>;
+
 export function NoteLinksPage(arg1:app.NoteLinkRequest):Promise<app.Result_atlas_internal_app_NoteLinkResponse_>;
 
 export function NotesSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_NotesSettingsView_>;
@@ -171,6 +199,8 @@ export function OpenToday(arg1:app.OpenTodayRequest):Promise<app.Result_atlas_in
 export function OperationsJournal(arg1:app.SessionRef):Promise<app.Result___atlas_internal_vault_JournalEntry_>;
 
 export function OrphanNotes(arg1:app.CollectionRequest):Promise<app.Result_atlas_internal_app_CollectionPage_>;
+
+export function PinChat(arg1:app.ChatPinRequest):Promise<app.Result_atlas_internal_assistant_Chat_>;
 
 export function PrepareAttachment(arg1:app.AttachmentPrepareRequest):Promise<app.Result_atlas_internal_vault_AttachmentPlan_>;
 
@@ -189,6 +219,10 @@ export function PrepareSync(arg1:app.GitPlanRequest):Promise<app.Result_atlas_in
 export function PrepareTemplate(arg1:app.TemplatePrepareRequest):Promise<app.Result_atlas_internal_app_TemplatePrepareResult_>;
 
 export function PreviewAttachmentSettings(arg1:app.AttachmentSettingsPreviewRequest):Promise<app.Result_atlas_internal_app_AttachmentSettingsPreview_>;
+
+export function PreviewChatExport(arg1:app.ChatRequest):Promise<app.Result_atlas_internal_assistant_ChatExportPreview_>;
+
+export function PreviewEditUndo(arg1:app.EditUndoPreviewRequest):Promise<app.Result_atlas_internal_assistant_EditUndoPreview_>;
 
 export function PreviewForget(arg1:app.RecentRequest):Promise<app.Result_atlas_internal_app_ForgetPreview_>;
 
@@ -234,6 +268,8 @@ export function RejectEdit(arg1:app.AnswerRequest):Promise<app.Result_atlas_inte
 
 export function RemovePrivateFolder(arg1:app.RemovePrivateFolderRequest):Promise<app.Result_atlas_internal_app_PrivacyView_>;
 
+export function RenameChat(arg1:app.ChatRenameRequest):Promise<app.Result_atlas_internal_assistant_Chat_>;
+
 export function RenameNode(arg1:app.RenameNodeRequest):Promise<app.Result_atlas_internal_vault_MoveResult_>;
 
 export function RenderDiagram(arg1:app.PreviewRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
@@ -262,6 +298,8 @@ export function RestoreDraft(arg1:app.ResolveDraftRequest):Promise<app.Result_at
 
 export function RetryExportPlan(arg1:app.ExportPlanRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
 
+export function RetrySaveAnswer(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
 export function SaveCopy(arg1:app.CopyRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function SaveDiagnosticReport(arg1:app.DiagnosticSaveRequest):Promise<app.Result_atlas_internal_app_Done_>;
@@ -276,7 +314,13 @@ export function SaveProfile(arg1:app.ModelSettingsRequest):Promise<app.Result_at
 
 export function Search(arg1:app.SearchRequest):Promise<app.Result_atlas_internal_app_SearchResponse_>;
 
+export function SearchChats(arg1:app.ChatSearchRequest):Promise<app.Result_atlas_internal_assistant_ChatSearchPage_>;
+
 export function Send(arg1:app.QuestionPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
+
+export function SendWithContinuity(arg1:app.ContinuityPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
+
+export function SetAnswerFeedback(arg1:app.ChatFeedbackRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function SetAttachmentSettings(arg1:app.AttachmentSettingsRequest):Promise<app.Result_atlas_internal_app_AttachmentSettingsView_>;
 
@@ -294,11 +338,15 @@ export function SetRendererMode(arg1:app.RendererModeRequest):Promise<app.Result
 
 export function SetSecret(arg1:app.ModelSecretRequest):Promise<app.Result_atlas_internal_assistant_SettingsView_>;
 
+export function SetSourceFeedback(arg1:app.ChatFeedbackRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
 export function SkipExportIssues(arg1:app.ExportSkipRequest):Promise<app.Result_atlas_internal_export_Plan_>;
 
 export function StageDiagramEdit(arg1:app.AnswerRequest):Promise<app.Result___atlas_internal_assistant_FileEdit_>;
 
 export function StartAttachmentScan(arg1:app.AttachmentScanRequest):Promise<app.Result_atlas_internal_app_AttachmentScanStatus_>;
+
+export function StartChatVerification(arg1:app.ChatVerifyRequest):Promise<app.Result_atlas_internal_assistant_ChatVerifyStatus_>;
 
 export function StartMentions(arg1:app.StartMentionsRequest):Promise<app.Result_atlas_internal_app_MentionSnapshotView_>;
 

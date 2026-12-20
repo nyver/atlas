@@ -47,7 +47,12 @@
   const dialog = () => document.querySelector('.assistant-review[open]')
   async function openReview() {
     await click('Просмотреть запрос')
-    return until(dialog, 'Не открылся просмотр внешнего запроса')
+    try {
+      return await until(dialog, 'Не открылся просмотр внешнего запроса')
+    } catch (error) {
+      const alert = inside(null, '.assistant-composer [role="alert"]')?.textContent || ''
+      throw new Error(error.message + (alert ? ': ' + alert : ''))
+    }
   }
   async function exclude(review, id) {
     const row = [...review.querySelectorAll('.assistant-review-source')].find(label => label.textContent.trim() === id)
@@ -71,6 +76,14 @@
       return job.ok && job.value.available && !job.value.running
     }, 'Индекс учебной базы не готов')
     await click('Ассистент')
+    await until(() => document.querySelector('.assistant-chats select option') || document.querySelector('.assistant-notice button'),
+      'чаты ассистента не загружены')
+    const noticeButton = document.querySelector('.assistant-notice button')
+    if (noticeButton) {
+      noticeButton.click()
+      await until(() => !document.querySelector('.assistant-notice'), 'уведомление о составе профиля не подтверждено')
+    }
+    await until(() => document.querySelectorAll('.assistant-chats select option').length > 0, 'список чатов пуст')
     await click('Настройки модели')
     await fill('Профиль модели', 'router')
     await fill('ID модели', 'test/router')

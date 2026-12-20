@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { bindings, call, explanation, type app, type assistant } from '../../bridge'
+import { useAssistant } from './store'
+import { useWorkspace } from '../workspace/store'
 import { diffLines } from './editDiff'
 
 const props = defineProps<{ sessionId: string; requestId: string; edits: assistant.FileEdit[] }>()
+const store = useAssistant()
+const workspace = useWorkspace()
 const emit = defineEmits<{
   applied: [results: app.EditApplyResult[]]
   rejected: []
@@ -27,9 +31,13 @@ async function apply(paths?: string[]) {
   if (busy.value || settled.value) return
   busy.value = true
   error.value = ''
-  const ref = { sessionId: props.sessionId, requestId: props.requestId, paths: paths ?? [] }
+  store.setAnswerWriting(props.requestId, true)
+  const ref = {
+    sessionId: props.sessionId, requestId: props.requestId, paths: paths ?? [],
+    confirmationId: crypto.randomUUID(), buffers: workspace.buffers(),
+  }
   try {
-    const outcome = await call(() => bindings.ApplyEdit(ref))
+    const outcome = await call(() => bindings.ApplyEdit(ref as unknown as app.ApplyEditRequest))
     if (ref.sessionId !== props.sessionId) return
     const merged = results.value.filter(item => !outcome.some(next => next.path === item.path))
     results.value = [...merged, ...outcome]
@@ -37,6 +45,7 @@ async function apply(paths?: string[]) {
   } catch (reason) {
     if (ref.sessionId === props.sessionId) error.value = explanation(reason)
   } finally {
+    store.setAnswerWriting(props.requestId, false)
     busy.value = false
   }
 }

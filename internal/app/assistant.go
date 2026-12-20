@@ -8,6 +8,7 @@ import (
 
 	"atlas/internal/assistant"
 	"atlas/internal/gitversion"
+	"atlas/internal/vault"
 )
 
 func SetAnswerPublisher(a *App, publish func(assistant.Event)) {
@@ -29,23 +30,30 @@ type ModelSecretRequest struct {
 
 type QuestionRequest struct {
 	SessionRef
-	Question   string               `json:"question"`
-	Scope      string               `json:"scope"`
-	ScopeID    string               `json:"scopeId"`
-	Overview   bool                 `json:"overview"`
-	Selection  *assistant.Selection `json:"selection,omitempty"`
-	Mode       string               `json:"mode"`
-	Engine     string               `json:"engine"`
-	DocType    string               `json:"docType"`
-	FromCommit string               `json:"fromCommit"`
-	ToCommit   string               `json:"toCommit"`
-	CommandID  string               `json:"commandId"`
+	Question          string               `json:"question"`
+	Scope             string               `json:"scope"`
+	ScopeID           string               `json:"scopeId"`
+	Overview          bool                 `json:"overview"`
+	Selection         *assistant.Selection `json:"selection,omitempty"`
+	Mode              string               `json:"mode"`
+	Engine            string               `json:"engine"`
+	DocType           string               `json:"docType"`
+	FromCommit        string               `json:"fromCommit"`
+	ToCommit          string               `json:"toCommit"`
+	CommandID         string               `json:"commandId"`
+	ChatID            string               `json:"chatId,omitempty"`
+	ContextRequestIDs []string             `json:"contextRequestIds,omitempty"`
 }
 
 type QuestionPlanRequest struct {
 	SessionRef
 	PlanID string `json:"planId"`
 	Digest string `json:"digest"`
+}
+
+type ContinuityPlanRequest struct {
+	QuestionPlanRequest
+	ContinuityDigest string `json:"continuityDigest,omitempty"`
 }
 
 type RefineQuestionRequest struct {
@@ -60,6 +68,9 @@ type AnswerRequest struct {
 
 type AnswerStarted struct {
 	RequestID string `json:"requestId"`
+	ChatID    string `json:"chatId,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Ordinal   int    `json:"ordinal,omitempty"`
 }
 
 type CitationRequest struct {
@@ -117,7 +128,8 @@ func (a *App) Probe(ref SessionRef) Result[assistant.ModelList] {
 func (a *App) PrepareQuestion(req QuestionRequest) Result[assistant.Plan] {
 	input := within(a, req.SessionRef, func(s *active) (assistant.Question, error) {
 		question := assistant.Question{Text: req.Question, Overview: req.Overview, Selection: req.Selection,
-			Mode: req.Mode, Engine: req.Engine, DocType: req.DocType, FromCommit: req.FromCommit, ToCommit: req.ToCommit}
+			Mode: req.Mode, Engine: req.Engine, DocType: req.DocType, FromCommit: req.FromCommit, ToCommit: req.ToCommit,
+			ChatID: req.ChatID, ContextRequestIDs: req.ContextRequestIDs}
 		switch req.Scope {
 		case "vault":
 			if req.ScopeID != "" || req.Selection != nil || req.Overview {
@@ -154,22 +166,38 @@ func (a *App) PrepareQuestion(req QuestionRequest) Result[assistant.Plan] {
 }
 
 func (a *App) Send(req QuestionPlanRequest) Result[AnswerStarted] {
+	return a.SendWithContinuity(ContinuityPlanRequest{QuestionPlanRequest: req})
+}
+
+func (a *App) SendWithContinuity(req ContinuityPlanRequest) Result[AnswerStarted] {
 	return assistantWork(a, req.SessionRef, func(s *assistant.Service) (AnswerStarted, error) {
 		if !validOpaqueID(req.PlanID) || len(req.Digest) != 64 {
 			return AnswerStarted{}, assistant.ErrStale
 		}
-		id, err := s.Send(req.PlanID, req.Digest)
-		return AnswerStarted{RequestID: id}, err
+		id, err := s.SendWithContinuity(req.PlanID, req.Digest, req.ContinuityDigest)
+		if err != nil {
+			return AnswerStarted{}, err
+		}
+		chatID, title, ordinal := s.ExchangeStartInfo(id)
+		return AnswerStarted{RequestID: id, ChatID: chatID, Title: title, Ordinal: ordinal}, nil
 	})
 }
 
 func (a *App) ConfirmQuestion(req QuestionPlanRequest) Result[AnswerStarted] {
+	return a.ConfirmQuestionWithContinuity(ContinuityPlanRequest{QuestionPlanRequest: req})
+}
+
+func (a *App) ConfirmQuestionWithContinuity(req ContinuityPlanRequest) Result[AnswerStarted] {
 	return assistantWork(a, req.SessionRef, func(s *assistant.Service) (AnswerStarted, error) {
 		if !validOpaqueID(req.PlanID) || len(req.Digest) != 64 {
 			return AnswerStarted{}, assistant.ErrStale
 		}
-		id, err := s.Confirm(req.PlanID, req.Digest)
-		return AnswerStarted{RequestID: id}, err
+		id, err := s.ConfirmWithContinuity(req.PlanID, req.Digest, req.ContinuityDigest)
+		if err != nil {
+			return AnswerStarted{}, err
+		}
+		chatID, title, ordinal := s.ExchangeStartInfo(id)
+		return AnswerStarted{RequestID: id, ChatID: chatID, Title: title, Ordinal: ordinal}, nil
 	})
 }
 
@@ -257,6 +285,50 @@ func answerFailure(err error) *Failure {
 		failure = Failure{"ANSWER_UNAVAILABLE", "Ответ или цитата недоступны в текущей сессии.", false}
 	case errors.Is(err, assistant.ErrDraft):
 		failure = Failure{"DRAFT_INVALID", "Модель не вернула корректный черновик. Повторите задачу.", true}
+	case errors.Is(err, assistant.ErrHistoryUnavailable), errors.Is(err, assistant.ErrHistoryBusy):
+		failure = Failure{"HISTORY_UNAVAILABLE", "Хранилище истории ассистента недоступно. Остальные функции базы продолжают работать.", true}
+	case errors.Is(err, assistant.ErrHistorySchema):
+		failure = Failure{"HISTORY_SCHEMA", "История создана более новой версией приложения и не изменяется.", false}
+	case errors.Is(err, assistant.ErrHistoryCorrupt):
+		failure = Failure{"HISTORY_CORRUPT", "Хранилище истории повреждено и не пересоздаётся автоматически.", false}
+	case errors.Is(err, assistant.ErrHistoryIdentity):
+		failure = Failure{"HISTORY_IDENTITY", "История относится к другой базе или прежнему корню папки.", false}
+	case errors.Is(err, assistant.ErrHistoryConflict):
+		failure = Failure{"CHAT_VERSION_CONFLICT", "Чат изменился. Обновите список и повторите действие.", true}
+	case errors.Is(err, assistant.ErrChatNotFound):
+		failure = Failure{"CHAT_NOT_FOUND", "Чат не найден в текущей базе.", true}
+	case errors.Is(err, assistant.ErrChatBusy):
+		failure = Failure{"CHAT_BUSY", "Дождитесь завершения операции с чатом или выполните сверку.", true}
+	case errors.Is(err, assistant.ErrHistoryCursor):
+		failure = Failure{"HISTORY_CURSOR", "Список чатов изменился. Загрузите его заново.", true}
+	case errors.Is(err, assistant.ErrHistoryQuery):
+		failure = Failure{"HISTORY_QUERY", "Проверьте запрос или параметры чата.", false}
+	case errors.Is(err, assistant.ErrHistoryLimit):
+		failure = Failure{"HISTORY_LIMIT", "Превышен допустимый размер истории.", false}
+	case errors.Is(err, assistant.ErrContextSelection):
+		failure = Failure{"CONTEXT_SELECTION", "Выберите завершённые реплики этого чата без повторов.", false}
+	case errors.Is(err, assistant.ErrContextUnavailable):
+		failure = Failure{"CONTEXT_UNAVAILABLE", "Выбранная реплика не может быть проверена: источник изменён, удалён или недоступен.", false}
+	case errors.Is(err, assistant.ErrContextExcluded):
+		failure = Failure{"CONTEXT_EXCLUDED", "Выбранная реплика зависит от исключаемого источника. Снимите её выбор и подготовьте запрос заново.", false}
+	case errors.Is(err, assistant.ErrContinuityRequired):
+		failure = Failure{"CONTINUITY_ACK_REQUIRED", "Ознакомьтесь с предупреждением об изменённых источниках перед отправкой.", false}
+	case errors.Is(err, assistant.ErrContinuityChanged):
+		failure = Failure{"CONTINUITY_CHANGED", "Результаты сверки источников изменились. Подготовьте запрос заново.", true}
+	case errors.Is(err, assistant.ErrEditNotFound):
+		failure = Failure{"EDIT_NOT_FOUND", "Операция правки не найдена в текущей базе.", true}
+	case errors.Is(err, assistant.ErrEditUndoPreview), errors.Is(err, assistant.ErrEditUndoStale):
+		failure = Failure{"UNDO_PREVIEW_UNAVAILABLE", "Просмотр отмены устарел. Откройте его заново.", true}
+	case errors.Is(err, assistant.ErrChatExportStale):
+		failure = Failure{"CHAT_EXPORT_STALE", "Состав чата или правила изменились. Подготовьте экспорт заново.", true}
+	case errors.Is(err, assistant.ErrChatExportLimit):
+		failure = Failure{"CHAT_EXPORT_LIMIT", "Экспорт превышает допустимый размер; файл не создан.", false}
+	case errors.Is(err, assistant.ErrChatExportDestination):
+		failure = Failure{"CHAT_EXPORT_DESTINATION", "Назначение недоступно или находится внутри базы либо профиля.", false}
+	case errors.Is(err, assistant.ErrChatExportNameTaken):
+		failure = Failure{"CHAT_EXPORT_NAME_TAKEN", "Файл с таким именем уже существует; выберите другое имя.", false}
+	case errors.Is(err, assistant.ErrChatExportUnavailable):
+		failure = Failure{"CHAT_EXPORT_UNAVAILABLE", "Экспорт чата недоступен.", true}
 	case errors.Is(err, assistant.ErrProvider), errors.Is(err, assistant.ErrTimeout), errors.As(err, &remote):
 		code, retry := assistant.ProviderIssue(err)
 		message := "Модель недоступна. Проверьте подключение и настройки."
@@ -286,14 +358,39 @@ func answerFailure(err error) *Failure {
 	return &failure
 }
 
+type vaultAssistantAccess struct {
+	w *vault.Workspace
+}
+
+func (v vaultAssistantAccess) Inspect(id string) (vault.FileInspection, error) {
+	return v.w.Inspect(id)
+}
+
+func (v vaultAssistantAccess) Lookup(relative string) (vault.Node, error) {
+	return v.w.Lookup(relative)
+}
+
+func (v vaultAssistantAccess) Restore(ctx context.Context, input vault.RestoreInput) (vault.Receipt, error) {
+	return v.w.Restore(ctx, input)
+}
+
 func newAssistant(s *active, publish func(assistant.Event), transport http.RoundTripper) *assistant.Service {
 	profiles := assistant.NewProfiles(s.vault.DataDir, s.vault.VaultID)
 	changes := gitChangeSource{s.git}
+	privacy := func() (vault.PrivacyState, error) {
+		return vault.ReadPrivacyAt(s.vault.RootPath, s.vault.DataDir)
+	}
+	options := []assistant.Option{
+		assistant.WithHistory(s.vault.DataDir, s.vault.VaultID, s.vault.RootIdentity),
+		assistant.WithPrivacy(privacy),
+		assistant.WithWorkspaceAccess(vaultAssistantAccess{s.vault}),
+		assistant.WithExportRoots(s.vault.RootPath, s.vault.DataDir),
+	}
 	// A typed nil index would look like an available interface in the assistant.
 	if s.index == nil {
-		return assistant.New(s.ctx, s.id, profiles, s.vault.IndexSource(), nil, nil, changes, publish, transport)
+		return assistant.New(s.ctx, s.id, profiles, s.vault.IndexSource(), nil, nil, changes, publish, transport, options...)
 	}
-	return assistant.New(s.ctx, s.id, profiles, s.vault.IndexSource(), s.index, s.index, changes, publish, transport)
+	return assistant.New(s.ctx, s.id, profiles, s.vault.IndexSource(), s.index, s.index, changes, publish, transport, options...)
 }
 
 // gitChangeSource adapts the session repository to the assistant's read-only
