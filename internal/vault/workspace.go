@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf16"
 
 	"atlas/internal/platform"
@@ -67,12 +68,17 @@ type Workspace struct {
 	retired                                          map[string]string
 	cursors                                          map[string]cursor
 	operations                                       map[string]operation
+	captures                                         map[string]capturePlan
 	recovery                                         map[string]Recovery
 	journal                                          []JournalEntry
 	draftGenerations                                 map[string]string
 	draftFloor                                       map[string]int
 	replace                                          func(*platform.Directory, string, string, string) error
+	beforeCreateDir                                  func(string) error
+	beforePublish                                    func(string) error
+	afterPublish                                     func(string) error
 	savePhase                                        func(string)
+	clock                                            func() time.Time
 	refactorMu                                       sync.Mutex
 	// Incoming supplies indexed backlinks of a moved path for link rewriting.
 	// Nil disables rewriting (for example when the index is unavailable).
@@ -90,9 +96,9 @@ func Open(root, vaultID, serviceDir string) (*Workspace, error) {
 	w := &Workspace{
 		RootPath: dir.Path, RootIdentity: dir.Info.ID, VaultID: vaultID, DataDir: serviceDir,
 		nodes: make(map[string]Node), byPath: make(map[string]string), retired: make(map[string]string), cursors: make(map[string]cursor),
-		operations: make(map[string]operation), recovery: make(map[string]Recovery),
+		operations: make(map[string]operation), captures: make(map[string]capturePlan), recovery: make(map[string]Recovery),
 		draftGenerations: make(map[string]string), draftFloor: make(map[string]int),
-		replace: (*platform.Directory).Replace,
+		replace: (*platform.Directory).Replace, clock: time.Now,
 	}
 	w.RootID = w.register(".", dir.Info).ID
 	return w, nil

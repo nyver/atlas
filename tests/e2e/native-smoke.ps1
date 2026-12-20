@@ -1,5 +1,5 @@
 param(
-    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly, [switch]$EditorToolsOnly, [switch]$AssistantCopyOnly, [switch]$FileOperationsOnly, [switch]$RecoveryOnly,
+    [string]$AtlasExe = 'build/bin/Atlas.exe', [switch]$SearchOnly, [switch]$VisualOnly, [switch]$GitOnly, [switch]$AssistantOnly, [switch]$ForgetOnly, [switch]$DiagnosticsOnly, [switch]$LivePreviewOnly, [switch]$MermaidOnly, [switch]$EditorToolsOnly, [switch]$AssistantCopyOnly, [switch]$FileOperationsOnly, [switch]$RecoveryOnly, [switch]$QuickCaptureOnly,
     [int]$Width = 0, [int]$Height = 0,
     [string]$Java, [string]$PlantUML, [string]$PlantUMLVersion,
     [string]$PreviousInstaller, [string]$UpgradeInstaller, [string]$CleanInstaller, [switch]$RequireCleanEnvironment, [switch]$RepairOnly
@@ -32,6 +32,10 @@ public static class AtlasSmokeWindow {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wp, string text, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint first, uint second, bool attach);
     [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll", SetLastError=true)] private static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint vk);
+    [DllImport("user32.dll", SetLastError=true)] private static extern bool UnregisterHotKey(IntPtr hwnd, int id);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
 
     public static bool Resize(IntPtr hwnd, int width, int height) {
@@ -73,6 +77,34 @@ public static class AtlasSmokeWindow {
         keybd_event(0x5D, 0x5D, 0, UIntPtr.Zero);
         keybd_event(0x5D, 0x5D, 2, UIntPtr.Zero);
         return true;
+    }
+
+    public static void Minimize(IntPtr hwnd) {
+        ShowWindow(hwnd, 6);
+    }
+
+    public static bool Minimized(IntPtr hwnd) {
+        return IsIconic(hwnd);
+    }
+
+    public static int HoldHotkey(uint modifiers, uint vk) {
+        if (RegisterHotKey(IntPtr.Zero, 0x4A71, modifiers | 0x4000, vk)) return 0;
+        return Marshal.GetLastWin32Error();
+    }
+
+    public static void ReleaseHotkey() {
+        UnregisterHotKey(IntPtr.Zero, 0x4A71);
+    }
+
+    public static void PressCaptureHotkey(byte vk) {
+        keybd_event(0x11, 0x1d, 0, UIntPtr.Zero);
+        keybd_event(0x12, 0x38, 0, UIntPtr.Zero);
+        keybd_event(0x10, 0x2a, 0, UIntPtr.Zero);
+        keybd_event(vk, 0, 0, UIntPtr.Zero);
+        keybd_event(vk, 0, 2, UIntPtr.Zero);
+        keybd_event(0x10, 0x2a, 2, UIntPtr.Zero);
+        keybd_event(0x12, 0x38, 2, UIntPtr.Zero);
+        keybd_event(0x11, 0x1d, 2, UIntPtr.Zero);
     }
 
     public static IntPtr Dialog(int pid, string title) {
@@ -159,14 +191,14 @@ public static class AtlasSmokeCredential {
 }
 
 function Wait-For([scriptblock]$Probe, [string]$Message) {
-    $seconds = if ($VisualOnly -or $MermaidOnly -or $EditorToolsOnly -or $AssistantCopyOnly -or $RecoveryOnly) { 24 } else { 12 }
+    $seconds = if ($VisualOnly -or $MermaidOnly -or $EditorToolsOnly -or $AssistantCopyOnly -or $RecoveryOnly -or $QuickCaptureOnly) { 24 } else { 12 }
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
         $result = & $Probe
         if ($result) { return $result }
         Start-Sleep -Milliseconds 100
     }
-    if (($VisualOnly -or $MermaidOnly -or $GitOnly -or $AssistantOnly -or $EditorToolsOnly -or $AssistantCopyOnly -or $RecoveryOnly) -and $window) {
+    if (($VisualOnly -or $MermaidOnly -or $GitOnly -or $AssistantOnly -or $EditorToolsOnly -or $AssistantCopyOnly -or $RecoveryOnly -or $QuickCaptureOnly) -and $window) {
         $snapshot = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
             ForEach-Object { if ($_.Current.Name) { "$($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" } }
         Write-Host ($snapshot -join "`n")
@@ -547,6 +579,109 @@ invalid declaration xx
     Wait-For { Find-UI 'Решение о периоде' ([System.Windows.Automation.ControlType]::Button) } 'The selected Markdown fixture did not appear in WebView2' | Out-Null
     if (Compare-Object $before (Read-TreeHashes $vaultPath)) { throw 'Viewing changed the fixture' }
     'PASS native WebView2 -> Wails -> Go -> NTFS read and T01 hashes'
+
+    if ($QuickCaptureOnly) {
+        $text = [System.Windows.Automation.ControlType]::Text
+        $edit = [System.Windows.Automation.ControlType]::Edit
+        $button = [System.Windows.Automation.ControlType]::Button
+        $profileDir = Join-Path (Join-Path $profilePath 'Atlas/vaults') $opened[0].vaultId
+        $configFile = Join-Path $profileDir 'config.json'
+        $other = $null
+        try {
+            Click-UI 'Заметки'
+            Wait-For { Find-UI 'Настройки заметок' $text } 'The notes settings dialog did not open' | Out-Null
+            Set-UIValue 'Глобальное сочетание' 'Ctrl+Alt+Shift+N'
+            Click-UI 'Сохранить настройки'
+            Wait-For { Find-UI 'Настройки заметок сохранены.' $text } 'The capture hotkey was not saved' | Out-Null
+            Click-UI 'Закрыть'
+            Wait-For { -not (Find-UI 'Настройки заметок' $text) } 'The notes settings dialog did not close' | Out-Null
+            $config = Get-Content -Raw -Encoding utf8 -LiteralPath $configFile | ConvertFrom-Json
+            if ($config.notes.hotkey -ne 'Ctrl+Alt+Shift+N') { throw 'The capture hotkey was not persisted in the profile' }
+
+            $otherScript = "Add-Type -AssemblyName System.Windows.Forms; `$f = New-Object System.Windows.Forms.Form; `$f.Text = 'Atlas capture target'; `$f.Width = 420; `$f.Height = 220; [void]`$f.ShowDialog()"
+            $other = Start-Process powershell.exe -ArgumentList '-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-Command', $otherScript -PassThru
+            $otherHandle = Wait-For {
+                $other.Refresh()
+                if ($other.HasExited) { throw "The foreground helper exited with code $($other.ExitCode)" }
+                if ($other.MainWindowHandle -ne [IntPtr]::Zero) { $other.MainWindowHandle }
+            } 'The second application window did not appear'
+            if (-not [AtlasSmokeWindow]::Focus($otherHandle)) { throw 'The second application window could not receive focus' }
+            [AtlasSmokeWindow]::Minimize($mainHandle)
+            Wait-For { [AtlasSmokeWindow]::Minimized($mainHandle) -and [AtlasSmokeWindow]::GetForegroundWindow() -eq $otherHandle } 'Atlas was not minimized behind the second window' | Out-Null
+            [AtlasSmokeWindow]::PressCaptureHotkey(0x4E)
+            Wait-For { -not [AtlasSmokeWindow]::Minimized($mainHandle) -and [AtlasSmokeWindow]::GetForegroundWindow() -eq $mainHandle } 'The global hotkey did not restore and focus Atlas' | Out-Null
+            Wait-For { Find-UI 'Быстрый захват' $text } 'The quick capture form did not open from the global hotkey' | Out-Null
+            $capture = Wait-For {
+                $candidate = Find-UI 'Текст захвата' $edit
+                if ($candidate -and $candidate.Current.HasKeyboardFocus) { $candidate }
+            } 'The quick capture text field did not receive keyboard focus'
+            $marker = 'atlas-native-capture-' + [guid]::NewGuid().ToString('N')
+            [System.Windows.Forms.SendKeys]::SendWait($marker)
+            Start-Sleep -Milliseconds 200
+            [System.Windows.Forms.SendKeys]::SendWait('^{ENTER}')
+            $inbox = Join-Path $vaultPath 'Inbox'
+            $captureFile = Wait-For {
+                if (Test-Path -LiteralPath $inbox) {
+                    Get-ChildItem -LiteralPath $inbox -File | Where-Object { [IO.File]::ReadAllText($_.FullName) -ceq $marker } | Select-Object -First 1
+                }
+            } 'The capture sent from the hotkey did not reach disk'
+            if ([IO.File]::ReadAllText($captureFile.FullName) -cne $marker) { throw 'The capture text changed on disk' }
+            Wait-For { -not (Find-UI 'Быстрый захват' $text) } 'The quick capture form did not close after sending' | Out-Null
+            'PASS native hotkey call from another window, minimized restore, focus and UI -> Go -> NTFS capture'
+
+            $conflict = [AtlasSmokeWindow]::HoldHotkey(0x7, 0x4B)
+            if ($conflict -ne 0) { throw "Could not reserve the conflict hotkey: $conflict" }
+            try {
+                Click-UI 'Заметки'
+                Wait-For { Find-UI 'Настройки заметок' $text } 'The notes settings dialog did not reopen' | Out-Null
+                Set-UIValue 'Глобальное сочетание' 'Ctrl+Alt+Shift+K'
+                Click-UI 'Сохранить настройки'
+                Wait-For {
+                    $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+                        Where-Object { $_.Current.ControlType -eq $text -and $_.Current.Name -match 'Не удалось зарегистрировать сочетание' } |
+                        Select-Object -First 1
+                } 'The hotkey conflict was not reported' | Out-Null
+                $config = Get-Content -Raw -Encoding utf8 -LiteralPath $configFile | ConvertFrom-Json
+                if ($config.notes.hotkey -ne 'Ctrl+Alt+Shift+N') { throw 'The conflict replaced the working hotkey setting' }
+            } finally {
+                [AtlasSmokeWindow]::ReleaseHotkey()
+            }
+            Click-UI 'Закрыть'
+            Wait-For { -not (Find-UI 'Настройки заметок' $text) } 'The notes settings dialog did not close after conflict' | Out-Null
+            if (-not [AtlasSmokeWindow]::Focus($mainHandle)) { throw 'The Atlas window could not be focused after conflict' }
+            Wait-For { [AtlasSmokeWindow]::GetForegroundWindow() -eq $mainHandle } 'Atlas did not become foreground after conflict' | Out-Null
+            [AtlasSmokeWindow]::PressCaptureHotkey(0x4E)
+            Wait-For { Find-UI 'Быстрый захват' $text } 'The previous working hotkey stopped working after a conflict' | Out-Null
+            [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+            Wait-For { -not (Find-UI 'Быстрый захват' $text) } 'Escape did not close the quick capture form' | Out-Null
+
+            Click-UI 'Заметки'
+            Wait-For { Find-UI 'Настройки заметок' $text } 'The notes settings dialog did not open for the new hotkey' | Out-Null
+            Set-UIValue 'Глобальное сочетание' 'Ctrl+Alt+Shift+K'
+            Click-UI 'Сохранить настройки'
+            Wait-For { Find-UI 'Настройки заметок сохранены.' $text } 'The free hotkey was not saved' | Out-Null
+            Click-UI 'Закрыть'
+            Wait-For { -not (Find-UI 'Настройки заметок' $text) } 'The notes settings dialog did not close after saving' | Out-Null
+            $config = Get-Content -Raw -Encoding utf8 -LiteralPath $configFile | ConvertFrom-Json
+            if ($config.notes.hotkey -ne 'Ctrl+Alt+Shift+K') { throw 'The new free hotkey was not persisted' }
+
+            Click-UI 'Закрыть базу'
+            Wait-For { Find-UI 'Локальная база знаний' $text } 'Closing the vault did not return to the start screen' | Out-Null
+            $released = [AtlasSmokeWindow]::HoldHotkey(0x7, 0x4B)
+            if ($released -ne 0) { throw "Closing the vault did not release the global hotkey: $released" }
+            [AtlasSmokeWindow]::ReleaseHotkey()
+            'PASS native hotkey conflict, preservation and release on vault close'
+
+            [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+            if (-not $atlas.WaitForExit(8000)) { throw 'Atlas did not close normally after quick capture smoke' }
+        } finally {
+            [AtlasSmokeWindow]::ReleaseHotkey()
+            if ($other -and -not $other.HasExited) {
+                Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
+            }
+        }
+        return
+    }
 
     if ($RecoveryOnly) {
         $text = [System.Windows.Automation.ControlType]::Text

@@ -392,6 +392,13 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .dialog-field { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; }
 .dialog-field input { padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; }
 .dialog .hint { color: var(--muted); font-size: 12px; margin-top: 7px; }
+.template-dialog select, .template-dialog input, .template-dialog textarea { width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; }
+.template-dialog textarea { resize: vertical; }
+.capture-dialog[open] { position: fixed; top: 12vh; left: 50%; transform: translateX(-50%); z-index: 1200; margin: 0; max-height: 76vh; overflow: auto; box-shadow: 0 18px 60px rgb(21 27 45 / 28%); }
+.capture-dialog textarea { width: 100%; resize: vertical; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.capture-dialog select { padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; }
+.template-fields { border: 0; padding: 0; margin: 14px 0 0; }
+.template-fields legend { font-weight: 600; margin-bottom: 4px; }
 .button.danger { background: #a02c2c; border-color: #a02c2c; color: #fff; }
 .button.danger:hover:not(:disabled) { background: #872424; }
 .folder-picker { border: 1px solid var(--border); border-radius: 7px; padding: 8px; margin-top: 10px; max-height: 40vh; overflow: auto; display: flex; flex-direction: column; gap: 2px; }

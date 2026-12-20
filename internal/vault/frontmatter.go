@@ -45,16 +45,16 @@ func splitFrontMatter(text string) frontMatter {
 	if len(lines) == 0 || strings.TrimRight(lines[0].text, " \t") != "---" {
 		return frontMatter{bodyFirst: 0}
 	}
-	bytesSeen := 0
+	firstStart := lines[1].start
 	for index := 1; index < len(lines); index++ {
 		line := lines[index]
-		if index > 1 {
-			bytesSeen += len(line.text) + 1
-		}
-		if bytesSeen > 64*1024 {
+		if line.start-firstStart > 64*1024 {
 			return frontMatter{present: true, valid: false, firstYAML: 1, closingLine: len(lines), bodyFirst: 1}
 		}
 		if strings.TrimRight(line.text, " \t") == "---" {
+			if line.start-firstStart > 64*1024 {
+				return frontMatter{present: true, valid: false, firstYAML: 1, closingLine: len(lines), bodyFirst: 1}
+			}
 			return frontMatter{present: true, valid: true, firstYAML: 1, closingLine: index,
 				yamlLines: lines[1:index], bodyFirst: index + 1}
 		}

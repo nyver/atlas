@@ -43,6 +43,61 @@ The repository includes a [sample knowledge base](tests/fixtures/training) for e
 | `Ctrl+Shift+G` | Open Git |
 | `Ctrl+Shift+A` | Toggle the assistant |
 
+## Notes
+
+### Templates
+
+Atlas ships five built-in Markdown templates: ADR, RFC, HLD, interview, and postmortem. They work locally without an assistant, scripts, or network access. To create a note from a template, choose **Создать по шаблону**, pick a sample, enter the note name and an existing folder relative to the vault root, review the requested fields, and confirm. The source note and the active selection snapshot are never modified by the new document.
+
+Your own templates are ordinary `.md` files in the `Templates/` folder at the vault root. **Сохранить копию** writes the selected sample into `Templates/` under a free name without overwriting existing files; the copied file can be edited and appears in the template list with its path. A template from `Templates/` is verified against the file revision when you confirm creation, and the latest saved version is used.
+
+Template variables are replaced in one pass; time and name placeholders are taken from the local date and the new file, while inserted text is never expanded again:
+
+| Variable | Meaning |
+| --- | --- |
+| `{{date}}` | Local date in `YYYY-MM-DD` format |
+| `{{name}}` | New file name without the `.md` extension |
+| `{{folder}}` | Parent folder relative to the vault root, empty for the root |
+| `{{selection}}` | Selection from the active Markdown buffer at the moment the command is invoked |
+| `{{yaml.KEY}}` | Simple top-level front matter property `KEY` from the active note buffer |
+
+In YAML front matter a variable is allowed only as the complete string value in double quotes. The inserted value is encoded as a YAML string and the final header is validated; other YAML positions, unknown variables, and unclosed tokens are rejected with a line and column. Simple strings, dates, numbers, booleans, and flat lists are read from the active note; missing, complex, empty, or unreadable values can be entered manually in the form, and leaving a field empty is allowed. Only requested fields are passed, and manual edits affect only the new document.
+
+```markdown
+---
+owner: "{{yaml.owner}}"
+created: "{{date}}"
+---
+# {{name}}
+
+Папка проекта — {{folder}}
+
+## Контекст
+
+{{selection}}
+```
+
+Template source and result are limited to 5 MiB, and a YAML header is limited to 64 KiB.
+
+### Daily notes
+
+Each profile stores its own relative daily path mask, initially `Daily/YYYY/MM/YYYY-MM-DD.md`. **Открыть сегодня** opens the existing note or creates the missing folders and file. The local calendar date of the command is used once for the whole path: every case-sensitive occurrence of `YYYY`, `MM`, and `DD` is replaced with a zero-padded component of that same local date. For example, on 3 January 2027 local time the default mask selects `Daily/2027/01/2027-01-03.md`, even if UTC is still 2 January. A mask must contain all three date parts, use `/` as the separator, and end with `.md`; absolute paths, traversal, reserved names, invalid Windows names, and missing components are rejected without changing settings or files.
+
+A daily template is a `.md` file in `Templates/` whose name is stored in the profile and resolved again on each creation. It is applied only when the daily note does not exist yet; opening an existing note never reads or rewrites the template, and a repeated command keeps the content and state of an already open tab. Because automatic creation cannot ask for manual input, a daily template may use only `{{date}}`, `{{name}}`, and `{{folder}}`; assigning a template with `{{selection}}` or `{{yaml.KEY}}` is rejected and keeps the previous setting. If the chosen template was deleted or contains an error, an existing daily note still opens normally, while a required creation reports the reason without publishing an empty file.
+
+### Quick capture
+
+**Быстрый захват** opens from Atlas or from an optional global Windows shortcut. Each profile stores its own shortcut, disabled until assigned in **Заметки**. A shortcut needs at least one modifier (`Ctrl`, `Alt`, `Shift`, or `Win`) and a key `A–Z`, `0–9`, or `F1–F24`. The application registers it with Windows `RegisterHotKey` and suppresses key auto-repeat while Atlas is running and a vault is open; the shortcut is not a Windows service and does not work when Atlas is closed. The in-app command works regardless of whether the global shortcut is available. A shortcut conflict is reported in settings while the vault stays open, and the previous working combination remains active. Disabling the shortcut, switching or closing the vault, and exiting Atlas release the registration.
+
+Pressing the registered shortcut from another application restores and focuses the Atlas window and opens the single quick-capture form with focus in the text field. Atlas does not read the clipboard or intercept other applications' text. Pressing the shortcut again while the form is open focuses the same form without clearing its text. `Enter` inserts a new line, `Ctrl+Enter` confirms the send, and `Esc` cancels before sending; an empty or whitespace-only send is unavailable. The form shows the destination and allows changing it for one send without modifying the profile default.
+
+Two destinations are available:
+
+- **Inbox** creates a separate Markdown file for every confirmed send, for example `Inbox/2026-12-20_14-35-09-<UUID>.md`. The operation UUID keeps two identical sends in the same second distinct. The text is stored as UTF-8 with LF line endings without substitutions or an added heading; literal `{{date}}` remains unchanged.
+- **Сегодня** appends the text to the end of the daily note selected by the profile mask for the local date at send time, creating the note with the daily template on first use and adding a blank line between non-empty paragraphs. Existing files keep their BOM, preserved line endings, and revision checks; mixed line endings require choosing `LF` or `CRLF` before retry.
+
+A save conflict, read-only mode, missing template, or an unsaved target tab pauses the send while keeping the capture text and target buffer available; resolve the edits or conflict and retry, or explicitly choose Inbox. After a lost response Atlas checks the operation result before another write: a confirmed result reuses the original file or paragraph without a second auto-commit, while an uncertain result shows the path to check, keeps the text, and does not create a duplicate. Closing the vault with an unsent form asks whether to return to the input or discard the text.
+
 ## Build from source
 
 ### Requirements

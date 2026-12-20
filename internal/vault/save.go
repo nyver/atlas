@@ -29,6 +29,8 @@ type Receipt struct {
 	Revision   string `json:"revision"`
 	EditSeq    int    `json:"editSeq"`
 	IndexState string `json:"indexState"`
+	Path       string `json:"path,omitempty"`
+	Created    bool   `json:"created,omitempty"`
 }
 
 type OperationStatus struct {
@@ -116,7 +118,7 @@ func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) 
 	nextRevision := revision(next)
 	if nextRevision == doc.Revision {
 		w.clearDraft(node.Path, input.EditSeq)
-		return Receipt{node.ID, nextRevision, input.EditSeq, "pendingRescan"}, nil
+		return Receipt{FileID: node.ID, Revision: nextRevision, EditSeq: input.EditSeq, IndexState: "pendingRescan"}, nil
 	}
 	// Persist the submitted buffer first. Recovery never relies on the WebView
 	// staying alive or on a temporary file still being listed after a failure.
@@ -159,7 +161,7 @@ func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) 
 		w.clearDraft(node.Path, input.EditSeq)
 		w.phase("cleanup")
 		w.finishRecovery(dir, record)
-		return Receipt{node.ID, record.After, input.EditSeq, "pendingRescan"}, nil
+		return Receipt{FileID: node.ID, Revision: record.After, EditSeq: input.EditSeq, IndexState: "pendingRescan"}, nil
 	case replaceErr != nil && readErr == nil && revision(final) == record.Before && errors.Is(backupErr, fs.ErrNotExist):
 		w.finishRecovery(dir, record)
 		return Receipt{}, replaceErr
@@ -192,6 +194,7 @@ func (w *Workspace) runOperation(id, fingerprint string, run func() (Receipt, er
 		if old.fingerprint != fingerprint {
 			return Receipt{}, ErrOperation
 		}
+		old = w.reconcileOperation(id, old)
 		return old.receipt, old.err
 	}
 	if len(w.operations) >= 1000 {
@@ -221,16 +224,44 @@ func (w *Workspace) expireOperations() {
 func (w *Workspace) Operation(id string) OperationStatus {
 	w.expireOperations()
 	op, ok := w.operations[id]
-	switch {
-	case !ok:
+	if !ok {
 		return OperationStatus{Status: "unknown"}
+	}
+	op = w.reconcileOperation(id, op)
+	switch {
 	case errors.Is(op.err, ErrUncertain):
-		return OperationStatus{Status: "uncertain"}
+		status := OperationStatus{Status: "uncertain"}
+		if op.receipt.Path != "" || op.receipt.Revision != "" {
+			receipt := op.receipt
+			status.Receipt = &receipt
+		}
+		return status
 	case op.err != nil:
 		return OperationStatus{Status: "failed"}
 	default:
 		return OperationStatus{Status: "saved", Receipt: &op.receipt}
 	}
+}
+
+// reconcileOperation confirms an uncertain publication against the calculated
+// path and expected revision. It never writes or publishes anything.
+func (w *Workspace) reconcileOperation(id string, op operation) operation {
+	if !errors.Is(op.err, ErrUncertain) || op.receipt.Path == "" || !validRevision(op.receipt.Revision) {
+		return op
+	}
+	node, err := w.lookup(op.receipt.Path)
+	if err != nil || node.Kind != "note" || !editable(node) {
+		return op
+	}
+	doc, err := w.Read(node.ID)
+	if err != nil || doc.Revision != op.receipt.Revision {
+		return op
+	}
+	op.err = nil
+	op.receipt.FileID = node.ID
+	op.receipt.Revision = doc.Revision
+	w.operations[id] = op
+	return op
 }
 
 type CreateInput struct {
@@ -250,7 +281,7 @@ func (w *Workspace) Create(ctx context.Context, input CreateInput, folder bool) 
 	if !allowedName(name) {
 		return Node{}, ErrName
 	}
-	receipt, err := w.runOperation(input.OperationID, fingerprint(input.ParentID, name, folder), func() (Receipt, error) {
+	receipt, err := w.runOperation(input.OperationID, fingerprint("create", input.ParentID, name, folder), func() (Receipt, error) {
 		parent, err := w.node(input.ParentID)
 		if err != nil || parent.Kind != "directory" {
 			return Receipt{}, ErrStaleNode
@@ -264,18 +295,17 @@ func (w *Workspace) Create(ctx context.Context, input CreateInput, folder bool) 
 			return Receipt{}, err
 		}
 		if folder {
-			err = dir.CreateDir(name)
-		} else {
-			err = publish(dir, name, nil)
+			if err := dir.CreateDir(name); err != nil {
+				return Receipt{}, err
+			}
+			data, err := dir.Stat(name)
+			if err != nil {
+				return Receipt{}, ErrUncertain
+			}
+			return Receipt{FileID: w.register(path.Join(parent.Path, name), data).ID}, nil
 		}
-		if err != nil {
-			return Receipt{}, err
-		}
-		data, err := dir.Stat(name)
-		if err != nil {
-			return Receipt{}, ErrUncertain
-		}
-		return Receipt{FileID: w.register(path.Join(parent.Path, name), data).ID}, nil
+		relative := path.Join(parent.Path, name)
+		return w.publishNew(dir, relative, nil)
 	})
 	if err != nil {
 		return Node{}, err
@@ -299,16 +329,27 @@ func stageFile(dir *platform.Directory, name string, data []byte) error {
 	return nil
 }
 
-func publish(dir *platform.Directory, name string, data []byte) error {
+// publishVerified stages complete initial bytes, publishes them without
+// replacing an existing object and confirms the published contents.
+func publishVerified(dir *platform.Directory, name string, data []byte) (platform.Info, error) {
 	staged := tempPrefix + uuid.NewString() + ".tmp"
 	if err := stageFile(dir, staged, data); err != nil {
-		return err
+		return platform.Info{}, err
 	}
 	defer dir.Remove(staged)
 	if err := dir.Publish(staged, name); err != nil {
-		return fmt.Errorf("publish staging file: %w", err)
+		return platform.Info{}, fmt.Errorf("publish staging file: %w", err)
 	}
-	return nil
+	raw, meta, err := boundedRead(dir, name, len(data))
+	if err != nil || revision(raw) != revision(data) || meta.Directory || meta.Links != 1 {
+		return platform.Info{}, ErrUncertain
+	}
+	return meta, nil
+}
+
+func publish(dir *platform.Directory, name string, data []byte) error {
+	_, err := publishVerified(dir, name, data)
+	return err
 }
 
 // SaveCopy is called only with a path returned by the native Save dialog.

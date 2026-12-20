@@ -123,6 +123,11 @@ func main() {
 			app.SetAutoCommitPublisher(facade, func(event app.AutoCommitEvent) {
 				runtime.EventsEmit(wailsContext, "git.autocommit", event)
 			})
+			app.SetHotkeyPublisher(facade, func(event app.CaptureHotkeyEvent) {
+				runtime.WindowUnminimise(wailsContext)
+				runtime.WindowShow(wailsContext)
+				runtime.EventsEmit(wailsContext, "capture.hotkey", event)
+			})
 		},
 		OnBeforeClose: func(wailsContext context.Context) bool {
 			if picker.quit.Load() {

@@ -45,6 +45,9 @@ type App struct {
 	publish                func(index.Event)
 	publishAnswer          func(assistant.Event)
 	publishAutoCommit      func(AutoCommitEvent)
+	publishHotkey          func(CaptureHotkeyEvent)
+	newHotkeys             func(func()) hotkeyRegistrar
+	writeNotesSettings     func(string, vault.NotesSettings) error
 	assistantTransport     http.RoundTripper
 	forget                 *forgetApproval
 	removeProfileSecrets   func(string) error
@@ -68,6 +71,14 @@ type active struct {
 	autoCommitBatchWindow time.Duration
 	autoQueue             []autoCommitRequest
 	publishAutoCommit     func(AutoCommitEvent)
+	noteEffects           map[string]bool
+	hotkey                hotkeyRegistrar
+	hotkeyStatus          HotkeyStatus
+	hotkeyStopped         bool
+	captureMu             sync.Mutex
+	captureSeq            uint64
+	capturePendingSeq     uint64
+	publishHotkey         func(CaptureHotkeyEvent)
 	gitUnsafe             bool
 	assistant             *assistant.Service
 	log                   *diagnosticLog
@@ -96,6 +107,15 @@ func Shutdown(a *App) {
 }
 
 func (s *active) stop() {
+	s.captureMu.Lock()
+	s.hotkeyStopped = true
+	s.capturePendingSeq = 0
+	registrar := s.hotkey
+	s.hotkey = nil
+	s.captureMu.Unlock()
+	if registrar != nil {
+		registrar.Close()
+	}
 	for id, entry := range s.refactorPlans {
 		entry.cancel()
 		delete(s.refactorPlans, id)
@@ -119,6 +139,8 @@ func (s *active) stop() {
 
 func New(ctx context.Context, home string, dialogs Dialogs, fts5 bool) *App {
 	return &App{ctx: ctx, profiles: session.Profiles{Home: home}, dialogs: dialogs, fts5: fts5,
+		newHotkeys:           func(onPress func()) hotkeyRegistrar { return platform.StartHotkey(onPress) },
+		writeNotesSettings:   vault.WriteNotesSettings,
 		removeProfileSecrets: func(id string) error { return assistant.NewProfiles("", id).ForgetSecrets() }}
 }
 
@@ -252,6 +274,30 @@ func failureFor(err error) Failure {
 		return Failure{"FORGET_STALE", "Состояние профиля изменилось. Проверьте остатки и подтвердите заново.", true}
 	case errors.Is(err, vault.ErrConfig):
 		return Failure{"PROFILE_CONFIG", "Настройки профиля повреждены или имеют неизвестную версию.", false}
+	case errors.Is(err, vault.ErrDailyMask):
+		return Failure{"INVALID_DAILY_MASK", "Маска должна содержать YYYY, MM, DD, разделитель / и имя файла .md внутри базы.", false}
+	case errors.Is(err, vault.ErrDailyTemplate):
+		return Failure{"INVALID_TEMPLATE_NAME", "Укажите имя файла шаблона .md в папке Templates/.", false}
+	case errors.Is(err, vault.ErrCaptureDestination):
+		return Failure{"INVALID_DESTINATION", "Выберите назначение Inbox или «Сегодня».", false}
+	case errors.Is(err, vault.ErrHotkey), errors.Is(err, platform.ErrHotkeyInvalid):
+		return Failure{"INVALID_HOTKEY", "Укажите сочетание с модификатором и клавишей A–Z, 0–9 или F1–F24.", false}
+	case errors.Is(err, platform.ErrHotkeyConflict):
+		return Failure{"HOTKEY_CONFLICT", "Не удалось зарегистрировать сочетание: оно занято другим приложением или недоступно Windows. Назначьте другое сочетание или отключите его.", false}
+	case errors.Is(err, platform.ErrHotkeyClosed):
+		return Failure{"HOTKEY_UNAVAILABLE", "Обработчик глобального сочетания недоступен.", true}
+	case errors.Is(err, vault.ErrTemplateSyntax):
+		message := "Проверьте синтаксис шаблона."
+		if templateErr := vault.TemplateErrorOf(err); templateErr != nil {
+			message = "Ошибка шаблона: " + templateErr.Error() + "."
+		}
+		return Failure{"TEMPLATE_SYNTAX", message, false}
+	case errors.Is(err, vault.ErrTemplateChanged):
+		return Failure{"TEMPLATE_CHANGED", "Шаблон изменился. Обновите выбор и подтвердите создание.", true}
+	case errors.Is(err, vault.ErrTemplateManual):
+		return Failure{"TEMPLATE_MANUAL", "Для автоматического создания доступны только {{date}}, {{name}} и {{folder}}. Шаблон с {{selection}} или {{yaml.KEY}} применяйте через «Создать по шаблону».", false}
+	case errors.Is(err, vault.ErrTemplate):
+		return Failure{"TEMPLATE_UNAVAILABLE", "Шаблон не найден или недоступен.", false}
 	case errors.Is(err, session.ErrProfiles):
 		return Failure{"PROFILES_DAMAGED", "Список профилей повреждён. Папку можно выбрать заново.", false}
 	case errors.Is(err, session.ErrManaged), errors.Is(err, platform.ErrBoundary), errors.Is(err, windows.ERROR_CANT_ACCESS_FILE):
@@ -387,6 +433,7 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w,
 		git: gitversion.New(w, rasterizeGitSVG), renders: render.NewQueue(ctx), previews: render.NewCache(w.DataDir),
 		publishAutoCommit: a.publishAutoCommit, autoCommitBatchWindow: autoCommitBatchWindow}
+	a.startHotkey(a.current)
 	log := &diagnosticLog{profile: w.DataDir, limit: 5 << 20}
 	a.current.log = log
 	layout := w.ReadLayout()

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { bindings, BridgeError, call, confirmForget, explanation, onAnswer, onAutoCommit, onClose, previewForget, type app, type index as indexModels, type vault } from './bridge'
+import { bindings, BridgeError, call, confirmForget, explanation, onAnswer, onAutoCommit, onCaptureHotkey, onClose, previewForget, type app, type index as indexModels, type vault } from './bridge'
 import { useWorkspace, type Tab } from './features/workspace/store'
 import { useWorkspaceTransition } from './features/workspace/transition'
 import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
@@ -26,6 +26,10 @@ import AutoSaveSettings from './features/settings/AutoSaveSettings.vue'
 import RefactorCommands from './features/refactor/RefactorCommands.vue'
 import RefactorDialog from './features/refactor/RefactorDialog.vue'
 import { useRefactor } from './features/refactor/store'
+import TemplateDialog from './features/templates/TemplateDialog.vue'
+import NotesSettings from './features/settings/NotesSettings.vue'
+import QuickCaptureDialog from './features/capture/QuickCaptureDialog.vue'
+import { acknowledgeCapture, captureCall, openToday as requestOpenToday } from './features/notes/api'
 import atlasIcon from './assets/atlas-icon.png'
 import type { PendingTableCell } from './features/editor/markdownTable'
 
@@ -60,12 +64,19 @@ const recoveryOpen = ref(false)
 const diagnosticsOpen = ref(false)
 const commandsOpen = ref(false)
 const refactorOpen = ref(false)
+const templateOpen = ref(false)
+const templateContext = ref<{ sourceText: string; selection: string; parentPath: string }>()
 const refactorTitle = ref('Предпросмотр изменений')
 const refactorConfirmLabel = ref('Применить')
 const inspectedImage = ref<vault.Node>()
 const imageEngine = computed(() => inspectedImage.value && visualEngine(inspectedImage.value.path) === 'svg' ? 'svg' : 'image')
 const rendererSettingsOpen = ref(false)
 const autoSaveSettingsOpen = ref(false)
+const notesSettingsOpen = ref(false)
+const captureOpen = ref(false)
+const captureSending = ref(false)
+const captureDialog = useTemplateRef('captureDialog')
+const captureDefaultDestination = computed(() => store.notesSettings?.settings.captureDestination ?? '')
 const renderEpoch = ref(0)
 const searchMode = ref<'search' | 'names' | 'filters' | 'tag'>()
 const selectedTag = ref('')
@@ -99,9 +110,17 @@ watch(() => active.value?.sessionId, id => {
   searchMode.value = undefined
   rendererSettingsOpen.value = false
   autoSaveSettingsOpen.value = false
+  notesSettingsOpen.value = false
+  captureOpen.value = false
+  captureSending.value = false
+  hotkeySession = id ?? ''
+  hotkeyHandledSeq = 0
+  deferredHotkeyCall = undefined
   diagnosticsOpen.value = false
   commandsOpen.value = false
   refactorOpen.value = false
+  templateOpen.value = false
+  templateContext.value = undefined
   void refactor.discard(id ?? '')
   gitOpen.value = false
   git.bind(id ?? '')
@@ -110,6 +129,7 @@ watch(() => active.value?.sessionId, id => {
   if (assistant.sessionId !== (id ?? '')) {
     assistant.bind(id ?? '', id ? active.value?.layout?.assistantDraft : undefined)
   }
+  if (id) void checkHotkeyCall()
 })
 const indexLabel = computed(() => {
   if (!active.value) return 'Папка не выбрана'
@@ -152,7 +172,15 @@ let returnFocus: HTMLElement | null = null
 let unsubscribe: (() => void) | undefined
 let unsubscribeAnswer: (() => void) | undefined
 let unsubscribeAutoCommit: (() => void) | undefined
+let unsubscribeHotkey: (() => void) | undefined
 let ticker: ReturnType<typeof setInterval> | undefined
+let hotkeySession = ''
+let hotkeyHandledSeq = 0
+let deferredHotkeyCall: { sessionId: string; seq: number } | undefined
+const hotkeyModalOpen = computed(() => !!modal.value || gitOpen.value || diagnosticsOpen.value ||
+  commandsOpen.value || refactorOpen.value || rendererSettingsOpen.value || autoSaveSettingsOpen.value ||
+  notesSettingsOpen.value || templateOpen.value || searchMode.value !== undefined || forgetting.value ||
+  !!assistant.review)
 
 async function ask(options: Modal) {
   if (completeModal) return 'cancel'
@@ -212,6 +240,25 @@ async function guard(items: Tab[]) {
 
 async function guardWorkspace() {
   if (!active.value) return true
+  if (captureOpen.value && captureDialog.value?.isBusy()) {
+    notice.value = 'Дождитесь завершения отправки захвата.'
+    return false
+  }
+  if (captureOpen.value && captureDialog.value?.hasDraft()) {
+    const action = await ask({
+      title: 'Несохранённый захват',
+      message: 'Текст захвата ещё не сохранён. Вернитесь к вводу или явно отбросьте его.',
+      primary: 'Вернуться к вводу', alternative: 'Отбросить текст',
+    })
+    if (action !== 'alternative') {
+      if (action === 'primary') {
+        await nextTick()
+        captureDialog.value?.focusInput()
+      }
+      return false
+    }
+    captureOpen.value = false
+  }
   if (!(await guard(tabs.value))) return false
   if (autoCommitJob.value) {
     const action = await ask({
@@ -562,6 +609,174 @@ async function indexAction(rebuild: boolean) {
   }
 }
 
+function selectedFolderPath(): string {
+  const id = selectedFolder.value
+  if (!id || id === active.value?.rootId) return ''
+  for (const folder of Object.values(folders.value)) {
+    const found = folder.items.find(item => item.id === id)
+    if (found) return found.path
+  }
+  return ''
+}
+
+function openTemplate() {
+  if (gitSettings.value?.readOnly) return
+  if (!active.value || switching.value || workspaceLocked.value) return
+  if (!commitCurrentTable()) return
+  const tab = current.value
+  const state = tab ? store.state(tab) : undefined
+  const markdown = !!tab && isMarkdown(tab.path)
+  const sourceText = markdown ? (state?.doc.toString() ?? store.text(tab)) : ''
+  let selection = ''
+  if (markdown && documentMode.value !== 'read' && state && !state.selection.main.empty) {
+    selection = state.sliceDoc(state.selection.main.from, state.selection.main.to)
+  }
+  templateContext.value = { sourceText, selection, parentPath: selectedFolderPath() }
+  templateOpen.value = true
+}
+
+async function templateCreated(result: vault.NoteResult) {
+  const ref = store.sessionRef()
+  await store.reloadFolders([result.node.path])
+  if (ref.sessionId !== active.value?.sessionId) return
+  await openNode(result.node)
+  if (ref.sessionId !== active.value?.sessionId) return
+  const tab = current.value
+  if (tab && tab.path === result.node.path && !tab.base.readOnly && !gitSettings.value?.readOnly) {
+    tab.mode = 'edit'
+    await nextTick()
+    editor.value?.focus()
+  }
+  notice.value = 'Заметка создана: ' + result.node.path
+}
+
+async function templateCopied(result: vault.NoteResult) {
+  await store.reloadFolders([result.node.path])
+  if (result.node.path) notice.value = 'Копия шаблона сохранена: ' + result.node.path
+}
+
+function openCapture() {
+  if (!active.value || switching.value || workspaceLocked.value) return
+  if (captureOpen.value) {
+    captureDialog.value?.focusInput()
+    return
+  }
+  captureSending.value = false
+  captureOpen.value = true
+}
+
+function notesSettingsSaved(view: app.NotesSettingsView) {
+  store.applyNotesSettings(view)
+  if (!view.settings.hotkey) deferredHotkeyCall = undefined
+}
+
+function hotkeyAllowed(): boolean {
+  const view = store.notesSettings
+  if (!view) return !store.notesSettingsError
+  return !!view.settings.hotkey
+}
+
+async function acceptHotkeyCall(call: { sessionId: string; seq: number }) {
+  try {
+    await acknowledgeCapture(call.sessionId, call.seq)
+  } catch {
+    // A repeated snapshot on the next focus retries acknowledgement.
+  }
+}
+
+async function routeHotkeyCall(call: { sessionId: string; seq: number }) {
+  const id = active.value?.sessionId
+  if (!id || hotkeySession !== id || call.sessionId !== id) return
+  if (!hotkeyAllowed()) return
+  if (captureOpen.value) {
+    hotkeyHandledSeq = Math.max(hotkeyHandledSeq, call.seq)
+    deferredHotkeyCall = undefined
+    await acceptHotkeyCall(call)
+    await nextTick()
+    captureDialog.value?.focusInput()
+    return
+  }
+  if (hotkeyModalOpen.value) {
+    if (!deferredHotkeyCall || call.seq > deferredHotkeyCall.seq) deferredHotkeyCall = { ...call }
+    return
+  }
+  if (call.seq <= hotkeyHandledSeq) {
+    await acceptHotkeyCall(call)
+    return
+  }
+  hotkeyHandledSeq = call.seq
+  deferredHotkeyCall = undefined
+  captureOpen.value = true
+  await acceptHotkeyCall(call)
+  await nextTick()
+  captureDialog.value?.focusInput()
+}
+
+async function flushDeferredHotkey() {
+  const pending = deferredHotkeyCall
+  if (!pending || hotkeyModalOpen.value || captureOpen.value) return
+  deferredHotkeyCall = undefined
+  if (pending.sessionId !== active.value?.sessionId || pending.seq <= hotkeyHandledSeq) {
+    await acceptHotkeyCall(pending)
+    return
+  }
+  await routeHotkeyCall(pending)
+}
+
+async function checkHotkeyCall() {
+  const id = active.value?.sessionId
+  if (!id) return
+  try {
+    const call = await captureCall(id)
+    if (active.value?.sessionId !== id || hotkeySession !== id) return
+    if (!call.pending || call.sessionId !== id || !call.seq) return
+    await routeHotkeyCall({ sessionId: call.sessionId, seq: call.seq })
+  } catch {
+    // Invalid payloads and an unavailable bridge never open the capture form.
+  }
+}
+
+watch(hotkeyModalOpen, open => {
+  if (!open) void flushDeferredHotkey()
+})
+
+async function openToday() {
+  if (!active.value || switching.value || workspaceLocked.value) return
+  if (!commitCurrentTable()) return
+  const ref = store.sessionRef()
+  error.value = ''
+  notice.value = ''
+  try {
+    const result = await requestOpenToday(ref.sessionId, crypto.randomUUID())
+    if (ref.sessionId !== active.value?.sessionId) return
+    await store.reloadFolders([result.node.path])
+    if (ref.sessionId !== active.value?.sessionId) return
+    const existing = tabs.value.find(tab => tab.path.toLowerCase() === result.node.path.toLowerCase())
+    if (existing) {
+      if (!commitCurrentTable()) return
+      activeKey.value = existing.key
+      inspectedImage.value = undefined
+      overview.value = undefined
+      notice.value = 'Открыта дневная заметка: ' + result.node.path
+      return
+    }
+    await openNode(result.node)
+    if (ref.sessionId !== active.value?.sessionId) return
+    const opened = tabs.value.find(tab => tab.path.toLowerCase() === result.node.path.toLowerCase())
+    if (opened) {
+      if (!opened.base.readOnly && !gitSettings.value?.readOnly) {
+        opened.mode = 'edit'
+        await nextTick()
+        if (activeKey.value === opened.key) editor.value?.focus()
+      }
+      activeKey.value = opened.key
+    }
+    notice.value = (result.created ? 'Создана дневная заметка: ' : 'Открыта дневная заметка: ') + result.node.path
+  } catch (reason) {
+    if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+  }
+}
+
 async function create(folder: boolean) {
   if (gitSettings.value?.readOnly) return
   if (!active.value || switching.value) return
@@ -853,24 +1068,31 @@ function keys(event: KeyboardEvent) {
   }
 }
 
+function onWindowFocus() {
+  void store.checkDisk()
+  void checkHotkeyCall()
+}
+
 onMounted(() => {
   void store.loadRecent()
   unsubscribe = onClose(() => { void closeVault(true) })
   unsubscribeAnswer = onAnswer(assistant.receive)
   unsubscribeAutoCommit = onAutoCommit(git.receiveAutoCommit)
+  unsubscribeHotkey = onCaptureHotkey(event => { void routeHotkeyCall(event) })
   ticker = setInterval(() => { void store.checkDisk() }, 3500)
   window.addEventListener('keydown', keys, true)
-  window.addEventListener('focus', store.checkDisk)
+  window.addEventListener('focus', onWindowFocus)
 })
 onBeforeUnmount(() => {
   unsubscribe?.()
   unsubscribeAnswer?.()
   unsubscribeAutoCommit?.()
+  unsubscribeHotkey?.()
   assistant.bind('')
   git.bind('')
   clearInterval(ticker)
   window.removeEventListener('keydown', keys, true)
-  window.removeEventListener('focus', store.checkDisk)
+  window.removeEventListener('focus', onWindowFocus)
   store.clear()
 })
 
@@ -878,7 +1100,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="shell">
-    <header class="topbar" :inert="workspaceLocked">
+    <header class="topbar" :inert="workspaceLocked || captureSending">
       <div class="brand"><img class="brand-mark" :src="atlasIcon" alt=""> Атлас</div>
       <span v-if="active" class="vault-name">{{ active.name }}</span>
       <button v-if="active?.fts5" class="button global-search" aria-label="Поиск" title="Ctrl+K" @click="searchMode = 'search'">Поиск <kbd>Ctrl+K</kbd></button>
@@ -889,6 +1111,10 @@ onBeforeUnmount(() => {
         </button>
         <button v-if="active" ref="assistantToggle" class="ghost" title="Ctrl+Shift+A" :aria-expanded="assistantOpen" @click="toggleAssistant(!assistantOpen)">Ассистент</button>
         <button v-if="active" class="ghost refactor-commands-toggle" @click="commandsOpen = true">Операции</button>
+        <button v-if="active" class="ghost template-toggle" @click="openTemplate">Создать по шаблону</button>
+        <button v-if="active" class="ghost open-today-toggle" @click="openToday">Открыть сегодня</button>
+        <button v-if="active" class="ghost capture-toggle" @click="openCapture">Быстрый захват</button>
+        <button v-if="active" class="ghost notes-settings-toggle" @click="notesSettingsOpen = true">Заметки</button>
         <button v-if="active" class="ghost" @click="autoSaveSettingsOpen = true">Настройки</button>
         <button v-if="active" class="ghost" @click="rendererSettingsOpen = true">Рендереры</button>
         <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="toggleRecovery">
@@ -936,7 +1162,7 @@ onBeforeUnmount(() => {
     </main>
 
     <div
-      v-else class="workspace" :inert="workspaceLocked" :aria-busy="workspaceLocked" :class="{ 'explorer-hidden': !explorerOpen, 'with-assistant': assistantOpen, 'assistant-fullscreen': assistantOpen && assistantFullscreen }"
+      v-else class="workspace" :inert="workspaceLocked || captureSending" :aria-busy="workspaceLocked || captureSending" :class="{ 'explorer-hidden': !explorerOpen, 'with-assistant': assistantOpen, 'assistant-fullscreen': assistantOpen && assistantFullscreen }"
       :style="{ '--sidebar-width': sidebarWidth + 'px', '--assistant-width': assistantWidth + 'px' }"
     >
       <aside v-if="explorerOpen" class="explorer">
@@ -1164,6 +1390,22 @@ onBeforeUnmount(() => {
     <AutoSaveSettings
       v-if="active && autoSaveSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
       @close="autoSaveSettingsOpen = false" @saved="store.applyAutoSaveSettings"
+    />
+    <NotesSettings
+      v-if="active && notesSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
+      @close="notesSettingsOpen = false" @saved="notesSettingsSaved"
+    />
+    <QuickCaptureDialog
+      v-if="active && captureOpen" ref="captureDialog" :key="active.sessionId"
+      :session-id="active.sessionId" :default-destination="captureDefaultDestination"
+      :settings-problem="store.notesSettingsError" @close="captureOpen = false"
+      @sending="captureSending = $event"
+    />
+    <TemplateDialog
+      v-if="active && templateOpen && templateContext" :key="active.sessionId"
+      :session-id="active.sessionId" :source-text="templateContext.sourceText"
+      :selection="templateContext.selection" :parent-path="templateContext.parentPath"
+      @close="templateOpen = false" @created="templateCreated" @copied="templateCopied"
     />
     <RefactorCommands
       v-if="active && commandsOpen" :key="active.sessionId"

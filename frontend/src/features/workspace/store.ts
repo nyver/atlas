@@ -8,6 +8,7 @@ import { isMarkdown } from '../preview/formats'
 import { app as models } from '../../../wailsjs/go/models'
 import { useGit } from '../git/store'
 import { useAssistant } from '../assistant/store'
+import { notesSettings as fetchNotesSettings } from '../notes/api'
 
 export interface Tab {
   key: string
@@ -85,6 +86,8 @@ export const useWorkspace = defineStore('workspace', () => {
   const notice = ref('')
   const switching = ref(false)
   const autoSave = ref<vault.AutoSaveSettings>({ enabled: false, delaySeconds: 5 })
+  const notesSettings = ref<app.NotesSettingsView>()
+  const notesSettingsError = ref('')
   const recovery = ref<vault.RecoverySnapshot>()
   const states = shallowReactive(new Map<string, EditorState>())
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -150,6 +153,8 @@ export const useWorkspace = defineStore('workspace', () => {
     active.value = undefined
     notice.value = ''
     autoSave.value = { enabled: false, delaySeconds: 5 }
+    notesSettings.value = undefined
+    notesSettingsError.value = ''
     editSequence = 0
   }
 
@@ -167,6 +172,28 @@ export const useWorkspace = defineStore('workspace', () => {
         error.value = explanation(reason)
       }
     }
+  }
+
+  async function loadNotesSettings() {
+    const ref = sessionRef()
+    if (!ref.sessionId) return
+    notesSettingsError.value = ''
+    try {
+      const settings = await fetchNotesSettings(ref.sessionId)
+      if (ref.sessionId !== active.value?.sessionId) return
+      notesSettings.value = settings
+    } catch (reason) {
+      if (ref.sessionId !== active.value?.sessionId) return
+      if (reason instanceof BridgeError && reason.code === 'BRIDGE_UNAVAILABLE') return
+      notesSettings.value = undefined
+      notesSettingsError.value = explanation(reason)
+      error.value = notesSettingsError.value
+    }
+  }
+
+  function applyNotesSettings(settings: app.NotesSettingsView) {
+    notesSettings.value = settings
+    notesSettingsError.value = ''
   }
 
   function applyAutoSaveSettings(settings: { enabled: boolean; delaySeconds: number }) {
@@ -203,7 +230,7 @@ export const useWorkspace = defineStore('workspace', () => {
       selectedFolder.value = response.session.rootId
       sidebarWidth.value = response.session.layout.sidebarWidth
       assistantWidth.value = response.session.layout.assistantWidth ?? 360
-      await Promise.all([loadFolder(response.session.rootId), loadRecovery(), loadRecent(), loadJournal(), loadAutoSaveSettings()])
+      await Promise.all([loadFolder(response.session.rootId), loadRecovery(), loadRecent(), loadJournal(), loadAutoSaveSettings(), loadNotesSettings()])
       for (const saved of response.session.layout.tabs) {
         const tab = await openFile(saved.fileId)
         if (!tab) continue
@@ -547,6 +574,64 @@ export const useWorkspace = defineStore('workspace', () => {
         }
       }
     }
+  }
+
+  function appendCaptureBlock(previous: string, addition: string): string {
+    if (!previous) return addition
+    if (previous.endsWith('\n\n')) return previous + addition
+    if (previous.endsWith('\n')) return previous + '\n' + addition
+    return previous + '\n\n' + addition
+  }
+
+  function captureTab(target: vault.CaptureTarget): Tab | undefined {
+    const path = target.path.toLowerCase()
+    return tabs.value.find(tab => tab.path.toLowerCase() === path ||
+      (!!target.fileId && tab.fileId === target.fileId))
+  }
+
+  function captureBlocker(target: vault.CaptureTarget): string {
+    const tab = captureTab(target)
+    if (!tab) return ''
+    if (tab.pendingCell) return 'В целевой вкладке есть неподтверждённая правка ячейки. Подтвердите или отмените её и повторите.'
+    if (tab.saving) return 'Дождитесь завершения сохранения целевой вкладки и повторите.'
+    if (tab.uncertain) return 'В целевой вкладке есть незавершённое сохранение. Сверьте версию и повторите.'
+    if (tab.disk) return 'В целевой вкладке есть конфликт версий. Разрешите его и повторите.'
+    if (tab.dirty) return 'В целевой вкладке есть несохранённые правки. Сохраните или отмените их и повторите.'
+    if (tab.missing && target.exists) return 'Целевая вкладка устарела. Обновите её и повторите.'
+    return ''
+  }
+
+  async function captureApplied(
+    result: vault.NoteResult,
+    target: vault.CaptureTarget | undefined,
+    captured: string,
+    normalizeEol: string,
+  ) {
+    if (!target) return
+    const tab = captureTab(target)
+    if (!tab || !live(tab)) return
+    stopAutoTimer(tab.key)
+    const expected = target.exists ? target.revision ?? '' : ''
+    const clean = !tab.dirty && !tab.saving && !tab.pendingCell && !tab.uncertain && !tab.disk && !tab.missing
+    if (target.exists && clean && tab.base.revision === expected) {
+      const nextText = appendCaptureBlock(tab.base.text, captured)
+      tab.fileId = result.node.id || tab.fileId
+      tab.base = {
+        ...tab.base, fileId: tab.fileId, path: result.node.path, text: nextText, revision: result.revision,
+        eol: normalizeEol || tab.base.eol, finalNewline: nextText.endsWith('\n'),
+      }
+      tab.dirty = false
+      tab.external = false
+      tab.error = undefined
+      tab.draftError = undefined
+      tab.disk = undefined
+      tab.uncertain = false
+      tab.missing = false
+      stopTimer(tab.key)
+      replaceBuffer(tab, nextText)
+      return
+    }
+    if (target.exists || tab.missing) await refreshTab(tab)
   }
 
   async function discard(tab: Tab): Promise<boolean> {
@@ -1017,12 +1102,13 @@ export const useWorkspace = defineStore('workspace', () => {
 
   return {
     active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, switching, recovery,
-    autoSave, journal, clipboard, undoPrompt,
-    sessionRef, clear, loadRecent, loadAutoSaveSettings, applyAutoSaveSettings, setWorkspace, loadFolder, openFile, state, text, updateEditor,
+    autoSave, notesSettings, notesSettingsError, journal, clipboard, undoPrompt,
+    sessionRef, clear, loadRecent, loadAutoSaveSettings, applyAutoSaveSettings, loadNotesSettings, applyNotesSettings, setWorkspace, loadFolder, reloadFolders, openFile, state, text, updateEditor,
     save, checkDisk, reconcileAfterGit, discard, resumeDrafts, closeTab, useDisk, loadRecovery, loadJournal, restoreDraft, copy, saveLayout, rememberScroll,
     tabStatus: (tab: Tab) => tabSaveStatus(tab),
     statusLabel: (tab: Tab) => tabStatusLabel(tabSaveStatus(tab)),
     operationBlockers, previewDelete, renameNode, moveNode, deleteNode, copyToClipboard, previewMove, copyNode, duplicateNode, pasteInto,
+    captureBlocker, captureApplied,
     undoLast, undoEntry, acceptUndoPrompt, cancelUndoPrompt,
   }
 })

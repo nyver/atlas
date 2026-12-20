@@ -154,6 +154,20 @@ export function onIndex(callback: (sessionId: string, value: index.Status) => vo
   return () => subscriptions.forEach(unsubscribe => unsubscribe())
 }
 
+export interface CaptureHotkeyEvent {
+  sessionId: string
+  seq: number
+}
+
+export function onCaptureHotkey(callback: (event: CaptureHotkeyEvent) => void): () => void {
+  if (!('runtime' in window)) return () => {}
+  return EventsOn('capture.hotkey', (value: unknown) => {
+    if (!record(value) || typeof value.sessionId !== 'string' || value.sessionId.length === 0 ||
+      typeof value.seq !== 'number' || !Number.isSafeInteger(value.seq) || value.seq <= 0) return
+    callback({ sessionId: value.sessionId, seq: value.seq })
+  })
+}
+
 export interface AnswerEvent {
   sessionId: string
   requestId: string
