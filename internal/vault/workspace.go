@@ -80,6 +80,7 @@ type Workspace struct {
 	savePhase                                        func(string)
 	clock                                            func() time.Time
 	refactorMu                                       sync.Mutex
+	navMu                                            sync.Mutex
 	// Incoming supplies indexed backlinks of a moved path for link rewriting.
 	// Nil disables rewriting (for example when the index is unavailable).
 	Incoming func(relative string) ([]IncomingLink, error)

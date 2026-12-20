@@ -83,6 +83,7 @@ func TestKnowledgeOverviewWebView(t *testing.T) {
 		"A/Entry.md":    "---\ntags: [Overview, '#overview']\n---\n# Entry\n## Section\n## Section\n[[B/Entry#Section]]\n[Outside](https://example.test)\n",
 		"B/Entry.md":    "---\ntags: [overview]\n---\n# Entry\n## Section\n[[A/Entry]]\n",
 		"A/Isolated.md": "# Isolated\n",
+		"C/Mention.md":  "# Mention\n\nEntry упомянут без ссылки.\n",
 	} {
 		filename := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {

@@ -69,6 +69,20 @@
     ;(await graphNode(pathname)).click()
     await until(() => path() === pathname, pathname + ' opened')
   }
+  const setInput = (input, value) => {
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  const setSelect = (select, value) => {
+    select.value = value
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  async function savedSearchDialog() {
+    await click('Поиск')
+    const dialog = await until(() => document.querySelector('.search-dialog[open]'), 'search dialog')
+    await until(() => [...dialog.querySelectorAll('.saved-search-run')].length || dialog.textContent.includes('Сохранённых поисков нет'), 'navigation loaded')
+    return dialog
+  }
   async function searchResult(relative) {
     const item = await until(() => [...document.querySelectorAll('.search-result')]
       .find(node => node.querySelector('.result-path')?.textContent.startsWith(relative + ' ·')), relative + ' search result')
@@ -95,6 +109,12 @@
     stage = 'document navigation'
     await click('Сведения')
     await until(() => panel()?.textContent.includes('Внешний адрес'), 'inert external link')
+    const mention = await until(() => [...panel().querySelectorAll('.mention-list button')]
+      .find(node => text(node) === 'C/Mention.md · 3'), 'mention result')
+    mention.click()
+    await until(() => path() === 'C/Mention.md', 'mention jump')
+    document.querySelector('.tabs button[title="A/Entry.md"]').click()
+    await until(() => path() === 'A/Entry.md' && panel()?.querySelector('.outline-tree'), 'return to entry')
     const heading = await until(() => panel()?.querySelector('.outline-tree button[title="Строка 6"]'), 'nested outline')
     heading.click()
     await until(() => document.querySelector('.cm-activeLine')?.textContent.trim() === '## Section', 'source line')
@@ -110,6 +130,25 @@
     await searchResult('A/Entry.md')
     await audit.VerifyFiles()
 
+    stage = 'saved search and favorites'
+    const saveDialog = await savedSearchDialog()
+    const saveQuery = saveDialog.querySelector('input[aria-label="Запрос поиска"]')
+    setInput(saveQuery, 'tag:overview')
+    await click('Сохранить поиск', saveDialog)
+    const saveName = await until(() => saveDialog.querySelector('input[aria-label="Имя сохранённого поиска"]'), 'saved search form')
+    setInput(saveName, 'Обзор')
+    await click('Сохранить', saveDialog)
+    await until(() => !saveDialog.querySelector('.saved-search-form') &&
+      [...saveDialog.querySelectorAll('.saved-search-run')].some(node => text(node) === 'Обзор'), 'saved search listed')
+    await click('Закрыть поиск', saveDialog)
+    await click('☆ В избранное')
+    await until(() => document.querySelector('.favorite-toggle')?.textContent.includes('В избранном'), 'favorite toggle')
+    await click('Подборки')
+    const collections = await until(() => document.querySelector('.collections-view'), 'collections view')
+    await until(() => [...collections.querySelectorAll('.collection-list li')]
+      .some(node => node.textContent.includes('A/Entry.md')), 'favorite listed')
+    await click('Закрыть подборки', collections)
+
     stage = 'save and refresh'
     await click('Правка')
     const source = await until(() => document.querySelector('.cm-content[contenteditable=true]'), 'source editor')
@@ -117,7 +156,18 @@
     if (!document.execCommand('insertText', false, '\n[[A/Isolated]]\n')) throw new Error('editor input refused')
     await click('Сохранить')
     await until(() => panel()?.textContent.includes('A/Isolated'), 'new outgoing link')
-    await click('Граф связей')
+    stage = 'local graph'
+    await click('Граф заметки')
+    const localGraph = await until(() => document.querySelector('.graph-view'), 'local graph')
+    await until(() => text(localGraph).includes('Окрестность:') &&
+      [...localGraph.querySelectorAll('.graph-documents li button')]
+        .some(node => text(node).includes('A/Entry.md') && text(node).includes('центр')), 'local center')
+    const depth = await until(() => localGraph.querySelector('select[aria-label="Глубина графа"]'), 'depth picker')
+    setSelect(depth, '2')
+    await until(() => [...localGraph.querySelectorAll('.graph-documents li span')]
+      .some(node => text(node) === 'B/Entry.md'), 'local depth 2')
+    await click('Сбросить фильтры', localGraph)
+    await click('Вся база', localGraph)
     await graphNode('A/Isolated.md')
     await click('Закрыть граф')
     stage = 'external deletion and rebuild'
@@ -132,6 +182,18 @@
     await click('Перестроить индекс')
     await ready(generation)
     await graphNode('A/Entry.md')
+    stage = 'problems and saved search after rebuild'
+    await click('Проблемы ссылок')
+    const problems = await until(() => document.querySelector('.problems-view'), 'problems view')
+    await until(() => [...problems.querySelectorAll('.problem-list li')]
+      .some(node => node.textContent.includes('B/Entry')), 'missing target problem')
+    await click('Закрыть проблемы', problems)
+    const rebuiltDialog = await savedSearchDialog()
+    await until(() => [...rebuiltDialog.querySelectorAll('.saved-search-run')]
+      .some(node => text(node) === 'Обзор'), 'saved search persisted after rebuild')
+    await click('Обзор', rebuiltDialog)
+    await until(() => document.querySelectorAll('.search-result').length > 0, 'saved search results')
+    await click('Закрыть поиск', rebuiltDialog)
 
     stage = 'switch to load corpus'
     phase = 'load'

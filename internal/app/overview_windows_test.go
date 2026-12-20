@@ -45,7 +45,7 @@ func TestOverviewBridgeChecksScopeAndSources(t *testing.T) {
 	if len(details.Outgoing) == 0 || details.Revision == "" {
 		t.Fatalf("missing note details: %+v", details)
 	}
-	if a.KnowledgeGraph(GraphRequest{req, opened.InitialFileID}).OK ||
+	if a.KnowledgeGraph(GraphRequest{OverviewRequest: req, ScopeID: opened.InitialFileID}).OK ||
 		a.Backlinks(NoteDetailsRequest{req, uuid.NewString()}).OK ||
 		a.TagCloud(TagCloudRequest{req, uuid.NewString()}).OK {
 		t.Fatal("invalid node scope or cursor accepted")

@@ -344,6 +344,20 @@ pre, code { font: 14px/1.57 Consolas, monospace; }
 .link-items small { display: block; overflow-wrap: anywhere; }
 .link-choices { align-items: flex-start; }
 .link-choices ul { margin-right: auto; }
+.knowledge-toolbar input { min-width: 0; background: #fff; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.knowledge-center { overflow-wrap: anywhere; }
+.collection-list, .problem-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.collection-list li, .problem-list li { display: grid; gap: 3px; padding: 8px; background: #fff; border: 1px solid var(--border); border-radius: 7px; overflow-wrap: anywhere; }
+.collection-unavailable { color: var(--muted); text-decoration: line-through; }
+.problem-candidates { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--border); }
+.saved-searches { border: 1px solid var(--border); border-radius: 7px; padding: 8px; margin-bottom: 10px; max-height: 220px; overflow: auto; display: grid; gap: 5px; }
+.saved-searches-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.saved-searches-header h3 { font-size: 13px; }
+.saved-search-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.saved-search-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.saved-search-form { display: grid; gap: 6px; padding-top: 4px; }
+.saved-search-form label { display: grid; gap: 3px; }
+.saved-search-form input, .saved-search-form select { min-width: 0; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
 .search-dialog { width: min(660px, 92vw); max-height: min(690px, 85dvh); padding: 15px; }
 .search-dialog[open] { display: flex; flex-direction: column; }
 .search-dialog .section-title { margin-bottom: 8px; }

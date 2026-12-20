@@ -58,6 +58,10 @@ export function CancelGit(arg1) {
   return window['go']['app']['App']['CancelGit'](arg1);
 }
 
+export function CancelMentions(arg1) {
+  return window['go']['app']['App']['CancelMentions'](arg1);
+}
+
 export function CancelOverview(arg1) {
   return window['go']['app']['App']['CancelOverview'](arg1);
 }
@@ -142,6 +146,10 @@ export function CreateNote(arg1) {
   return window['go']['app']['App']['CreateNote'](arg1);
 }
 
+export function DeleteNamedSearch(arg1) {
+  return window['go']['app']['App']['DeleteNamedSearch'](arg1);
+}
+
 export function DeleteNode(arg1) {
   return window['go']['app']['App']['DeleteNode'](arg1);
 }
@@ -160,6 +168,10 @@ export function DiscardBuffer(arg1) {
 
 export function DuplicateNode(arg1) {
   return window['go']['app']['App']['DuplicateNode'](arg1);
+}
+
+export function FavoritesPage(arg1) {
+  return window['go']['app']['App']['FavoritesPage'](arg1);
 }
 
 export function FlushAutoCommitBatch(arg1) {
@@ -218,6 +230,10 @@ export function KnowledgeGraph(arg1) {
   return window['go']['app']['App']['KnowledgeGraph'](arg1);
 }
 
+export function LinkProblems(arg1) {
+  return window['go']['app']['App']['LinkProblems'](arg1);
+}
+
 export function ListBrokenLinks(arg1) {
   return window['go']['app']['App']['ListBrokenLinks'](arg1);
 }
@@ -238,6 +254,14 @@ export function ListTemplates(arg1) {
   return window['go']['app']['App']['ListTemplates'](arg1);
 }
 
+export function MentionsPage(arg1) {
+  return window['go']['app']['App']['MentionsPage'](arg1);
+}
+
+export function MentionsStatus(arg1) {
+  return window['go']['app']['App']['MentionsStatus'](arg1);
+}
+
 export function ModelSettings(arg1) {
   return window['go']['app']['App']['ModelSettings'](arg1);
 }
@@ -248,6 +272,10 @@ export function MoveNode(arg1) {
 
 export function MovePreview(arg1) {
   return window['go']['app']['App']['MovePreview'](arg1);
+}
+
+export function NavigationSettings(arg1) {
+  return window['go']['app']['App']['NavigationSettings'](arg1);
 }
 
 export function NoteLinksPage(arg1) {
@@ -276,6 +304,10 @@ export function OpenToday(arg1) {
 
 export function OperationsJournal(arg1) {
   return window['go']['app']['App']['OperationsJournal'](arg1);
+}
+
+export function OrphanNotes(arg1) {
+  return window['go']['app']['App']['OrphanNotes'](arg1);
 }
 
 export function PrepareAttachment(arg1) {
@@ -344,6 +376,10 @@ export function ReadFile(arg1) {
 
 export function RebuildIndex(arg1) {
   return window['go']['app']['App']['RebuildIndex'](arg1);
+}
+
+export function RecentDocuments(arg1) {
+  return window['go']['app']['App']['RecentDocuments'](arg1);
 }
 
 export function RecentProfiles() {
@@ -450,6 +486,10 @@ export function SaveLayout(arg1) {
   return window['go']['app']['App']['SaveLayout'](arg1);
 }
 
+export function SaveNamedSearch(arg1) {
+  return window['go']['app']['App']['SaveNamedSearch'](arg1);
+}
+
 export function SaveProfile(arg1) {
   return window['go']['app']['App']['SaveProfile'](arg1);
 }
@@ -468,6 +508,10 @@ export function SetAttachmentSettings(arg1) {
 
 export function SetAutoSaveSettings(arg1) {
   return window['go']['app']['App']['SetAutoSaveSettings'](arg1);
+}
+
+export function SetFavorite(arg1) {
+  return window['go']['app']['App']['SetFavorite'](arg1);
 }
 
 export function SetGitAutoCommit(arg1) {
@@ -496,6 +540,10 @@ export function StageDiagramEdit(arg1) {
 
 export function StartAttachmentScan(arg1) {
   return window['go']['app']['App']['StartAttachmentScan'](arg1);
+}
+
+export function StartMentions(arg1) {
+  return window['go']['app']['App']['StartMentions'](arg1);
 }
 
 export function Stop(arg1) {

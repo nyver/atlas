@@ -117,6 +117,10 @@ type Service struct {
 
 	cmdMu    sync.Mutex
 	commands map[string]CommandEntry
+
+	mentionMu sync.Mutex
+	mentions  map[string]*mentionTask
+	mentionWG sync.WaitGroup
 }
 
 // CommandEntry is a user AI command observed during the scan pass. The
@@ -167,6 +171,7 @@ func Start(ctx context.Context, sessionID, home string, source Source, emit func
 func (s *Service) Close() {
 	s.cancel()
 	<-s.done
+	s.stopMentionTasks()
 }
 
 func (s *Service) Status(jobID string) (Status, error) {

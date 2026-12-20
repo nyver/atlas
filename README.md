@@ -128,6 +128,36 @@ Clicking a PDF in the tree, from the attachments panel, or by a note link opens 
 
 PDF decoding uses the pinned `pdfjs-dist` 6.5.438 package (Apache License 2.0), bundled only into the isolated offscreen render build together with its local worker; the decoder is not shipped in the main window bundle. The viewer works offline and keeps the renderer CSP and message-origin checks: PDF scripts, attachments, forms, links, external navigation, and network access are disabled, and only a validated single-page PNG, page number/count, or a bounded error code crosses back to Go. The PDF input limit is 25 MiB with a 34 MiB encoded request envelope; an individual page is limited to 10 seconds, 16 million pixels, 8192 pixels per side, and a 16 MiB PNG. Existing SVG and Mermaid limits (5 MiB source, 16 million pixels, 16 MiB output, 10 seconds) are unchanged. Password-protected, corrupt, missing-page, limit, and timeout cases show a reason with retry and close actions.
 
+### Saved searches and favorites
+
+Named searches are stored per vault profile in `navigation.json` together with a revision, the exact original query string (including quotes and trailing spaces), names-only mode, exact tag, and the folder scope as a literal relative path. Favorites store relative Markdown paths in the same profile file; `layout.json` keeps only tabs, layout widths, and positions. The file is written atomically with optimistic revision checks. A missing file means empty lists; a damaged or newer-version file is reported and never overwritten. **Забыть базу** removes the profile directory together with this file.
+
+Open search, run the desired query and filters, and use **Сохранить поиск** to keep it under a non-empty unique name. Saved entries can be renamed, updated, or deleted from the same dialog. Re-running an entry always starts from the first page of the current index, resolves the saved scope again in the active session, and reuses normal search and indexed navigation, so removed notes disappear and new notes are found after an index rebuild or restart. A saved folder that no longer resolves is shown with its original path and is never widened to the whole vault automatically; choose another folder or the whole vault explicitly before running it, or remove the entry. If a save fails or conflicts, the dialog keeps the entered fields available for correction and retry.
+
+The document toolbar shows **☆ В избранное** / **★ В избранном**. A moved file is not matched by name in another folder: its old saved path is marked unavailable in the favorites list and can be removed explicitly.
+
+### Collections and link problems
+
+**Подборки** contains three paginated lists:
+
+- **Избранное** keeps the literal favorite paths and marks missing ones as unavailable.
+- **Недавние** lists indexed Markdown notes by decreasing file modification time, breaking ties by normalized path. Reading a note does not move it; an external save changes its position after indexing.
+- **Без связей** lists indexed Markdown notes with neither incoming nor outgoing links across the full index, ignoring the graph display limit and graph filters. Only established arrows between different ready Markdown files whose state is `resolved` or `missing_anchor` are counted; self-links, unresolved links, and images do not connect notes. If the index is partial, the list is labeled as preliminary.
+
+**Проблемы ссылок** collects `missing`, `missing_anchor`, and `ambiguous` links across the vault with source path, line, target, and excerpt. Blocked and external addresses remain explained in **Сведения** and are not listed as problems. Source coordinates are checked against the revision before opening; if the file changed, the old line is rejected with an update prompt. For ambiguous links the normal resolver supplies the candidate list, and choosing a candidate opens it without modifying the source note. Long lists paginate with cursors tied to the current index generation and filters.
+
+### Mentions in document details
+
+For a saved Markdown note, **Сведения** runs a bounded, cancellable mention scan for its indexed title (`files.title`: YAML title, first heading, or file-name stem). The scan looks for the complete title in other ready Markdown notes without any established link to the current note; a source with a link to the current page, including a `missing_anchor` link, is excluded entirely. Matching ignores case and Unicode normalization, respects letter and digit boundaries, and searches only visible prose: YAML, code blocks and inline code, HTML comments, link labels/destinations, wiki labels, and embeds are excluded.
+
+Candidates are prioritized with a parameterized FTS5 query using a quoted literal token, and all remaining sources are still verified directly in bounded batches so punctuation, tokenization differences, and chunk boundaries cannot hide an occurrence. Results are paginated with source path, revision, line, and a short excerpt; jumping to a line verifies the source revision first. Incomplete reads mark the result as partial and allow retry; cancel stops the task; closing the profile cancels and waits for running tasks, and answers from a previous profile, note, revision, or index generation are discarded.
+
+### Graph modes and filters
+
+**Граф связей** opens in the general mode for the whole vault or a selected folder. **Граф заметки** in the document toolbar opens the local neighborhood of the saved note, with depth 1, 2, or 3 measured by the shortest undirected distance while all stored arrows keep their direction. The center stays visible and highlighted even if it is beyond the first 500 paths of the general graph or the local result is truncated. A note without neighbors still shows its center.
+
+Both modes share the folder scope (including subfolders), an exact normalized tag, and a relation type (`wiki`, `markdown`, `embed`, or `property`). Filters are applied before limits; in local mode they also constrain traversal for every node except the center, so a disallowed intermediate note does not continue the walk. Relation filtering happens before duplicate directed pairs are collapsed. **Сбросить фильтры** clears scope, tag, and relation while keeping the center and depth; without a center the original general graph query and result are preserved. Both modes retain the limits of 500 nodes and 2 500 directed edges, report truncation explicitly, and show loading, partial, empty, failure, retry, and stale-response disposal states. Changing a tab, vault, filter, or depth cancels or ignores older responses.
+
 ## Build from source
 
 ### Requirements

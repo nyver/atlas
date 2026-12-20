@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import type { app } from '../../bridge'
 
-const props = defineProps<{ nodes: app.OverviewNode[]; edges: app.OverviewEdge[]; spotlight: string }>()
+const props = defineProps<{ nodes: app.OverviewNode[]; edges: app.OverviewEdge[]; spotlight: string; centerId?: string }>()
 const emit = defineEmits<{ open: [fileId: string] }>()
 const canvas = useTemplateRef('canvas')
 const hovered = ref('')
@@ -132,14 +132,22 @@ function paint() {
     if (!position) continue
     const { x, y } = screen(position)
     const active = node.fileId === highlighted.value
-    ctx.fillStyle = active ? '#5447bd' : '#526484'
+    const center = node.fileId === props.centerId
+    if (center) {
+      ctx.strokeStyle = '#5447bd'
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.arc(x, y, 10, 0, Math.PI * 2)
+      ctx.stroke()
+    }
+    ctx.fillStyle = active ? '#5447bd' : center ? '#b7791f' : '#526484'
     ctx.beginPath()
-    ctx.arc(x, y, active ? 7 : 5, 0, Math.PI * 2)
+    ctx.arc(x, y, active || center ? 7 : 5, 0, Math.PI * 2)
     ctx.fill()
-    if (showLabels || active) {
+    if (showLabels || active || center) {
       ctx.fillStyle = '#242b3d'
       const label = node.title || node.path
-      ctx.fillText(label.length > 32 ? label.slice(0, 31) + '…' : label, x + 10, y + 4)
+      ctx.fillText(label.length > 32 ? label.slice(0, 31) + '…' : label, x + 12, y + 4)
     }
   }
 }
@@ -203,6 +211,7 @@ function up(event: PointerEvent) {
 
 watch(layout, paintSoon)
 watch(highlighted, paintSoon)
+watch(() => props.centerId, paintSoon)
 onMounted(() => {
   observer = new ResizeObserver(paintSoon)
   if (canvas.value) observer.observe(canvas.value)

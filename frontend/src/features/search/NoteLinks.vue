@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { bindings, BridgeError, call, explanation, type app, type index } from '../../bridge'
 import { fields, invalidOverview, record, snapshot, useOverviewRead, whole } from '../knowledge/overviewRead'
 import OutlineTree from './OutlineTree.vue'
@@ -13,6 +13,7 @@ const emit = defineEmits<{
   backlink: [link: app.Backlink]
   outgoing: [link: index.LinkItem]
   tag: [key: string]
+  mention: [item: app.MentionItem]
 }>()
 const data = ref<app.NoteInfo>()
 const failure = ref('')
@@ -20,6 +21,19 @@ const pageFailure = ref('')
 const loading = ref(false)
 const paging = ref(false)
 const request = useOverviewRead()
+const mentionTaskId = ref('')
+const mentionState = ref('')
+const mentionItems = ref<app.MentionItem[]>([])
+const mentionNextCursor = ref('')
+const mentionProcessed = ref(0)
+const mentionTotal = ref(0)
+const mentionPartial = ref(false)
+const mentionLimited = ref(false)
+const mentionFailure = ref('')
+const mentionPaging = ref(false)
+let mentionToken = 0
+let mentionTimer: ReturnType<typeof setTimeout> | undefined
+let mentionGeneration = 0
 const labels: Record<string, string> = {
   missing: 'Цель отсутствует',
   ambiguous: 'Несколько целей',
@@ -56,6 +70,7 @@ function load() {
   failure.value = ''
   pageFailure.value = ''
   data.value = undefined
+  stopMentions(true)
   const fileId = props.fileId
   void request.run(props.sessionId, async req => {
     const payload = await call(() => bindings.Backlinks({ ...req, fileId }))
@@ -72,7 +87,10 @@ function load() {
     return payload
   }, result => {
     loading.value = false
-    if (result.generation >= props.generation) data.value = result
+    if (result.generation >= props.generation) {
+      data.value = result
+      if (result.revision === props.revision) void startMentions(result.revision)
+    }
   }, reason => {
     loading.value = false
     failure.value = explanation(reason)
@@ -118,7 +136,204 @@ function more(incoming: boolean) {
   })
 }
 
+function isMentionSnapshot(value: unknown): value is app.MentionSnapshotView & Record<string, unknown> {
+  return fields(value, 'taskId', 'state', 'title', 'targetRevision') &&
+    whole(value.processed) && whole(value.total) && whole(value.generation) &&
+    typeof value.partial === 'boolean' && typeof value.limited === 'boolean' &&
+    (value.code === undefined || typeof value.code === 'string')
+}
+
+function isMention(value: unknown): value is app.MentionItem {
+  return fields(value, 'fileId', 'path', 'revision', 'snippet') && whole(value.line)
+}
+
+function clearMentionTimer() {
+  if (mentionTimer !== undefined) clearTimeout(mentionTimer)
+  mentionTimer = undefined
+}
+
+function resetMentionView() {
+  mentionTaskId.value = ''
+  mentionState.value = ''
+  mentionItems.value = []
+  mentionNextCursor.value = ''
+  mentionProcessed.value = 0
+  mentionTotal.value = 0
+  mentionPartial.value = false
+  mentionLimited.value = false
+  mentionFailure.value = ''
+  mentionPaging.value = false
+}
+
+function stopMentions(cancel = false) {
+  mentionToken++
+  clearMentionTimer()
+  const taskId = mentionTaskId.value
+  if (cancel && taskId) void call(() => bindings.CancelMentions({ sessionId: props.sessionId, taskId })).catch(() => undefined)
+  resetMentionView()
+}
+
+async function startMentions(revision: string) {
+  stopMentions(true)
+  const token = ++mentionToken
+  const sessionId = props.sessionId
+  const fileId = props.fileId
+  const stillCurrent = () => token === mentionToken && props.sessionId === sessionId &&
+    props.fileId === fileId && props.revision === revision
+  resetMentionView()
+  mentionState.value = 'starting'
+  try {
+    const started: unknown = await call(() => bindings.StartMentions({ sessionId, fileId, revision }))
+    if (!stillCurrent()) {
+      if (record(started) && typeof started.taskId === 'string') {
+        void call(() => bindings.CancelMentions({ sessionId, taskId: String(started.taskId) })).catch(() => undefined)
+      }
+      return
+    }
+    if (!isMentionSnapshot(started)) invalidOverview()
+    mentionTaskId.value = started.taskId
+    mentionState.value = started.state
+    mentionProcessed.value = started.processed
+    mentionTotal.value = started.total
+    mentionPartial.value = started.partial
+    mentionLimited.value = started.limited
+    mentionGeneration = started.generation
+    if (started.state === 'running') scheduleMentionPoll(stillCurrent)
+    else if (started.state === 'complete') void loadMentionPage('', stillCurrent)
+    else handleMentionStop(started)
+  } catch (reason) {
+    if (!stillCurrent()) return
+    if (reason instanceof BridgeError && reason.code === 'BRIDGE_UNAVAILABLE') {
+      mentionState.value = ''
+      return
+    }
+    mentionState.value = 'failed'
+    mentionFailure.value = explanation(reason)
+  }
+}
+
+function handleMentionStop(snapshot: app.MentionSnapshotView) {
+  const taskGone = snapshot.state === 'stale' || snapshot.state === 'cancelled' || snapshot.state === 'failed'
+  if (!taskGone) return
+  if (snapshot.state === 'cancelled') {
+    mentionState.value = 'cancelled'
+    mentionFailure.value = 'Проверка отменена.'
+  } else if (snapshot.state === 'stale') {
+    mentionState.value = 'stale'
+    mentionFailure.value = 'Индекс изменился. Повторите проверку упоминаний.'
+  } else {
+    mentionState.value = 'failed'
+    mentionFailure.value = 'Проверка упоминаний не завершилась.'
+  }
+}
+
+function scheduleMentionPoll(stillCurrent: () => boolean) {
+  clearMentionTimer()
+  mentionTimer = setTimeout(async () => {
+    mentionTimer = undefined
+    const taskId = mentionTaskId.value
+    if (!taskId || !stillCurrent()) return
+    try {
+      const status: unknown = await call(() => bindings.MentionsStatus({ sessionId: props.sessionId, taskId }))
+      if (!stillCurrent() || mentionTaskId.value !== taskId) return
+      if (!isMentionSnapshot(status)) invalidOverview()
+      mentionState.value = status.state
+      mentionProcessed.value = status.processed
+      mentionTotal.value = status.total
+      mentionPartial.value = status.partial
+      mentionLimited.value = status.limited
+      if (status.state === 'running') {
+        scheduleMentionPoll(stillCurrent)
+        return
+      }
+      if (status.state === 'complete') void loadMentionPage('', stillCurrent)
+      else handleMentionStop(status)
+    } catch (reason) {
+      if (!stillCurrent()) return
+      if (reason instanceof BridgeError && reason.code === 'CURSOR_STALE') {
+        mentionFailure.value = 'Индекс изменился. Повторите проверку упоминаний.'
+      } else {
+        mentionFailure.value = explanation(reason)
+      }
+      mentionState.value = 'failed'
+    }
+  }, 80)
+}
+
+async function loadMentionPage(cursor: string, stillCurrent: () => boolean) {
+  const taskId = mentionTaskId.value
+  if (!taskId || !stillCurrent()) return
+  const token = mentionToken
+  if (cursor) mentionPaging.value = true
+  mentionFailure.value = ''
+  try {
+    const page: unknown = await call(() => bindings.MentionsPage({ sessionId: props.sessionId, taskId, cursor }))
+    if (token !== mentionToken || !stillCurrent() || mentionTaskId.value !== taskId) return
+    if (!isMentionSnapshot(page) || typeof page.nextCursor !== 'string' ||
+      !Array.isArray(page.items) || !page.items.every(isMention)) invalidOverview()
+    if (page.generation !== mentionGeneration || page.generation < props.generation) {
+      mentionState.value = 'stale'
+      mentionFailure.value = 'Индекс изменился. Повторите проверку упоминаний.'
+      return
+    }
+    mentionItems.value = cursor ? [...mentionItems.value, ...page.items] : page.items
+    mentionNextCursor.value = page.nextCursor
+    mentionProcessed.value = page.processed
+    mentionTotal.value = page.total
+    mentionPartial.value = page.partial
+    mentionLimited.value = page.limited
+    mentionState.value = page.state
+    if (page.state !== 'complete') handleMentionStop(page)
+  } catch (reason) {
+    if (token !== mentionToken || !stillCurrent()) return
+    if (reason instanceof BridgeError && reason.code === 'CURSOR_STALE') {
+      mentionFailure.value = 'Индекс изменился. Повторите проверку упоминаний.'
+      mentionState.value = 'stale'
+    } else {
+      mentionFailure.value = explanation(reason)
+    }
+  } finally {
+    if (token === mentionToken) mentionPaging.value = false
+  }
+}
+
+function retryMentions() {
+  const current = data.value
+  if (!current || current.revision !== props.revision) {
+    load()
+    return
+  }
+  void startMentions(current.revision)
+}
+
+function cancelMentions() {
+  const taskId = mentionTaskId.value
+  if (!taskId) return
+  mentionToken++
+  clearMentionTimer()
+  void call(() => bindings.CancelMentions({ sessionId: props.sessionId, taskId }))
+    .catch(() => undefined)
+    .finally(() => {
+      mentionState.value = 'cancelled'
+      mentionFailure.value = 'Проверка отменена.'
+    })
+}
+
+function moreMentions() {
+  const cursor = mentionNextCursor.value
+  if (!cursor || !mentionTaskId.value) return
+  const token = mentionToken
+  const fileId = props.fileId
+  const revision = props.revision
+  const sessionId = props.sessionId
+  void loadMentionPage(cursor, () => token === mentionToken && props.sessionId === sessionId &&
+    props.fileId === fileId && props.revision === revision)
+}
+
 watch([() => props.sessionId, () => props.fileId, () => props.generation, () => props.revision, () => props.indexKey], load, { immediate: true })
+onBeforeUnmount(() => {
+  stopMentions(true)
+})
 </script>
 
 <template>
@@ -187,6 +402,31 @@ watch([() => props.sessionId, () => props.fileId, () => props.generation, () => 
           </li>
         </ul>
         <button v-if="data.outgoingCursor" type="button" class="link-button" :disabled="paging" @click="more(false)">Ещё исходящие ссылки</button>
+      </details>
+      <details open>
+        <summary>Упоминания</summary>
+        <p v-if="mentionState === 'starting' || mentionState === 'running'" role="status">
+          Проверка упоминаний… {{ mentionProcessed }} из {{ mentionTotal }}
+          <button type="button" class="link-button" @click="cancelMentions">Отменить проверку</button>
+        </p>
+        <p v-else-if="mentionFailure" role="alert">
+          {{ mentionFailure }} <button type="button" class="link-button" @click="retryMentions">Повторить</button>
+        </p>
+        <template v-else-if="mentionState === 'complete'">
+          <p v-if="mentionPartial" role="status">Проверка неполная: часть источников недоступна.</p>
+          <p v-if="mentionLimited" role="status">Показана часть найденных упоминаний.</p>
+          <p v-if="!mentionItems.length">{{ mentionPartial ? 'Подтверждённых упоминаний нет.' : 'Упоминаний без ссылки нет.' }}</p>
+          <ul v-else class="link-items mention-list">
+            <li v-for="(item, position) in mentionItems" :key="position">
+              <button
+                type="button" class="link-button" :disabled="!canJump"
+                @click="emit('mention', item)"
+              >{{ item.path }} · {{ item.line }}</button>
+              <small>{{ item.snippet }}</small>
+            </li>
+          </ul>
+          <button v-if="mentionNextCursor" type="button" class="link-button" :disabled="mentionPaging" @click="moreMentions">Показать ещё упоминания</button>
+        </template>
       </details>
       <p v-if="pageFailure" class="note-data-state" role="alert">{{ pageFailure }}</p>
     </template>

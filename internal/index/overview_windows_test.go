@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"atlas/internal/document"
+	"atlas/internal/search"
 	"atlas/internal/vault"
 	"atlas/tests/fixtures/load"
 )
@@ -94,6 +95,9 @@ func TestOverviewCorpusQueries(t *testing.T) {
 			t.Fatal(err)
 		}
 		header := fmt.Sprintf("---\ntags: [benchmark, tag%03d]\n---\n", i%87)
+		if i == 0 {
+			header = "---\ntitle: проекта\ntags: [benchmark, tag000]\n---\n"
+		}
 		if err := os.WriteFile(filename, append([]byte(header), raw...), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -121,8 +125,6 @@ func TestOverviewCorpusQueries(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	service.dbMu.RLock()
-	defer service.dbMu.RUnlock()
 	catalogue := service.active
 	for _, scope := range []string{"", "Заметки/000"} {
 		start := time.Now()
@@ -164,6 +166,182 @@ func TestOverviewCorpusQueries(t *testing.T) {
 	}
 	t.Logf("tag aggregation: %v, %d tags on first page", time.Since(start), len(tags))
 	explainOverview(t, catalogue, tagCounts, tagPageLimit+1, 0)
+
+	// Local graph, shared filters, collections and problems on the same 12k corpus.
+	for _, depth := range []int{1, 2, 3} {
+		start := time.Now()
+		graph, err := service.GraphFiltered(t.Context(), GraphInput{Center: "Заметки/000/00001.md", Depth: depth})
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, _ := json.Marshal(graph)
+		t.Logf("local graph depth %d: %v, %d nodes, %d edges, %d bytes, limited=%t",
+			depth, time.Since(start), len(graph.Nodes), len(graph.Edges), len(encoded), graph.Limited)
+	}
+	for name, input := range map[string]GraphInput{
+		"folder+tag": {Folder: "Заметки/000", ExactTag: "tag000"},
+		"wiki only":  {Relation: "wiki"},
+	} {
+		start := time.Now()
+		graph, err := service.GraphFiltered(t.Context(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, _ := json.Marshal(graph)
+		t.Logf("filtered graph %s: %v, %d nodes, %d edges, %d bytes, limited=%t",
+			name, time.Since(start), len(graph.Nodes), len(graph.Edges), len(encoded), graph.Limited)
+	}
+	filteredNodes, filteredArgs := appendGraphFilters(graphNodeSelect(), nil, "f", "Заметки/000", "tag000")
+	filteredNodes += ` ORDER BY f.path_key LIMIT ?`
+	filteredArgs = append(filteredArgs, graphNodeLimit+1)
+	explainOverview(t, catalogue, filteredNodes, filteredArgs...)
+	explainOverview(t, catalogue, `SELECT DISTINCT c.file_id FROM search_fts JOIN chunks c ON c.id=search_fts.rowid WHERE search_fts MATCH ?`,
+		search.QuoteFTS("проекта"))
+	explainOverview(t, catalogue, `SELECT f.id,f.path,
+		CASE WHEN length(f.title)>512 THEN substr(f.title,1,511)||'…' ELSE f.title END,
+		f.revision FROM files f WHERE f.kind='md' AND f.state='ready'
+		ORDER BY f.mtime_ns DESC,f.path_key,f.id LIMIT ? OFFSET ?`, collectionPageLimit+1, 0)
+	start = time.Now()
+	recent, err := service.RecentDocuments(t.Context(), "")
+	if err != nil || len(recent.Items) != collectionPageLimit {
+		t.Fatalf("recent page: %d, %v", len(recent.Items), err)
+	}
+	t.Logf("recent page: %v, %d items, next=%t", time.Since(start), len(recent.Items), recent.NextCursor != "")
+	paths := make([]string, 0, 200)
+	for i := range 200 {
+		paths = append(paths, fmt.Sprintf("Заметки/%03d/%05d.md", i/100, i))
+	}
+	start = time.Now()
+	favorites, err := service.FavoriteDocuments(t.Context(), paths, "nav1", "")
+	if err != nil || len(favorites.Items) != collectionPageLimit {
+		t.Fatalf("favorites page: %d, %v", len(favorites.Items), err)
+	}
+	t.Logf("favorites page: %v, %d items, next=%t", time.Since(start), len(favorites.Items), favorites.NextCursor != "")
+	for name, read := range map[string]func() (int, string, error){
+		"orphans": func() (int, string, error) {
+			page, err := service.Orphans(t.Context(), "")
+			return len(page.Items), page.NextCursor, err
+		},
+		"problems": func() (int, string, error) {
+			page, err := service.Problems(t.Context(), "", "")
+			return len(page.Items), page.NextCursor, err
+		},
+	} {
+		start := time.Now()
+		count, cursor, err := read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s page: %v, %d items, next=%t", name, time.Since(start), count, cursor != "")
+	}
+
+	// Frequent title: every corpus note contains the word проекта.
+	title, revision, err := service.DocumentTitle(t.Context(), "Заметки/000/00000.md")
+	if err != nil || title != "проекта" {
+		t.Fatalf("frequent target title: %q %q %v", title, revision, err)
+	}
+	start = time.Now()
+	task, err := service.StartMentions(t.Context(), "Заметки/000/00000.md", revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	var status MentionSnapshot
+	for {
+		status, err = service.MentionsStatus(task.TaskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.State != "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("mention benchmark did not finish")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	totalItems := 0
+	cursor := ""
+	for {
+		page, err := service.MentionsPage(t.Context(), task.TaskID, cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		totalItems += len(page.Items)
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	t.Logf("frequent mention: %v, state=%s processed=%d total=%d items=%d partial=%t limited=%t",
+		time.Since(start), status.State, status.Processed, status.Total, totalItems, status.Partial, status.Limited)
+	task, err = service.StartMentions(t.Context(), "Заметки/000/00000.md", revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(120 * time.Millisecond)
+	start = time.Now()
+	if err := service.CancelMentions(task.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("mention cancel latency: %v", time.Since(start))
+
+	// Dense local graph after adding a compact clique-like cluster inside an existing folder.
+	dense := map[string]string{}
+	var all strings.Builder
+	for i := range 52 {
+		fmt.Fprintf(&all, "[[Dense%02d]] ", i)
+	}
+	for i := range 52 {
+		dense[fmt.Sprintf("Заметки/000/Dense%02d.md", i)] = all.String()
+	}
+	for name, content := range dense {
+		filename := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		service.Notify(name)
+	}
+	waitIndex(t, func() bool {
+		graph, err := service.GraphFiltered(t.Context(), GraphInput{Center: "Заметки/000/Dense00.md", Depth: 2})
+		return err == nil && len(graph.Nodes) == 52
+	})
+	start = time.Now()
+	denseGraph, err := service.GraphFiltered(t.Context(), GraphInput{Center: "Заметки/000/Dense00.md", Depth: 2})
+	if err != nil || !denseGraph.Limited || len(denseGraph.Edges) != graphEdgeLimit {
+		t.Fatalf("dense local graph: %+v, %v", denseGraph, err)
+	}
+	t.Logf("dense local graph: %v, %d nodes, %d edges, limited=%t",
+		time.Since(start), len(denseGraph.Nodes), len(denseGraph.Edges), denseGraph.Limited)
+	waitIndex(t, func() bool {
+		status, err := service.Status("")
+		return err == nil && !status.Running && status.Available
+	})
+	// Write cost after the change: external edit of one existing note.
+	changed := filepath.Join(root, "Заметки", "010", "01000.md")
+	before, err := os.ReadFile(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(changed, append(before, []byte("\nmeasurement change\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	generation := (awaitBenchStatus(service).Generation)
+	start = time.Now()
+	service.Notify("Заметки/010/01000.md")
+	waitIndex(t, func() bool {
+		status, err := service.Status("")
+		return err == nil && status.Generation > generation
+	})
+	t.Logf("single note index write: %v", time.Since(start))
+}
+
+func awaitBenchStatus(service *Service) Status {
+	status, _ := service.Status("")
+	return status
 }
 
 func TestGraphLimits(t *testing.T) {

@@ -60,6 +60,7 @@ type Snapshot struct {
 	Headings                    []Heading
 	Links                       []Link
 	Chunks                      []Chunk
+	Blocks                      []TextBlock
 	Text                        string
 	Command                     *Command
 }
@@ -148,6 +149,7 @@ func Parse(filename, kind string, raw []byte) Snapshot {
 		out.Title = out.Headings[i].Title
 	}
 	offset := len(raw) - len(body)
+	out.Blocks = extractBlocks(root, body, lines, first)
 	out.Chunks = sections(out.Text[offset:], out.Headings, first, offset)
 	return out
 }

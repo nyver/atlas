@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"atlas/internal/index"
 	"atlas/internal/vault"
@@ -18,7 +19,11 @@ type OverviewRequest struct {
 
 type GraphRequest struct {
 	OverviewRequest
-	ScopeID string `json:"scopeId"`
+	ScopeID  string `json:"scopeId"`
+	CenterID string `json:"centerId,omitempty"`
+	Depth    int    `json:"depth,omitempty"`
+	ExactTag string `json:"exactTag,omitempty"`
+	Relation string `json:"relation,omitempty"`
 }
 
 type OverviewNode struct {
@@ -38,6 +43,7 @@ type GraphResponse struct {
 	Limited    bool           `json:"limited"`
 	Partial    bool           `json:"partial"`
 	Generation uint64         `json:"generation"`
+	CenterID   string         `json:"centerId,omitempty"`
 }
 
 type TagCloudRequest struct {
@@ -134,11 +140,32 @@ func (a *App) CancelOverview(req OverviewRequest) Result[Done] {
 	})
 }
 
+func validGraphRelation(value string) bool {
+	switch value {
+	case "", "wiki", "markdown", "embed", "property":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *App) KnowledgeGraph(req GraphRequest) Result[GraphResponse] {
 	return runOverview(a, req.OverviewRequest, func(ctx context.Context, s *active) (GraphResponse, error) {
+		if !validGraphRelation(req.Relation) || (req.Depth != 0 && (req.Depth < 1 || req.Depth > 3)) ||
+			(req.CenterID == "" && req.Depth != 0) || !utf8.ValidString(req.ExactTag) || len(req.ExactTag) > 4*64*1024 {
+			return GraphResponse{}, vault.ErrOperation
+		}
+		center := vault.Node{}
 		scope, err := overviewVault(ctx, a, s, func(w *vault.Workspace) (string, error) {
 			if err := w.VerifyIndexRoot(); err != nil {
 				return "", err
+			}
+			if req.CenterID != "" {
+				node, err := checkOverviewNode(w, req.CenterID, "note")
+				if err != nil {
+					return "", err
+				}
+				center = node
 			}
 			if req.ScopeID == "" || req.ScopeID == w.RootID {
 				return "", nil
@@ -149,14 +176,20 @@ func (a *App) KnowledgeGraph(req GraphRequest) Result[GraphResponse] {
 		if err != nil {
 			return GraphResponse{}, err
 		}
-		graph, err := s.index.Graph(ctx, scope)
+		graph, err := s.index.GraphFiltered(ctx, index.GraphInput{
+			Folder: scope, Center: center.Path, Depth: req.Depth, ExactTag: req.ExactTag, Relation: req.Relation,
+		})
 		if err != nil {
 			return GraphResponse{}, err
 		}
 		return overviewVault(ctx, a, s, func(w *vault.Workspace) (GraphResponse, error) {
 			out := GraphResponse{Nodes: []OverviewNode{}, Edges: []OverviewEdge{}, Limited: graph.Limited,
 				Partial: graph.Partial, Generation: graph.Generation}
+			if center.ID != "" {
+				out.CenterID = center.ID
+			}
 			ids := make(map[int64]string, len(graph.Nodes))
+			centerIncluded := false
 			for _, row := range graph.Nodes {
 				if err := ctx.Err(); err != nil {
 					return GraphResponse{}, err
@@ -168,7 +201,15 @@ func (a *App) KnowledgeGraph(req GraphRequest) Result[GraphResponse] {
 					continue
 				}
 				ids[row.ID] = node.ID
+				if node.ID == center.ID {
+					centerIncluded = true
+				}
 				out.Nodes = append(out.Nodes, OverviewNode{node.ID, row.Path, row.Title})
+			}
+			if center.ID != "" && !centerIncluded {
+				// The center is preserved even while the index is catching up.
+				out.Partial = true
+				out.Nodes = append([]OverviewNode{{center.ID, center.Path, center.Name}}, out.Nodes...)
 			}
 			for _, edge := range graph.Edges {
 				if from, to := ids[edge.FromID], ids[edge.ToID]; from != "" && to != "" {

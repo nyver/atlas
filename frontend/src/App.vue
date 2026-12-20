@@ -18,6 +18,9 @@ import SearchDialog from './features/search/SearchDialog.vue'
 import NoteLinks from './features/search/NoteLinks.vue'
 import GraphView from './features/knowledge/GraphView.vue'
 import TagCloudView from './features/knowledge/TagCloudView.vue'
+import CollectionsView from './features/knowledge/CollectionsView.vue'
+import ProblemsView from './features/knowledge/ProblemsView.vue'
+import { useNavigation } from './features/navigation/store'
 import { useIndexStatus } from './features/search/indexStatus'
 import AssistantPanel from './features/assistant/AssistantPanel.vue'
 import { useAssistant } from './features/assistant/store'
@@ -57,6 +60,7 @@ const assistantFullscreen = ref(false)
 const assistantPanel = useTemplateRef('assistantPanel')
 const assistantToggle = useTemplateRef('assistantToggle')
 const git = useGit()
+const navigation = useNavigation()
 const { settings: gitSettings, status: gitStatus, autoCommitLabel, autoCommitJob } = storeToRefs(git)
 const gitOpen = ref(false)
 const gitDirty = computed(() => tabs.value.filter(tab => tab.dirty || tab.pendingCell || tab.saving || tab.uncertain))
@@ -113,9 +117,14 @@ const searchMode = ref<'search' | 'names' | 'filters' | 'tag'>()
 const selectedTag = ref('')
 const noteLinksOpen = ref(false)
 const noteLinksToggle = useTemplateRef('noteLinksToggle')
-const overview = ref<'graph' | 'tags'>()
+const overview = ref<'graph' | 'tags' | 'collections' | 'problems'>()
 const graphToggle = useTemplateRef('graphToggle')
 const tagToggle = useTemplateRef('tagToggle')
+const collectionsToggle = useTemplateRef('collectionsToggle')
+const problemsToggle = useTemplateRef('problemsToggle')
+const graphCenterId = ref('')
+const currentFavorite = computed(() => !!current.value && isMarkdown(current.value.path) && navigation.isFavorite(current.value.path))
+const graphCenterPath = computed(() => graphCenterId.value && current.value?.fileId === graphCenterId.value ? current.value.path : '')
 const graphFolders = computed(() => Object.values(folders.value)
   .flatMap(folder => folder.items)
   .filter(node => node.kind === 'directory')
@@ -137,6 +146,9 @@ const previewEpoch = computed(() => renderEpoch.value + (indexStatus.value?.gene
 watch(() => active.value?.sessionId, id => {
   diagramViewer.close()
   overview.value = undefined
+  graphCenterId.value = ''
+  navigation.bind(id ?? '')
+  if (!id) navigation.clear()
   selectedTag.value = ''
   searchMode.value = undefined
   rendererSettingsOpen.value = false
@@ -659,12 +671,66 @@ async function revealAttachmentInTree(path: string) {
 
 function closeGraph() {
   overview.value = undefined
+  graphCenterId.value = ''
   graphToggle.value?.focus()
 }
 
 function closeTags() {
   overview.value = undefined
   tagToggle.value?.focus()
+}
+
+function closeCollections() {
+  overview.value = undefined
+  collectionsToggle.value?.focus()
+}
+
+function closeProblems() {
+  overview.value = undefined
+  problemsToggle.value?.focus()
+}
+
+function openGraphOverview() {
+  graphCenterId.value = ''
+  showOverview('graph')
+}
+
+function openNoteGraph() {
+  const tab = current.value
+  if (!tab || !isMarkdown(tab.path)) return
+  graphCenterId.value = tab.fileId
+  showOverview('graph')
+}
+
+async function toggleCurrentFavorite() {
+  const tab = current.value
+  if (!tab || !isMarkdown(tab.path)) return
+  try {
+    await navigation.setFavorite({ fileId: tab.fileId }, !currentFavorite.value)
+  } catch (reason) {
+    error.value = explanation(reason)
+  }
+}
+
+function openCollectionNode(fileId: string) {
+  const sessionId = active.value?.sessionId
+  const request = ++linkRequest
+  void openReference(fileId, '', 0, undefined, false, () =>
+    request === linkRequest && overview.value === 'collections' && active.value?.sessionId === sessionId)
+}
+
+function openProblemNode(fileId: string, revision: string, line: number) {
+  const sessionId = active.value?.sessionId
+  const request = ++linkRequest
+  void openReference(fileId, revision, line, undefined, false, () =>
+    request === linkRequest && overview.value === 'problems' && active.value?.sessionId === sessionId)
+}
+
+function openMention(item: app.MentionItem) {
+  const stillCurrent = currentDetails()
+  const request = ++linkRequest
+  void openReference(item.fileId, item.revision, item.line, undefined, false, () =>
+    request === linkRequest && stillCurrent() && !current.value?.dirty)
 }
 
 function searchTag(key: string) {
@@ -1552,12 +1618,13 @@ function selectTab(tab: Tab) {
   overview.value = undefined
 }
 
-function showOverview(kind: 'graph' | 'tags') {
+function showOverview(kind: 'graph' | 'tags' | 'collections' | 'problems') {
   if (!commitCurrentTable()) return
   if (!overview.value) {
     inspectedAttachment.value = undefined
     attachmentsPanelOpen.value = false
   }
+  if (kind !== 'graph') graphCenterId.value = ''
   overview.value = kind
 }
 
@@ -1817,11 +1884,17 @@ onBeforeUnmount(() => {
 
       <main class="work-area">
         <nav class="knowledge-nav" aria-label="Обзор базы">
-          <button ref="graphToggle" type="button" class="ghost" :aria-pressed="overview === 'graph'" @click="showOverview('graph')">
+          <button ref="graphToggle" type="button" class="ghost" :aria-pressed="overview === 'graph'" @click="openGraphOverview">
             Граф связей
           </button>
           <button ref="tagToggle" type="button" class="ghost" :aria-pressed="overview === 'tags'" @click="showOverview('tags')">
             Облако тегов
+          </button>
+          <button ref="collectionsToggle" type="button" class="ghost" :aria-pressed="overview === 'collections'" @click="showOverview('collections')">
+            Подборки
+          </button>
+          <button ref="problemsToggle" type="button" class="ghost" :aria-pressed="overview === 'problems'" @click="showOverview('problems')">
+            Проблемы ссылок
           </button>
         </nav>
         <div v-if="tabs.length" class="tabs" aria-label="Открытые вкладки">
@@ -1869,12 +1942,23 @@ onBeforeUnmount(() => {
         <GraphView
           v-if="overview === 'graph'" :key="active.sessionId" :session-id="active.sessionId"
           :generation="indexStatus?.generation ?? 0" :index-key="overviewIndexKey" :updating="indexStatus?.running ?? false"
-          :folders="graphFolders" @close="closeGraph" @open="openGraphNode"
+          :folders="graphFolders" :center-id="graphCenterId" :center-path="graphCenterPath"
+          @close="closeGraph" @open="openGraphNode"
         />
         <TagCloudView
           v-else-if="overview === 'tags'" :key="active.sessionId" :session-id="active.sessionId"
           :generation="indexStatus?.generation ?? 0" :index-key="overviewIndexKey" :updating="indexStatus?.running ?? false"
           @close="closeTags" @tag="searchTag"
+        />
+        <CollectionsView
+          v-else-if="overview === 'collections'" :key="active.sessionId" :session-id="active.sessionId"
+          :generation="indexStatus?.generation ?? 0" :index-key="overviewIndexKey" :updating="indexStatus?.running ?? false"
+          @close="closeCollections" @open="openCollectionNode"
+        />
+        <ProblemsView
+          v-else-if="overview === 'problems'" :key="active.sessionId" :session-id="active.sessionId"
+          :generation="indexStatus?.generation ?? 0" :index-key="overviewIndexKey" :updating="indexStatus?.running ?? false"
+          @close="closeProblems" @open="openProblemNode"
         />
         <AttachmentPanel
           v-else-if="attachmentsPanelOpen" :key="active.sessionId" :session-id="active.sessionId"
@@ -1927,6 +2011,11 @@ onBeforeUnmount(() => {
             <span class="document-path">{{ current.path }}</span>
             <div class="row-actions">
               <button v-if="isMarkdown(current.path)" ref="noteLinksToggle" class="ghost" :aria-expanded="noteLinksOpen" @click="noteLinksOpen = !noteLinksOpen">Сведения</button>
+              <button v-if="isMarkdown(current.path)" type="button" class="ghost note-graph-button" @click="openNoteGraph">Граф заметки</button>
+              <button
+                v-if="isMarkdown(current.path)" type="button" class="ghost favorite-toggle"
+                :aria-pressed="currentFavorite" @click="toggleCurrentFavorite"
+              >{{ currentFavorite ? '★ В избранном' : '☆ В избранное' }}</button>
               <button v-if="askSelection" class="ghost" @click="askAboutSelection">Спросить о выделении</button>
               <div v-if="!current.base.readOnly && !gitSettings?.readOnly" class="segment" aria-label="Режим документа">
                 <button :aria-pressed="current.mode === 'read'" @click="setMode('read')">Чтение</button>
@@ -2021,6 +2110,7 @@ onBeforeUnmount(() => {
             :generation="indexStatus?.generation ?? 0" :revision="current.base.revision"
             :index-key="overviewIndexKey" :updating="indexStatus?.running ?? false" :dirty="current.dirty"
             @close="closeNoteLinks" @heading="openDocumentLine" @backlink="openBacklink" @outgoing="followOutgoing" @tag="searchTag"
+            @mention="openMention"
           />
           </div>
         </template>
@@ -2056,6 +2146,7 @@ onBeforeUnmount(() => {
     <SearchDialog
       v-if="searchMode && active" :mode="searchMode" :session-id="active.sessionId" :exact-tag="selectedTag"
       :scope-id="selectedFolder === active.rootId ? '' : selectedFolder"
+      :root-id="active.rootId" :folders="graphFolders"
       :generation="indexStatus?.generation ?? 0" @close="searchMode = undefined"
       @open="(hit, query, namesOnly, tag) => openReference(hit.fileId, hit.revision, hit.line, query, namesOnly, undefined, tag)"
     />

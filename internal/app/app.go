@@ -297,6 +297,14 @@ func failureFor(err error) Failure {
 		return Failure{"FORGET_PENDING", "Завершите очистку профиля из списка недавних баз.", true}
 	case errors.Is(err, session.ErrForgetStale):
 		return Failure{"FORGET_STALE", "Состояние профиля изменилось. Проверьте остатки и подтвердите заново.", true}
+	case errors.Is(err, vault.ErrNavigation):
+		return Failure{"PROFILE_NAVIGATION", "Настройки поиска и избранного повреждены или имеют неизвестную версию.", false}
+	case errors.Is(err, vault.ErrNavigationName):
+		return Failure{"INVALID_SEARCH_NAME", "Укажите непустое имя сохранённого поиска до 200 символов.", false}
+	case errors.Is(err, vault.ErrNavigationTaken):
+		return Failure{"SEARCH_NAME_TAKEN", "Поиск с таким именем уже сохранён.", false}
+	case errors.Is(err, vault.ErrNavigationMissing):
+		return Failure{"SEARCH_NOT_FOUND", "Сохранённый поиск не найден. Обновите список.", true}
 	case errors.Is(err, vault.ErrConfig):
 		return Failure{"PROFILE_CONFIG", "Настройки профиля повреждены или имеют неизвестную версию.", false}
 	case errors.Is(err, vault.ErrDailyMask):
