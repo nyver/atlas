@@ -124,9 +124,6 @@ func (s IndexSource) Enumerate(ctx context.Context, relative string, watch func(
 			if errors.Is(err, platform.ErrBoundary) || errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			if err == nil && !info.Directory && documents.Kind(child) == "" {
-				continue
-			}
 			if err := visit(IndexEntry{child, info.Directory || entry.IsDir(), err}); err != nil {
 				return err
 			}
@@ -151,7 +148,11 @@ func (s IndexSource) Inspect(relative string) (IndexEntry, error) {
 
 func (s IndexSource) Read(ctx context.Context, relative string) (documents.Snapshot, error) {
 	kind := documents.Kind(relative)
-	if kind == "" || !IndexPathAllowed(relative) {
+	attachment := kind == ""
+	if attachment {
+		kind = "attachment"
+	}
+	if !IndexPathAllowed(relative) {
 		return documents.Snapshot{}, ErrUnsupported
 	}
 	dir, err := s.directory(path.Dir(relative))
@@ -164,12 +165,15 @@ func (s IndexSource) Read(ctx context.Context, relative string) (documents.Snaps
 		return documents.Snapshot{}, err
 	}
 	defer file.Close()
+	if attachment && (identity.Directory || identity.Links != 1) {
+		return documents.Snapshot{}, ErrUnsupported
+	}
 	stat, err := file.Stat()
 	if err != nil {
 		return documents.Snapshot{}, err
 	}
 	limit := int64(MaxText)
-	if kind == "image" {
+	if kind == "image" || attachment {
 		limit = MaxImage
 	}
 	if stat.Size() > limit {
@@ -179,7 +183,7 @@ func (s IndexSource) Read(ctx context.Context, relative string) (documents.Snaps
 	reader := io.LimitReader(file, limit+1)
 	var raw []byte
 	var size int64
-	if kind == "image" || kind == "base" {
+	if kind == "image" || kind == "base" || attachment {
 		size, err = io.Copy(hash, reader)
 	} else {
 		raw, err = io.ReadAll(io.TeeReader(reader, hash))
@@ -191,7 +195,7 @@ func (s IndexSource) Read(ctx context.Context, relative string) (documents.Snaps
 	if size > limit {
 		return documents.Snapshot{}, ErrExceeded
 	}
-	if !utf8.Valid(raw) {
+	if !attachment && !utf8.Valid(raw) {
 		return documents.Snapshot{}, ErrUnsupported
 	}
 	after, err := file.Stat()
@@ -208,8 +212,18 @@ func (s IndexSource) Read(ctx context.Context, relative string) (documents.Snaps
 	if err := ctx.Err(); err != nil {
 		return documents.Snapshot{}, err
 	}
+	revision := fmt.Sprintf("sha256:%x", hash.Sum(nil))
+	if attachment {
+		base := path.Base(relative)
+		title := strings.TrimSuffix(base, path.Ext(base))
+		if title == "" {
+			title = base
+		}
+		return documents.Snapshot{Path: relative, Kind: "attachment", Title: title,
+			Bytes: size, Modified: stat.ModTime().UnixNano(), Revision: revision}, nil
+	}
 	out := documents.Parse(relative, kind, raw)
 	out.Bytes, out.Modified = size, stat.ModTime().UnixNano()
-	out.Revision = fmt.Sprintf("sha256:%x", hash.Sum(nil))
+	out.Revision = revision
 	return out, nil
 }

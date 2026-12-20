@@ -227,6 +227,7 @@ func (a *App) ListBrokenLinks(ref SessionRef) Result[[]vault.BrokenLink] {
 }
 
 func (a *App) afterRefactorRun(s *active, entry *refactorPlanEntry, planID string, report vault.RefactorReport, err error) {
+	s.invalidateAttachmentScanLocked()
 	for _, changed := range report.Applied {
 		if s.index != nil {
 			s.index.Notify(changed)

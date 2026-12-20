@@ -405,5 +405,81 @@ describe('Операции с файлами в дереве', () => {
     store.cancelUndoPrompt()
     expect(store.undoPrompt).toBeUndefined()
     expect(mocked.UndoOperation).toHaveBeenCalledTimes(1)
+    mocked.UndoOperation.mockResolvedValueOnce({
+      value: {
+        entryId: 'e2', kind: 'copy', previousPath: 'Заметка (копия).md', links: { updated: [], skipped: [] },
+        conflict: { kind: 'changed_copy', path: 'Заметка (копия).md', message: 'Копия изменилась.' },
+      },
+    })
+    mocked.UndoOperation.mockResolvedValueOnce({
+      value: { entryId: 'e2', kind: 'copy', previousPath: 'Заметка (копия).md', links: { updated: [], skipped: [] } },
+    })
+    mocked.OperationsJournal.mockResolvedValueOnce({ value: [] })
+    expect(await store.undoEntry('e2')).toBe(false)
+    expect(await store.acceptUndoPrompt()).toBe(true)
+    expect(mocked.UndoOperation).toHaveBeenLastCalledWith(expect.objectContaining({
+      entryId: 'e2', confirmChangedCopy: true,
+    }))
+  })
+
+  it('удаление с риском передаёт свежий план и согласие, включая открытые буферы', async () => {
+    const store = useWorkspace()
+    const tab = await openTab('Другая.md', 'f2')
+    store.updateEditor(tab, store.state(tab)!.update({ changes: { from: 0, insert: 'x' } }).state, true)
+    const preview = {
+      nodeId: 'f1', path: 'Заметка.md', kind: 'note', total: 1, counts: { note: 1 }, busy: [],
+      planId: 'plan-9', linkCount: 1, partial: false,
+      links: [{ sourcePath: 'Источник.md', line: 4, unsaved: false, target: 'Заметка.md', state: 'resolved' }],
+    }
+    mocked.DeletePreview.mockResolvedValueOnce({ value: preview })
+    mocked.DeleteNode.mockResolvedValueOnce({ value: { removed: ['Заметка.md'], remaining: [] } })
+    expect(await store.previewDelete(node('f1', 'Заметка.md'), false)).toEqual(preview)
+    expect(mocked.DeletePreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      nodeId: 'f1', permanent: false,
+      buffers: [expect.objectContaining({ fileId: 'f2', text: 'xтекст' })],
+    }))
+    expect(await store.deleteNode(node('f1', 'Заметка.md'), false, { planId: 'plan-9', acceptRisk: true })).toBe(true)
+    expect(mocked.DeleteNode).toHaveBeenCalledWith(expect.objectContaining({
+      nodeId: 'f1', permanent: false, planId: 'plan-9', acceptRisk: true,
+      buffers: [expect.objectContaining({ fileId: 'f2', text: 'xтекст' })],
+    }))
+  })
+
+  it('конфликт ссылок при отмене копии передаёт план и подтверждение изменённой копии', async () => {
+    const store = useWorkspace()
+    store.journal = [new vault.JournalEntry({
+      id: 'e3', kind: 'copy', object: 'Копия.md', oldPath: 'Заметка.md', newPath: 'Копия.md', at: '',
+    })]
+    mocked.UndoOperation.mockResolvedValueOnce({
+      value: {
+        entryId: 'e3', kind: 'copy', previousPath: 'Копия.md', links: { updated: [], skipped: [] },
+        conflict: { kind: 'changed_copy', path: 'Копия.md', message: 'Копия изменилась.' },
+      },
+    })
+    mocked.UndoOperation.mockResolvedValueOnce({
+      value: {
+        entryId: 'e3', kind: 'copy', previousPath: 'Копия.md', links: { updated: [], skipped: [] },
+        conflict: { kind: 'delete_risk', path: 'Копия.md', message: 'На копию есть ссылки.' },
+        deletePreview: {
+          planId: 'plan-copy', linkCount: 1, partial: false,
+          links: [{ sourcePath: 'Источник.md', line: 2, unsaved: false, target: 'Копия.md', state: 'resolved' }],
+        },
+      },
+    })
+    mocked.UndoOperation.mockResolvedValueOnce({
+      value: { entryId: 'e3', kind: 'copy', previousPath: 'Копия.md', links: { updated: [], skipped: [] } },
+    })
+    mocked.OperationsJournal.mockResolvedValueOnce({ value: [] })
+    expect(await store.undoEntry('e3')).toBe(false)
+    expect(store.undoPrompt?.conflict.kind).toBe('changed_copy')
+    expect(await store.acceptUndoPrompt()).toBe(false)
+    expect(store.undoPrompt?.conflict.kind).toBe('delete_risk')
+    expect(store.undoPrompt?.preview?.planId).toBe('plan-copy')
+    expect(store.undoPrompt?.confirmChangedCopy).toBe(true)
+    expect(await store.acceptUndoPrompt()).toBe(true)
+    expect(mocked.UndoOperation).toHaveBeenLastCalledWith(expect.objectContaining({
+      entryId: 'e3', acceptRisk: true, planId: 'plan-copy', confirmChangedCopy: true,
+    }))
+    expect(store.undoPrompt).toBeUndefined()
   })
 })

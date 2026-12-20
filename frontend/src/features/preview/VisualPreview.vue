@@ -11,6 +11,7 @@ const props = defineProps<{
   fileId: string
   revision: string
   label: string
+  caption?: string
   source?: string
   firstLine?: number
   editSeq?: number
@@ -218,6 +219,7 @@ onBeforeUnmount(() => { observer?.disconnect(); sizeObserver?.disconnect(); canc
       v-if="mode === 'picture' && picture" :src="picture.url" :alt="label" :width="picture.width" :height="picture.height"
       @click="compact && emit('source', firstLine || 1)"
     >
+    <span v-if="caption" class="visual-caption">{{ caption }}</span>
     <span v-if="mode === 'picture' && stale && picture" class="visual-status" role="status">Предпросмотр устарел</span>
     <span v-if="loading" class="visual-status" role="status">Построение предпросмотра…</span>
     <span v-if="issue" class="visual-status" role="status">

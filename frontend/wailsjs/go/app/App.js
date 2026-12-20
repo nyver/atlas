@@ -14,6 +14,18 @@ export function ApplyEdit(arg1) {
   return window['go']['app']['App']['ApplyEdit'](arg1);
 }
 
+export function AttachmentPage(arg1) {
+  return window['go']['app']['App']['AttachmentPage'](arg1);
+}
+
+export function AttachmentScanStatus(arg1) {
+  return window['go']['app']['App']['AttachmentScanStatus'](arg1);
+}
+
+export function AttachmentSettings(arg1) {
+  return window['go']['app']['App']['AttachmentSettings'](arg1);
+}
+
 export function AutoCommitBatch(arg1) {
   return window['go']['app']['App']['AutoCommitBatch'](arg1);
 }
@@ -30,6 +42,10 @@ export function Cancel(arg1) {
   return window['go']['app']['App']['Cancel'](arg1);
 }
 
+export function CancelAttachmentScan(arg1) {
+  return window['go']['app']['App']['CancelAttachmentScan'](arg1);
+}
+
 export function CancelCommit(arg1) {
   return window['go']['app']['App']['CancelCommit'](arg1);
 }
@@ -44,6 +60,10 @@ export function CancelGit(arg1) {
 
 export function CancelOverview(arg1) {
   return window['go']['app']['App']['CancelOverview'](arg1);
+}
+
+export function CancelPDF(arg1) {
+  return window['go']['app']['App']['CancelPDF'](arg1);
 }
 
 export function CancelPreview(arg1) {
@@ -68,6 +88,10 @@ export function CaptureText(arg1) {
 
 export function ChangeRange(arg1) {
   return window['go']['app']['App']['ChangeRange'](arg1);
+}
+
+export function ChooseAttachmentFiles(arg1) {
+  return window['go']['app']['App']['ChooseAttachmentFiles'](arg1);
 }
 
 export function ChooseRendererTool(arg1) {
@@ -174,6 +198,10 @@ export function GitStatus(arg1) {
   return window['go']['app']['App']['GitStatus'](arg1);
 }
 
+export function ImportAttachment(arg1) {
+  return window['go']['app']['App']['ImportAttachment'](arg1);
+}
+
 export function ImportImage(arg1) {
   return window['go']['app']['App']['ImportImage'](arg1);
 }
@@ -250,6 +278,10 @@ export function OperationsJournal(arg1) {
   return window['go']['app']['App']['OperationsJournal'](arg1);
 }
 
+export function PrepareAttachment(arg1) {
+  return window['go']['app']['App']['PrepareAttachment'](arg1);
+}
+
 export function PrepareCapture(arg1) {
   return window['go']['app']['App']['PrepareCapture'](arg1);
 }
@@ -262,6 +294,10 @@ export function PrepareDiagnosticReport(arg1) {
   return window['go']['app']['App']['PrepareDiagnosticReport'](arg1);
 }
 
+export function PreparePDF(arg1) {
+  return window['go']['app']['App']['PreparePDF'](arg1);
+}
+
 export function PrepareQuestion(arg1) {
   return window['go']['app']['App']['PrepareQuestion'](arg1);
 }
@@ -272,6 +308,10 @@ export function PrepareSync(arg1) {
 
 export function PrepareTemplate(arg1) {
   return window['go']['app']['App']['PrepareTemplate'](arg1);
+}
+
+export function PreviewAttachmentSettings(arg1) {
+  return window['go']['app']['App']['PreviewAttachmentSettings'](arg1);
 }
 
 export function PreviewForget(arg1) {
@@ -354,12 +394,20 @@ export function RenderDiagram(arg1) {
   return window['go']['app']['App']['RenderDiagram'](arg1);
 }
 
+export function RenderPDF(arg1) {
+  return window['go']['app']['App']['RenderPDF'](arg1);
+}
+
 export function RenderSnippet(arg1) {
   return window['go']['app']['App']['RenderSnippet'](arg1);
 }
 
 export function RendererSettings(arg1) {
   return window['go']['app']['App']['RendererSettings'](arg1);
+}
+
+export function ResetAttachmentSettings(arg1) {
+  return window['go']['app']['App']['ResetAttachmentSettings'](arg1);
 }
 
 export function ResolveDocumentLink(arg1) {
@@ -372,6 +420,10 @@ export function ResolveDraft(arg1) {
 
 export function ResolveLink(arg1) {
   return window['go']['app']['App']['ResolveLink'](arg1);
+}
+
+export function ResolveVaultPath(arg1) {
+  return window['go']['app']['App']['ResolveVaultPath'](arg1);
 }
 
 export function ResolveVisual(arg1) {
@@ -410,6 +462,10 @@ export function Send(arg1) {
   return window['go']['app']['App']['Send'](arg1);
 }
 
+export function SetAttachmentSettings(arg1) {
+  return window['go']['app']['App']['SetAttachmentSettings'](arg1);
+}
+
 export function SetAutoSaveSettings(arg1) {
   return window['go']['app']['App']['SetAutoSaveSettings'](arg1);
 }
@@ -436,6 +492,10 @@ export function SetSecret(arg1) {
 
 export function StageDiagramEdit(arg1) {
   return window['go']['app']['App']['StageDiagramEdit'](arg1);
+}
+
+export function StartAttachmentScan(arg1) {
+  return window['go']['app']['App']['StartAttachmentScan'](arg1);
 }
 
 export function Stop(arg1) {

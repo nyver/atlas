@@ -72,6 +72,347 @@ export namespace app {
 	        this.revision = source["revision"];
 	    }
 	}
+	export class AttachmentImportRequest {
+	    sessionId: string;
+	    fromId: string;
+	    operationId: string;
+	    sourceName?: string;
+	    base64?: string;
+	    pickedId?: string;
+	    expectedNoteRevision?: string;
+	    confirmed: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentImportRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.fromId = source["fromId"];
+	        this.operationId = source["operationId"];
+	        this.sourceName = source["sourceName"];
+	        this.base64 = source["base64"];
+	        this.pickedId = source["pickedId"];
+	        this.expectedNoteRevision = source["expectedNoteRevision"];
+	        this.confirmed = source["confirmed"];
+	    }
+	}
+	export class AttachmentImportResponse {
+	    cancelled: boolean;
+	    attachment?: vault.Attachment;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentImportResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cancelled = source["cancelled"];
+	        this.attachment = this.convertValues(source["attachment"], vault.Attachment);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AttachmentPageItem {
+	    type: string;
+	    path: string;
+	    expectedPath?: string;
+	    kind?: string;
+	    revision?: string;
+	    used: boolean;
+	    unused?: boolean;
+	    ambiguous?: boolean;
+	    usages: vault.AttachmentUsage[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentPageItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.type = source["type"];
+	        this.path = source["path"];
+	        this.expectedPath = source["expectedPath"];
+	        this.kind = source["kind"];
+	        this.revision = source["revision"];
+	        this.used = source["used"];
+	        this.unused = source["unused"];
+	        this.ambiguous = source["ambiguous"];
+	        this.usages = this.convertValues(source["usages"], vault.AttachmentUsage);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AttachmentPage {
+	    jobId: string;
+	    kind: string;
+	    items: AttachmentPageItem[];
+	    nextCursor: string;
+	    partial: boolean;
+	    stale: boolean;
+	    folders: string[];
+	    buffers: number;
+	    scannedNotes: number;
+	    scannedFiles: number;
+	    skipped: vault.AttachmentSkip[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.jobId = source["jobId"];
+	        this.kind = source["kind"];
+	        this.items = this.convertValues(source["items"], AttachmentPageItem);
+	        this.nextCursor = source["nextCursor"];
+	        this.partial = source["partial"];
+	        this.stale = source["stale"];
+	        this.folders = source["folders"];
+	        this.buffers = source["buffers"];
+	        this.scannedNotes = source["scannedNotes"];
+	        this.scannedFiles = source["scannedFiles"];
+	        this.skipped = this.convertValues(source["skipped"], vault.AttachmentSkip);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class AttachmentPageRequest {
+	    sessionId: string;
+	    jobId: string;
+	    kind: string;
+	    cursor: string;
+	    limit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentPageRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.jobId = source["jobId"];
+	        this.kind = source["kind"];
+	        this.cursor = source["cursor"];
+	        this.limit = source["limit"];
+	    }
+	}
+	export class AttachmentPrepareRequest {
+	    sessionId: string;
+	    fromId: string;
+	    operationId: string;
+	    sourceName?: string;
+	    pickedId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentPrepareRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.fromId = source["fromId"];
+	        this.operationId = source["operationId"];
+	        this.sourceName = source["sourceName"];
+	        this.pickedId = source["pickedId"];
+	    }
+	}
+	export class AttachmentScanRequest {
+	    sessionId: string;
+	    buffers?: vault.OpenNoteBuffer[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentScanRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.buffers = this.convertValues(source["buffers"], vault.OpenNoteBuffer);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AttachmentScanStatus {
+	    jobId: string;
+	    state: string;
+	    running: boolean;
+	    available: boolean;
+	    stale: boolean;
+	    partial: boolean;
+	    phase?: string;
+	    scannedNotes: number;
+	    scannedFiles: number;
+	    buffers: number;
+	    seq: number;
+	    code?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentScanStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.jobId = source["jobId"];
+	        this.state = source["state"];
+	        this.running = source["running"];
+	        this.available = source["available"];
+	        this.stale = source["stale"];
+	        this.partial = source["partial"];
+	        this.phase = source["phase"];
+	        this.scannedNotes = source["scannedNotes"];
+	        this.scannedFiles = source["scannedFiles"];
+	        this.buffers = source["buffers"];
+	        this.seq = source["seq"];
+	        this.code = source["code"];
+	    }
+	}
+	export class AttachmentSettingsPreview {
+	    example: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentSettingsPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.example = source["example"];
+	    }
+	}
+	export class AttachmentSettingsPreviewRequest {
+	    sessionId: string;
+	    folder: string;
+	    template: string;
+	    sourceName?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentSettingsPreviewRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.folder = source["folder"];
+	        this.template = source["template"];
+	        this.sourceName = source["sourceName"];
+	    }
+	}
+	export class AttachmentSettingsRequest {
+	    sessionId: string;
+	    folder: string;
+	    template: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentSettingsRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.folder = source["folder"];
+	        this.template = source["template"];
+	    }
+	}
+	export class AttachmentSettingsView {
+	    settings: vault.AttachmentSettings;
+	    example: string;
+	    defaults: vault.AttachmentSettings;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentSettingsView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.settings = this.convertValues(source["settings"], vault.AttachmentSettings);
+	        this.example = source["example"];
+	        this.defaults = this.convertValues(source["defaults"], vault.AttachmentSettings);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class AutoCommitBatchStatus {
 	    pending: boolean;
 	    paths: string[];
@@ -387,6 +728,9 @@ export namespace app {
 	    nodeId: string;
 	    operationId: string;
 	    permanent?: boolean;
+	    planId?: string;
+	    acceptRisk?: boolean;
+	    buffers?: vault.OpenNoteBuffer[];
 	
 	    static createFrom(source: any = {}) {
 	        return new DeleteNodeRequest(source);
@@ -398,7 +742,28 @@ export namespace app {
 	        this.nodeId = source["nodeId"];
 	        this.operationId = source["operationId"];
 	        this.permanent = source["permanent"];
+	        this.planId = source["planId"];
+	        this.acceptRisk = source["acceptRisk"];
+	        this.buffers = this.convertValues(source["buffers"], vault.OpenNoteBuffer);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class DiagnosticEngine {
 	    name: string;
@@ -1285,6 +1650,8 @@ export namespace app {
 	export class NodeRequest {
 	    sessionId: string;
 	    nodeId: string;
+	    permanent?: boolean;
+	    buffers?: vault.OpenNoteBuffer[];
 	
 	    static createFrom(source: any = {}) {
 	        return new NodeRequest(source);
@@ -1294,7 +1661,27 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionId = source["sessionId"];
 	        this.nodeId = source["nodeId"];
+	        this.permanent = source["permanent"];
+	        this.buffers = this.convertValues(source["buffers"], vault.OpenNoteBuffer);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class NoteDetailsRequest {
 	    sessionId: string;
@@ -1652,6 +2039,145 @@ export namespace app {
 	        this.requestId = source["requestId"];
 	    }
 	}
+	export class PDFInfoRequest {
+	    sessionId: string;
+	    fileId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PDFInfoRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.fileId = source["fileId"];
+	    }
+	}
+	export class PDFInfoResponse {
+	    fileId: string;
+	    path: string;
+	    revision: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PDFInfoResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fileId = source["fileId"];
+	        this.path = source["path"];
+	        this.revision = source["revision"];
+	    }
+	}
+	export class PDFRequest {
+	    sessionId: string;
+	    fileId: string;
+	    revision: string;
+	    page: number;
+	    jobId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PDFRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.fileId = source["fileId"];
+	        this.revision = source["revision"];
+	        this.page = source["page"];
+	        this.jobId = source["jobId"];
+	    }
+	}
+	export class PDFResponse {
+	    jobId: string;
+	    revision: string;
+	    page: number;
+	    pages: number;
+	    asset?: vault.Asset;
+	    diagnostic?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new PDFResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.jobId = source["jobId"];
+	        this.revision = source["revision"];
+	        this.page = source["page"];
+	        this.pages = source["pages"];
+	        this.asset = this.convertValues(source["asset"], vault.Asset);
+	        this.diagnostic = this.convertValues(source["diagnostic"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class PickedFile {
+	    id: string;
+	    name: string;
+	    size: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PickedFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.size = source["size"];
+	    }
+	}
+	export class PickFilesResponse {
+	    cancelled: boolean;
+	    items: PickedFile[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PickFilesResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cancelled = source["cancelled"];
+	        this.items = this.convertValues(source["items"], PickedFile);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class PreviewRequest {
 	    sessionId: string;
 	    fileId: string;
@@ -2156,6 +2682,20 @@ export namespace app {
 	        this.checksum = source["checksum"];
 	    }
 	}
+	export class ResolveVaultPathRequest {
+	    sessionId: string;
+	    path: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ResolveVaultPathRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.path = source["path"];
+	    }
+	}
 	export class Result___atlas_internal_app_EditApplyResult_ {
 	    ok: boolean;
 	    value?: EditApplyResult[];
@@ -2407,6 +2947,176 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.value = this.convertValues(source["value"], AnswerStarted);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_AttachmentImportResponse_ {
+	    ok: boolean;
+	    value?: AttachmentImportResponse;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_AttachmentImportResponse_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], AttachmentImportResponse);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_AttachmentPage_ {
+	    ok: boolean;
+	    value?: AttachmentPage;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_AttachmentPage_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], AttachmentPage);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_AttachmentScanStatus_ {
+	    ok: boolean;
+	    value?: AttachmentScanStatus;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_AttachmentScanStatus_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], AttachmentScanStatus);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_AttachmentSettingsPreview_ {
+	    ok: boolean;
+	    value?: AttachmentSettingsPreview;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_AttachmentSettingsPreview_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], AttachmentSettingsPreview);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_AttachmentSettingsView_ {
+	    ok: boolean;
+	    value?: AttachmentSettingsView;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_AttachmentSettingsView_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], AttachmentSettingsView);
 	        this.error = this.convertValues(source["error"], Failure);
 	    }
 	
@@ -3006,6 +3716,108 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class Result_atlas_internal_app_PDFInfoResponse_ {
+	    ok: boolean;
+	    value?: PDFInfoResponse;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_PDFInfoResponse_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], PDFInfoResponse);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_PDFResponse_ {
+	    ok: boolean;
+	    value?: PDFResponse;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_PDFResponse_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], PDFResponse);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_app_PickFilesResponse_ {
+	    ok: boolean;
+	    value?: PickFilesResponse;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_app_PickFilesResponse_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], PickFilesResponse);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Result_atlas_internal_app_PreviewResponse_ {
 	    ok: boolean;
 	    value?: PreviewResponse;
@@ -3115,6 +3927,7 @@ export namespace app {
 	    indexState: string;
 	    path?: string;
 	    created?: boolean;
+	    attachment?: vault.Attachment;
 	    autoCommit?: AutoCommitStatus;
 	
 	    static createFrom(source: any = {}) {
@@ -3129,6 +3942,7 @@ export namespace app {
 	        this.indexState = source["indexState"];
 	        this.path = source["path"];
 	        this.created = source["created"];
+	        this.attachment = this.convertValues(source["attachment"], vault.Attachment);
 	        this.autoCommit = this.convertValues(source["autoCommit"], AutoCommitStatus);
 	    }
 	
@@ -4054,6 +4868,40 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class Result_atlas_internal_vault_AttachmentPlan_ {
+	    ok: boolean;
+	    value?: vault.AttachmentPlan;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_vault_AttachmentPlan_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], vault.AttachmentPlan);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Result_atlas_internal_vault_AutoSaveSettings_ {
 	    ok: boolean;
 	    value?: vault.AutoSaveSettings;
@@ -4787,6 +5635,9 @@ export namespace app {
 	    entryId?: string;
 	    acceptAlternative?: boolean;
 	    confirmChangedCopy?: boolean;
+	    planId?: string;
+	    acceptRisk?: boolean;
+	    buffers?: vault.OpenNoteBuffer[];
 	
 	    static createFrom(source: any = {}) {
 	        return new UndoOperationRequest(source);
@@ -4798,7 +5649,28 @@ export namespace app {
 	        this.entryId = source["entryId"];
 	        this.acceptAlternative = source["acceptAlternative"];
 	        this.confirmChangedCopy = source["confirmChangedCopy"];
+	        this.planId = source["planId"];
+	        this.acceptRisk = source["acceptRisk"];
+	        this.buffers = this.convertValues(source["buffers"], vault.OpenNoteBuffer);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class ValidateDiagramRequest {
 	    sessionId: string;
@@ -6062,6 +6934,11 @@ export namespace vault {
 	export class Attachment {
 	    path: string;
 	    link: string;
+	    revision?: string;
+	    kind?: string;
+	    mime?: string;
+	    width?: number;
+	    height?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Attachment(source);
@@ -6071,6 +6948,117 @@ export namespace vault {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
 	        this.link = source["link"];
+	        this.revision = source["revision"];
+	        this.kind = source["kind"];
+	        this.mime = source["mime"];
+	        this.width = source["width"];
+	        this.height = source["height"];
+	    }
+	}
+	export class AttachmentPlan {
+	    operationId: string;
+	    fromId: string;
+	    folder: string;
+	    template: string;
+	    base: string;
+	    name: string;
+	    path: string;
+	    link: string;
+	    kind: string;
+	    mime?: string;
+	    width?: number;
+	    height?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentPlan(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.operationId = source["operationId"];
+	        this.fromId = source["fromId"];
+	        this.folder = source["folder"];
+	        this.template = source["template"];
+	        this.base = source["base"];
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.link = source["link"];
+	        this.kind = source["kind"];
+	        this.mime = source["mime"];
+	        this.width = source["width"];
+	        this.height = source["height"];
+	    }
+	}
+	export class AttachmentSettings {
+	    folder: string;
+	    template: string;
+	    folders?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.folder = source["folder"];
+	        this.template = source["template"];
+	        this.folders = source["folders"];
+	    }
+	}
+	export class AttachmentSkip {
+	    path: string;
+	    reason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentSkip(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class AttachmentUsage {
+	    target: string;
+	    expectedPath?: string;
+	    sourcePath: string;
+	    sourceRevision: string;
+	    bufferBaseRevision?: string;
+	    sourceKind: string;
+	    unsaved: boolean;
+	    tabId?: string;
+	    editSeq?: number;
+	    line: number;
+	    raw: string;
+	    label?: string;
+	    wiki: boolean;
+	    relation: string;
+	    state: string;
+	    candidates?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentUsage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.target = source["target"];
+	        this.expectedPath = source["expectedPath"];
+	        this.sourcePath = source["sourcePath"];
+	        this.sourceRevision = source["sourceRevision"];
+	        this.bufferBaseRevision = source["bufferBaseRevision"];
+	        this.sourceKind = source["sourceKind"];
+	        this.unsaved = source["unsaved"];
+	        this.tabId = source["tabId"];
+	        this.editSeq = source["editSeq"];
+	        this.line = source["line"];
+	        this.raw = source["raw"];
+	        this.label = source["label"];
+	        this.wiki = source["wiki"];
+	        this.relation = source["relation"];
+	        this.state = source["state"];
+	        this.candidates = source["candidates"];
 	    }
 	}
 	export class AutoSaveSettings {
@@ -6208,6 +7196,13 @@ export namespace vault {
 	    total: number;
 	    counts: Record<string, number>;
 	    busy: BusyFile[];
+	    paths?: string[];
+	    planId?: string;
+	    permanent: boolean;
+	    linkCount: number;
+	    links: AttachmentUsage[];
+	    partial: boolean;
+	    skipped?: AttachmentSkip[];
 	
 	    static createFrom(source: any = {}) {
 	        return new DeletePreview(source);
@@ -6221,6 +7216,13 @@ export namespace vault {
 	        this.total = source["total"];
 	        this.counts = source["counts"];
 	        this.busy = this.convertValues(source["busy"], BusyFile);
+	        this.paths = source["paths"];
+	        this.planId = source["planId"];
+	        this.permanent = source["permanent"];
+	        this.linkCount = source["linkCount"];
+	        this.links = this.convertValues(source["links"], AttachmentUsage);
+	        this.partial = source["partial"];
+	        this.skipped = this.convertValues(source["skipped"], AttachmentSkip);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -6660,6 +7662,26 @@ export namespace vault {
 	        this.hotkey = source["hotkey"];
 	    }
 	}
+	export class OpenNoteBuffer {
+	    tabId?: string;
+	    fileId: string;
+	    baseRevision?: string;
+	    editSeq?: number;
+	    text: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new OpenNoteBuffer(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tabId = source["tabId"];
+	        this.fileId = source["fileId"];
+	        this.baseRevision = source["baseRevision"];
+	        this.editSeq = source["editSeq"];
+	        this.text = source["text"];
+	    }
+	}
 	export class RecoveryVersion {
 	    kind: string;
 	    text: string;
@@ -6904,6 +7926,7 @@ export namespace vault {
 	    conflict?: UndoConflict;
 	    conflicts?: UndoConflict[];
 	    files?: string[];
+	    deletePreview?: DeletePreview;
 	
 	    static createFrom(source: any = {}) {
 	        return new UndoReport(source);
@@ -6920,6 +7943,7 @@ export namespace vault {
 	        this.conflict = this.convertValues(source["conflict"], UndoConflict);
 	        this.conflicts = this.convertValues(source["conflicts"], UndoConflict);
 	        this.files = source["files"];
+	        this.deletePreview = this.convertValues(source["deletePreview"], DeletePreview);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

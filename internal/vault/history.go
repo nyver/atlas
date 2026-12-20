@@ -71,9 +71,12 @@ type JournalEntry struct {
 }
 
 type UndoInput struct {
-	EntryID            string `json:"entryId,omitempty"`
-	AcceptAlternative  bool   `json:"acceptAlternative,omitempty"`
-	ConfirmChangedCopy bool   `json:"confirmChangedCopy,omitempty"`
+	EntryID            string           `json:"entryId,omitempty"`
+	AcceptAlternative  bool             `json:"acceptAlternative,omitempty"`
+	ConfirmChangedCopy bool             `json:"confirmChangedCopy,omitempty"`
+	PlanID             string           `json:"planId,omitempty"`
+	AcceptRisk         bool             `json:"acceptRisk,omitempty"`
+	Buffers            []OpenNoteBuffer `json:"buffers,omitempty"`
 }
 
 type UndoConflict struct {
@@ -85,15 +88,16 @@ type UndoConflict struct {
 }
 
 type UndoReport struct {
-	EntryID      string         `json:"entryId"`
-	Kind         string         `json:"kind"`
-	PreviousPath string         `json:"previousPath,omitempty"`
-	Path         string         `json:"path,omitempty"`
-	Node         *Node          `json:"node,omitempty"`
-	Links        LinkReport     `json:"links"`
-	Conflict     *UndoConflict  `json:"conflict,omitempty"`
-	Conflicts    []UndoConflict `json:"conflicts,omitempty"`
-	Files        []string       `json:"files,omitempty"`
+	EntryID       string         `json:"entryId"`
+	Kind          string         `json:"kind"`
+	PreviousPath  string         `json:"previousPath,omitempty"`
+	Path          string         `json:"path,omitempty"`
+	Node          *Node          `json:"node,omitempty"`
+	Links         LinkReport     `json:"links"`
+	Conflict      *UndoConflict  `json:"conflict,omitempty"`
+	Conflicts     []UndoConflict `json:"conflicts,omitempty"`
+	Files         []string       `json:"files,omitempty"`
+	DeletePreview *DeletePreview `json:"deletePreview,omitempty"`
 }
 
 func (w *Workspace) addJournal(entry JournalEntry) {
@@ -155,10 +159,14 @@ func newJournalEntry(kind, object, oldPath, newPath, nodeKind string) JournalEnt
 func copyLimit(relative string) int64 {
 	ext := strings.ToLower(path.Ext(relative))
 	switch ext {
+	case ".md", ".markdown", ".mmd", ".mermaid", ".puml", ".plantuml", ".base", ".svg":
+		return MaxText
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
 		return MaxImage
 	}
-	return MaxText
+	// Ordinary attachments (PDF, archives, office files and other binary
+	// documents) share the import limit instead of the text budget.
+	return MaxImage
 }
 
 func isSameOrUnder(child, parent string) bool {
@@ -763,10 +771,42 @@ func (w *Workspace) undoCopy(ctx context.Context, entry JournalEntry, input Undo
 	if err != nil {
 		return UndoReport{}, errors.Join(ErrUndoUnavailable, err)
 	}
-	if entry.revision != "" && rev != entry.revision && !input.ConfirmChangedCopy {
+	changed := entry.revision != "" && rev != entry.revision
+	if changed && !input.ConfirmChangedCopy {
 		return UndoReport{EntryID: entry.ID, Kind: entry.Kind, PreviousPath: entry.NewPath,
 			Conflict: &UndoConflict{Kind: "changed_copy", Path: entry.NewPath,
 				Message: "Копия изменилась после создания. Удалить её в корзину?"}}, nil
+	}
+	if input.PlanID != "" {
+		_, verifyErr := w.verifyDeletePlan(ctx, DeleteConfirmedInput{
+			DeleteInput: DeleteInput{NodeID: current.ID, OperationID: uuid.NewString(), Permanent: false},
+			PlanID:      input.PlanID, AcceptRisk: input.AcceptRisk, Buffers: input.Buffers,
+		})
+		if verifyErr != nil {
+			if errors.Is(verifyErr, ErrDeletePlan) || errors.Is(verifyErr, ErrDeleteRisk) {
+				return UndoReport{}, verifyErr
+			}
+			return UndoReport{}, errors.Join(ErrUndoUnavailable, verifyErr)
+		}
+		delete(w.deletePlans, input.PlanID)
+	} else {
+		preview, previewErr := w.DeletePreviewWith(ctx, DeletePreviewInput{
+			NodeID: current.ID, Permanent: false, Buffers: input.Buffers,
+		})
+		if previewErr != nil {
+			if errors.Is(previewErr, ErrOperation) || errors.Is(previewErr, ErrExceeded) {
+				return UndoReport{}, previewErr
+			}
+			return UndoReport{}, errors.Join(ErrUndoUnavailable, previewErr)
+		}
+		if preview.LinkCount > 0 || preview.Partial {
+			copied := preview
+			return UndoReport{EntryID: entry.ID, Kind: entry.Kind, PreviousPath: entry.NewPath,
+				Conflict: &UndoConflict{Kind: "delete_risk", Path: entry.NewPath,
+					Message: "На копию есть ссылки или проверка неполная. Удалить её в корзину?"},
+				DeletePreview: &copied}, nil
+		}
+		delete(w.deletePlans, preview.PlanID)
 	}
 	if _, err := w.deleteInternal(ctx, current.ID, false, false); err != nil {
 		return UndoReport{}, errors.Join(ErrUndoUnavailable, err)

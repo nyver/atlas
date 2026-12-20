@@ -546,7 +546,8 @@ func TestAutoCommitAllFileOperations(t *testing.T) {
 		t.Fatal("copy was not committed")
 	}
 
-	require(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: copied.Node.ID, OperationID: uuid.NewString(), Permanent: true}}))
+	deletePreview := require(t, a.DeletePreview(NodeRequest{SessionRef: ref, NodeID: copied.Node.ID, Permanent: true}))
+	require(t, a.DeleteNode(DeleteNodeRequest{SessionRef: ref, DeleteInput: vault.DeleteInput{NodeID: copied.Node.ID, OperationID: uuid.NewString(), Permanent: true}, PlanID: deletePreview.PlanID}))
 	event = awaitAutoCommitEvent(t, events)
 	if event.Outcome.Status != "committed" || event.Path != "note.md" {
 		t.Fatalf("delete auto-commit: %+v", event)

@@ -1,0 +1,117 @@
+{
+  "read": [
+    {
+      "name": "markdown-width-caption",
+      "source": "![План](plan.png)<!--atlas-image {\"width\":480,\"caption\":\"Этаж 1\"}-->",
+      "count": 1,
+      "index": 0,
+      "width": 480,
+      "caption": "Этаж 1",
+      "target": "plan.png",
+      "label": "План",
+      "wiki": false
+    },
+    {
+      "name": "markdown-alt-title",
+      "source": "![План](plan.png \"Подсказка\")",
+      "count": 1,
+      "index": 0,
+      "width": 0,
+      "caption": "",
+      "target": "plan.png",
+      "label": "План",
+      "wiki": false
+    },
+    {
+      "name": "legacy-wiki-width",
+      "source": "![[Фото.png|320]]",
+      "count": 1,
+      "index": 0,
+      "width": 320,
+      "caption": "",
+      "target": "Фото.png",
+      "label": "320",
+      "wiki": true
+    },
+    {
+      "name": "text-wiki-marker",
+      "source": "![[Фото.png|Подпись]]<!--atlas-image {\"width\":600,\"caption\":\"Низ\"}-->",
+      "count": 1,
+      "index": 0,
+      "width": 600,
+      "caption": "Низ",
+      "target": "Фото.png",
+      "label": "Подпись",
+      "wiki": true
+    },
+    {
+      "name": "foreign-comment",
+      "source": "![План](plan.png)<!-- чужой -->",
+      "count": 1,
+      "index": 0,
+      "width": 0,
+      "caption": "",
+      "target": "plan.png",
+      "label": "План",
+      "wiki": false
+    },
+    {
+      "name": "code-ignored",
+      "source": "`![План](plan.png)`\n\n```\n![Ещё](other.png)\n![[Третье.png|20]]\n```\n",
+      "count": 0
+    },
+    {
+      "name": "dangerous-caption",
+      "source": "![План](plan.png)<!--atlas-image {\"width\":480,\"caption\":\"a\\u002d\\u002db \\u003ec\\u003e\\nстрока\"}-->",
+      "count": 1,
+      "index": 0,
+      "width": 480,
+      "caption": "a--b >c>\nстрока",
+      "target": "plan.png",
+      "label": "План",
+      "wiki": false
+    }
+  ],
+  "apply": [
+    {
+      "name": "markdown-add",
+      "source": "![План](plan.png \"Подсказка\")",
+      "index": 0,
+      "width": 480,
+      "caption": "Этаж <1> -- тест",
+      "expected": "![План](plan.png \"Подсказка\")<!--atlas-image {\"width\":480,\"caption\":\"Этаж \\u003c1\\u003e \\u002d\\u002d тест\"}-->"
+    },
+    {
+      "name": "markdown-reset",
+      "source": "![План](plan.png)<!--atlas-image {\"width\":480,\"caption\":\"План\"}-->",
+      "index": 0,
+      "width": 0,
+      "caption": "",
+      "expected": "![План](plan.png)"
+    },
+    {
+      "name": "legacy-wiki-width-change",
+      "source": "![[Фото.png|320]]",
+      "index": 0,
+      "width": 700,
+      "caption": "Подпись",
+      "expected": "![[Фото.png|700]]<!--atlas-image {\"caption\":\"Подпись\"}-->"
+    },
+    {
+      "name": "legacy-wiki-reset",
+      "source": "![[Фото.png|320]]<!--atlas-image {\"caption\":\"Старая\"}-->",
+      "index": 0,
+      "width": 0,
+      "caption": "",
+      "expected": "![[Фото.png]]"
+    },
+    {
+      "name": "text-wiki-width-marker",
+      "source": "![[Фото.png|Подпись]]",
+      "index": 0,
+      "width": 360,
+      "caption": "",
+      "expected": "![[Фото.png|Подпись]]<!--atlas-image {\"width\":360}-->"
+    }
+  ]
+}

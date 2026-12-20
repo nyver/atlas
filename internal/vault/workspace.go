@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"net/url"
 	"path"
 	"path/filepath"
 	"slices"
@@ -68,6 +67,7 @@ type Workspace struct {
 	retired                                          map[string]string
 	cursors                                          map[string]cursor
 	operations                                       map[string]operation
+	deletePlans                                      map[string]deletePlan
 	captures                                         map[string]capturePlan
 	recovery                                         map[string]Recovery
 	journal                                          []JournalEntry
@@ -96,7 +96,7 @@ func Open(root, vaultID, serviceDir string) (*Workspace, error) {
 	w := &Workspace{
 		RootPath: dir.Path, RootIdentity: dir.Info.ID, VaultID: vaultID, DataDir: serviceDir,
 		nodes: make(map[string]Node), byPath: make(map[string]string), retired: make(map[string]string), cursors: make(map[string]cursor),
-		operations: make(map[string]operation), captures: make(map[string]capturePlan), recovery: make(map[string]Recovery),
+		operations: make(map[string]operation), deletePlans: make(map[string]deletePlan), captures: make(map[string]capturePlan), recovery: make(map[string]Recovery),
 		draftGenerations: make(map[string]string), draftFloor: make(map[string]int),
 		replace: (*platform.Directory).Replace, clock: time.Now,
 	}
@@ -269,32 +269,7 @@ func (w *Workspace) List(ctx context.Context, id, token string, limit int) (Dire
 }
 
 func (w *Workspace) Resolve(fromID, target string) (Node, error) {
-	from, err := w.node(fromID)
-	if err != nil || (from.Kind != "note" && from.Kind != "source") {
-		return Node{}, ErrStaleNode
-	}
-	target, err = localTarget(target)
-	if err != nil {
-		return Node{}, err
-	}
-	if target == "" {
-		return from, nil
-	}
-	return w.lookup(path.Join(path.Dir(from.Path), target))
-}
-
-func localTarget(target string) (string, error) {
-	target, _, _ = strings.Cut(target, "#")
-	target, err := url.PathUnescape(target)
-	if err != nil || strings.ContainsAny(target, "\\:\x00?") || strings.HasPrefix(target, "/") {
-		return "", platform.ErrBoundary
-	}
-	for _, name := range strings.Split(target, "/") {
-		if target != "" && name != ".." && name != "." && !allowedName(name) {
-			return "", platform.ErrBoundary
-		}
-	}
-	return target, nil
+	return w.ResolveTarget(fromID, target, false)
 }
 
 // DiagramEngine identifies editable text formats that can also produce a preview.
@@ -317,12 +292,8 @@ func (w *Workspace) ResolveVisual(fromID, raw string, wiki bool) (Node, error) {
 	if len(raw) > 4096 {
 		return Node{}, ErrExceeded
 	}
-	target, err := localTarget(raw)
-	if err != nil {
-		return Node{}, err
-	}
-	if target == "" || (objectKind(target, platform.Info{}) != "image" && DiagramEngine(target) == "") {
-		return Node{}, ErrUnsupported
+	if _, _, blocked := ParseLocalLink(raw); blocked {
+		return Node{}, platform.ErrBoundary
 	}
 	current, err := w.lookup(from.Path)
 	if err != nil {
@@ -331,15 +302,14 @@ func (w *Workspace) ResolveVisual(fromID, raw string, wiki bool) (Node, error) {
 	if current.ID != fromID {
 		return Node{}, ErrStaleNode
 	}
-	adjacent := path.Join(path.Dir(from.Path), target)
-	node, err := w.lookup(adjacent)
-	if wiki && errors.Is(err, fs.ErrNotExist) && path.Clean(target) != adjacent && !strings.HasPrefix(path.Clean(target), "../") {
-		node, err = w.lookup(path.Clean(target))
+	node, err := w.ResolveTarget(fromID, raw, wiki)
+	if err != nil {
+		return Node{}, err
 	}
-	if err == nil && node.Kind != "image" && (node.Kind != "source" || DiagramEngine(node.Path) == "") {
+	if node.ID == from.ID || (node.Kind != "image" && (node.Kind != "source" || DiagramEngine(node.Path) == "")) {
 		return Node{}, ErrUnsupported
 	}
-	return node, err
+	return node, nil
 }
 
 func (w *Workspace) lookup(relative string) (Node, error) {

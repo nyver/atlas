@@ -2,9 +2,10 @@ import MarkdownIt from 'markdown-it'
 import { classHighlighter, highlightTree } from '@lezer/highlight'
 import { codeLanguage } from '../editor/codeLanguages'
 import { visualEngine, type DiagramEngine } from './formats'
+import { parseImageMarker } from '../editor/imageParams'
 
 export type FencePreview = { engine: DiagramEngine; source: string; firstLine: number }
-type PreviewEnvironment = { diagrams: FencePreview[]; highlightRemaining: number }
+type PreviewEnvironment = { diagrams: FencePreview[]; highlightRemaining: number; imageOrdinal: number }
 
 const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false })
 
@@ -28,10 +29,35 @@ markdown.inline.ruler.before('link', 'atlas_comment', (state, silent) => {
   if (!state.src.startsWith('<!--', state.pos)) return false
   const end = state.src.indexOf('-->', state.pos + 4)
   if (end < 0 || end + 3 > state.posMax) return false
-  if (!silent) state.push('text', '', 0).content = state.src.slice(state.pos, end + 3)
+  if (!silent) state.push('atlas_comment', '', 0).content = state.src.slice(state.pos, end + 3)
   state.pos = end + 3
   return true
 })
+
+markdown.core.ruler.after('inline', 'atlas_image_params', state => {
+  for (const block of state.tokens) {
+    const children = block.children
+    if (!children) continue
+    for (let index = 0; index < children.length; index++) {
+      const token = children[index]
+      const isWikiImage = token.type === 'atlas_wiki' && token.attrGet('image') === '1'
+      if (token.type !== 'image' && !isWikiImage) continue
+      const next = children[index + 1]
+      if (!next || next.type !== 'atlas_comment' || typeof next.content !== 'string') continue
+      const marker = parseImageMarker(next.content, 0)
+      if (!marker || marker.end !== next.content.length) continue
+      next.meta = { ...(next.meta as Record<string, unknown> | null), hidden: true }
+      if (marker.width) token.attrSet('width', String(marker.width))
+      if (marker.caption) token.attrSet('caption', marker.caption)
+    }
+  }
+})
+
+markdown.renderer.rules.atlas_comment = (tokens, index) => {
+  const token = tokens[index]
+  if (token.meta && (token.meta as { hidden?: boolean }).hidden) return ''
+  return markdown.utils.escapeHtml(token.content)
+}
 
 markdown.inline.ruler.before('link', 'atlas_wiki', (state, silent) => {
   const startsImage = state.src.startsWith('![[', state.pos)
@@ -59,13 +85,18 @@ markdown.inline.ruler.before('link', 'atlas_wiki', (state, silent) => {
   return true
 })
 
-markdown.renderer.rules.atlas_wiki = (tokens, index) => {
+markdown.renderer.rules.atlas_wiki = (tokens, index, _options, env) => {
   const token = tokens[index]
   const target = markdown.utils.escapeHtml(String(token.attrGet('target') ?? ''))
   const text = markdown.utils.escapeHtml(token.content)
+  const environment = env as PreviewEnvironment | undefined
   if (token.attrGet('image')) {
     const width = Number(token.attrGet('width')) || 0
-    return '<span class="asset-label" data-image="' + target + '" data-wiki="1" data-width="' + width + '">' + text + '</span>'
+    const caption = String(token.attrGet('caption') ?? '')
+    const order = environment ? environment.imageOrdinal++ : -1
+    return '<span class="asset-label" data-image="' + target + '" data-wiki="1" data-width="' + width + '"' +
+      (caption ? ' data-caption="' + markdown.utils.escapeHtml(caption) + '"' : '') +
+      (order >= 0 ? ' data-order="' + order + '"' : '') + '>' + text + '</span>'
   }
   if (token.attrGet('diagram')) return '<span class="asset-label" data-embed="' + target + '" data-wiki="1">' + text + '</span>'
   return '<button type="button" class="document-link" data-wiki="1" data-target="' + target + '">' + text + '</button>'
@@ -89,7 +120,7 @@ markdown.renderer.rules.link_close = (tokens, index) => {
   return '</span>'
 }
 
-markdown.renderer.rules.image = (tokens, index) => {
+markdown.renderer.rules.image = (tokens, index, _options, env) => {
   const token = tokens[index]
   const target = String(token.attrGet('src') ?? '')
   const label = markdown.utils.escapeHtml(token.content || 'Изображение')
@@ -97,7 +128,14 @@ markdown.renderer.rules.image = (tokens, index) => {
   if (engine !== 'image' && engine !== 'svg') {
     return '<span class="asset-label">Изображение: ' + label + '</span>'
   }
-  return '<span class="asset-label" data-image="' + markdown.utils.escapeHtml(target) + '">' + label + '</span>'
+  const width = Number(token.attrGet('width')) || 0
+  const caption = String(token.attrGet('caption') ?? '')
+  const environment = env as PreviewEnvironment | undefined
+  const order = environment ? environment.imageOrdinal++ : -1
+  return '<span class="asset-label" data-image="' + markdown.utils.escapeHtml(target) + '"' +
+    (width > 0 ? ' data-width="' + width + '"' : '') +
+    (caption ? ' data-caption="' + markdown.utils.escapeHtml(caption) + '"' : '') +
+    (order >= 0 ? ' data-order="' + order + '"' : '') + '>' + label + '</span>'
 }
 
 type MarkdownToken = ReturnType<typeof markdown.parse>[number]
@@ -172,7 +210,7 @@ export function markdownDiagrams(text: string): FencePreview[] {
 }
 
 export function markdownDocument(text: string) {
-  const environment: PreviewEnvironment = { diagrams: [], highlightRemaining: 262_144 }
+  const environment: PreviewEnvironment = { diagrams: [], highlightRemaining: 262_144, imageOrdinal: 0 }
   return { html: markdown.render(withoutProperties(text), environment), diagrams: environment.diagrams }
 }
 

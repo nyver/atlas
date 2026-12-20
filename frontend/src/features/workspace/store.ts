@@ -1,6 +1,7 @@
 import { computed, reactive, ref, shallowReactive, watch } from 'vue'
 import { defineStore } from 'pinia'
 import type { EditorState } from '@codemirror/state'
+import { isolateHistory } from '@codemirror/commands'
 import { bindings, BridgeError, call, explanation, type app, type session, type vault } from '../../bridge'
 import { makeEditorState } from '../editor/editorState'
 import type { PendingTableCell } from '../editor/markdownTable'
@@ -9,6 +10,7 @@ import { app as models } from '../../../wailsjs/go/models'
 import { useGit } from '../git/store'
 import { useAssistant } from '../assistant/store'
 import { notesSettings as fetchNotesSettings } from '../notes/api'
+import { attachmentSettings as fetchAttachmentSettings, type AttachmentSettingsView } from '../attachments/api'
 
 export interface Tab {
   key: string
@@ -60,11 +62,24 @@ export interface UndoPrompt {
   entryId: string
   last: boolean
   conflict: vault.UndoConflict
+  preview?: vault.DeletePreview
+  confirmChangedCopy?: boolean
 }
 
 export interface UndoOptions {
   acceptAlternative?: boolean
   confirmChangedCopy?: boolean
+  planId?: string
+  acceptRisk?: boolean
+}
+
+function openNoteBuffers(): vault.OpenNoteBuffer[] {
+  const store = useWorkspace()
+  return store.tabs
+    .filter(tab => tab.dirty && !tab.base.readOnly && !tab.missing && isMarkdown(tab.path))
+    .map(tab => ({
+      tabId: tab.key, fileId: tab.fileId, baseRevision: tab.base.revision, editSeq: tab.editSeq, text: store.text(tab),
+    } as unknown as vault.OpenNoteBuffer))
 }
 
 export const useWorkspace = defineStore('workspace', () => {
@@ -88,6 +103,8 @@ export const useWorkspace = defineStore('workspace', () => {
   const autoSave = ref<vault.AutoSaveSettings>({ enabled: false, delaySeconds: 5 })
   const notesSettings = ref<app.NotesSettingsView>()
   const notesSettingsError = ref('')
+  const attachmentSettings = ref<AttachmentSettingsView>()
+  const attachmentSettingsError = ref('')
   const recovery = ref<vault.RecoverySnapshot>()
   const states = shallowReactive(new Map<string, EditorState>())
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -155,6 +172,8 @@ export const useWorkspace = defineStore('workspace', () => {
     autoSave.value = { enabled: false, delaySeconds: 5 }
     notesSettings.value = undefined
     notesSettingsError.value = ''
+    attachmentSettings.value = undefined
+    attachmentSettingsError.value = ''
     editSequence = 0
   }
 
@@ -196,6 +215,27 @@ export const useWorkspace = defineStore('workspace', () => {
     notesSettingsError.value = ''
   }
 
+  async function loadAttachmentSettings() {
+    const ref = sessionRef()
+    if (!ref.sessionId) return
+    attachmentSettingsError.value = ''
+    try {
+      const settings = await fetchAttachmentSettings(ref.sessionId)
+      if (ref.sessionId !== active.value?.sessionId) return
+      attachmentSettings.value = settings
+    } catch (reason) {
+      if (ref.sessionId !== active.value?.sessionId) return
+      if (reason instanceof BridgeError && reason.code === 'BRIDGE_UNAVAILABLE') return
+      attachmentSettings.value = undefined
+      attachmentSettingsError.value = explanation(reason)
+    }
+  }
+
+  function applyAttachmentSettings(settings: AttachmentSettingsView) {
+    attachmentSettings.value = settings
+    attachmentSettingsError.value = ''
+  }
+
   function applyAutoSaveSettings(settings: { enabled: boolean; delaySeconds: number }) {
     autoSave.value = { enabled: settings.enabled, delaySeconds: settings.delaySeconds }
     if (!settings.enabled) {
@@ -230,7 +270,7 @@ export const useWorkspace = defineStore('workspace', () => {
       selectedFolder.value = response.session.rootId
       sidebarWidth.value = response.session.layout.sidebarWidth
       assistantWidth.value = response.session.layout.assistantWidth ?? 360
-      await Promise.all([loadFolder(response.session.rootId), loadRecovery(), loadRecent(), loadJournal(), loadAutoSaveSettings(), loadNotesSettings()])
+      await Promise.all([loadFolder(response.session.rootId), loadRecovery(), loadRecent(), loadJournal(), loadAutoSaveSettings(), loadNotesSettings(), loadAttachmentSettings()])
       for (const saved of response.session.layout.tabs) {
         const tab = await openFile(saved.fileId)
         if (!tab) continue
@@ -435,6 +475,21 @@ export const useWorkspace = defineStore('workspace', () => {
     tab.dirty = true
     scheduleDraft(tab)
     scheduleAutoSave(tab)
+  }
+
+  function replaceRange(tab: Tab, from: number, to: number, insert: string): boolean {
+    const currentState = states.get(tab.key)
+    if (!live(tab) || !currentState || currentState.readOnly || tab.pendingCell || tab.base.readOnly) return false
+    const length = currentState.doc.length
+    const start = Math.max(0, Math.min(length, Math.trunc(from)))
+    const end = Math.max(start, Math.min(length, Math.trunc(to)))
+    if (currentState.sliceDoc(start, end) === insert) return true
+    const next = currentState.update({
+      changes: { from: start, to: end, insert },
+      annotations: isolateHistory.of('full'),
+    }).state
+    updateEditor(tab, next, true)
+    return true
   }
 
   function replaceBuffer(tab: Tab, value: string) {
@@ -775,10 +830,12 @@ export const useWorkspace = defineStore('workspace', () => {
     return 'Сохраните или отмените несохранённые правки: ' + blockers.map(tab => tab.path).join(', ')
   }
 
-  async function previewDelete(node: vault.Node): Promise<vault.DeletePreview> {
+  async function previewDelete(node: vault.Node, permanent = false): Promise<vault.DeletePreview> {
     const blockers = operationBlockers(node)
     if (blockers.length) throw new BridgeError('NODE_BUSY', blockerMessage(blockers))
-    return call(() => bindings.DeletePreview({ ...sessionRef(), nodeId: node.id }))
+    return call(() => bindings.DeletePreview({
+      ...sessionRef(), nodeId: node.id, permanent, buffers: openNoteBuffers(),
+    } as unknown as models.NodeRequest))
   }
 
   function folderIdFor(path: string): string {
@@ -896,7 +953,9 @@ export const useWorkspace = defineStore('workspace', () => {
     }
   }
 
-  async function deleteNode(node: vault.Node, permanent = false): Promise<boolean> {
+  async function deleteNode(
+    node: vault.Node, permanent = false, options: { planId?: string; acceptRisk?: boolean } = {},
+  ): Promise<boolean> {
     const blockers = operationBlockers(node)
     if (blockers.length) {
       error.value = blockerMessage(blockers)
@@ -904,7 +963,12 @@ export const useWorkspace = defineStore('workspace', () => {
     }
     const ref = sessionRef()
     try {
-      await call(() => bindings.DeleteNode({ ...ref, nodeId: node.id, operationId: crypto.randomUUID(), permanent }))
+      await call(() => bindings.DeleteNode({
+        ...ref, nodeId: node.id, operationId: crypto.randomUUID(), permanent,
+        ...(options.planId !== undefined ? { planId: options.planId } : {}),
+        ...(options.acceptRisk !== undefined ? { acceptRisk: options.acceptRisk } : {}),
+        buffers: openNoteBuffers(),
+      } as unknown as models.DeleteNodeRequest))
       if (ref.sessionId !== active.value?.sessionId) return false
       const prefix = node.path.toLowerCase()
       for (const tab of tabs.value) {
@@ -1039,12 +1103,16 @@ export const useWorkspace = defineStore('workspace', () => {
   async function requestUndo(entryId: string | undefined, options: UndoOptions, last: boolean): Promise<boolean> {
     const ref = sessionRef()
     try {
+      const request = { ...ref, ...options, buffers: openNoteBuffers() } as unknown as models.UndoOperationRequest
       const report = await call(() => last
-        ? bindings.UndoLastOperation({ ...ref, ...options })
-        : bindings.UndoOperation({ ...ref, entryId, ...options }))
+        ? bindings.UndoLastOperation(request)
+        : bindings.UndoOperation({ ...request, entryId } as models.UndoOperationRequest))
       if (ref.sessionId !== active.value?.sessionId) return false
       if (report.conflict) {
-        undoPrompt.value = { entryId: report.entryId || entryId || '', last, conflict: report.conflict }
+        undoPrompt.value = {
+          entryId: report.entryId || entryId || '', last, conflict: report.conflict,
+          preview: report.deletePreview, confirmChangedCopy: options.confirmChangedCopy === true,
+        }
         if (report.kind === 'refactor') {
           const files = report.files ?? []
           await reloadFolders(files)
@@ -1082,7 +1150,9 @@ export const useWorkspace = defineStore('workspace', () => {
     if (!prompt) return false
     const options: UndoOptions = prompt.conflict.kind === 'name'
       ? { acceptAlternative: true }
-      : { confirmChangedCopy: true }
+      : prompt.conflict.kind === 'delete_risk'
+        ? { acceptRisk: true, planId: prompt.preview?.planId, confirmChangedCopy: prompt.confirmChangedCopy === true }
+        : { confirmChangedCopy: true }
     return requestUndo(prompt.last ? undefined : prompt.entryId, options, prompt.last)
   }
 
@@ -1102,8 +1172,9 @@ export const useWorkspace = defineStore('workspace', () => {
 
   return {
     active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, switching, recovery,
-    autoSave, notesSettings, notesSettingsError, journal, clipboard, undoPrompt,
-    sessionRef, clear, loadRecent, loadAutoSaveSettings, applyAutoSaveSettings, loadNotesSettings, applyNotesSettings, setWorkspace, loadFolder, reloadFolders, openFile, state, text, updateEditor,
+    autoSave, notesSettings, notesSettingsError, attachmentSettings, attachmentSettingsError, journal, clipboard, undoPrompt,
+    sessionRef, clear, loadRecent, loadAutoSaveSettings, applyAutoSaveSettings, loadNotesSettings, applyNotesSettings,
+    loadAttachmentSettings, applyAttachmentSettings, setWorkspace, loadFolder, reloadFolders, openFile, state, text, updateEditor, replaceRange,
     save, checkDisk, reconcileAfterGit, discard, resumeDrafts, closeTab, useDisk, loadRecovery, loadJournal, restoreDraft, copy, saveLayout, rememberScroll,
     tabStatus: (tab: Tab) => tabSaveStatus(tab),
     statusLabel: (tab: Tab) => tabStatusLabel(tabSaveStatus(tab)),

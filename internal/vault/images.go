@@ -4,17 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"io/fs"
-	"net/url"
 	"path"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"atlas/internal/platform"
 	"github.com/google/uuid"
@@ -30,8 +26,13 @@ type Asset struct {
 }
 
 type Attachment struct {
-	Path string `json:"path"`
-	Link string `json:"link"`
+	Path     string `json:"path"`
+	Link     string `json:"link"`
+	Revision string `json:"revision,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	MIME     string `json:"mime,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
 }
 
 func imageInfo(data []byte) (image.Config, string, error) {
@@ -114,54 +115,11 @@ func PickedImage(filename string) ([]byte, error) {
 	return data, err
 }
 
+// ImportImage keeps the original compatibility entry point for callers that
+// only insert raster images. New callers use ImportAttachment with an explicit
+// operation ID so interruption and lost replies can be reconciled.
 func (w *Workspace) ImportImage(ctx context.Context, fromID string, data []byte) (Attachment, error) {
-	from, err := w.node(fromID)
-	if err != nil || from.Kind != "note" {
-		return Attachment{}, ErrStaleNode
-	}
-	if len(data) > MaxImage {
-		return Attachment{}, ErrExceeded
-	}
-	_, kind, err := imageInfo(data)
-	if err != nil {
-		return Attachment{}, err
-	}
-	root, err := w.directory(".")
-	if err != nil {
-		return Attachment{}, err
-	}
-	defer root.Close()
-	if err := ctx.Err(); err != nil {
-		return Attachment{}, err
-	}
-	if _, err := root.Stat(Attachments); errors.Is(err, fs.ErrNotExist) {
-		if err := root.CreateDir(Attachments); err != nil && !errors.Is(err, fs.ErrExist) {
-			return Attachment{}, err
-		}
-	} else if err != nil {
-		return Attachment{}, err
-	}
-	bound := w.nodes[w.byPath[strings.ToLower(Attachments)]]
-	if err := root.Descend(Attachments, bound.identity); err != nil {
-		return Attachment{}, err
-	}
-	w.register(Attachments, root.Info)
-	for attempt := 0; attempt < 3; attempt++ {
-		name := time.Now().Format("2006-01-02") + "-" + uuid.NewString()[:12] + "." + kind
-		err := publish(root, name, data)
-		if errors.Is(err, fs.ErrExist) {
-			continue
-		}
-		if err != nil {
-			return Attachment{}, err
-		}
-		relative := path.Join(Attachments, name)
-		up := 0
-		if parent := path.Dir(from.Path); parent != "." {
-			up = 1 + strings.Count(parent, "/")
-		}
-		link := strings.Repeat("../", up) + url.PathEscape(Attachments) + "/" + url.PathEscape(name)
-		return Attachment{relative, link}, nil
-	}
-	return Attachment{}, fs.ErrExist
+	return w.ImportAttachment(ctx, AttachmentImportInput{
+		FromID: fromID, OperationID: uuid.NewString(), SourceName: "clipboard", Data: data, ForceImage: true,
+	})
 }

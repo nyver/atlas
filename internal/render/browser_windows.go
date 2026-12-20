@@ -32,11 +32,13 @@ func BrowserVersion(engine string) (string, error) {
 }
 
 const (
-	BrowserMode = "--atlas-render-worker"
-	workerHost  = "atlas-preview.invalid"
-	workerPage  = "https://" + workerHost + "/index.html"
-	maxMessage  = ((MaxPNG + 2) / 3 * 4) + 4096
-	workerCSP   = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src blob:; " +
+	BrowserMode    = "--atlas-render-worker"
+	workerHost     = "atlas-preview.invalid"
+	workerPage     = "https://" + workerHost + "/index.html"
+	maxMessage     = ((MaxPNG + 2) / 3 * 4) + 4096
+	MaxPDF         = 25 << 20
+	maxPDFEnvelope = 34 << 20
+	workerCSP      = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'unsafe-inline'; img-src blob:; " +
 		"connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
 )
 
@@ -49,10 +51,11 @@ type browserRequest struct {
 }
 
 type browserReply struct {
-	ID   string `json:"id"`
-	Code string `json:"code"`
-	Line int    `json:"line"`
-	PNG  string `json:"png"`
+	ID    string `json:"id"`
+	Code  string `json:"code"`
+	Line  int    `json:"line"`
+	PNG   string `json:"png"`
+	Pages int    `json:"pages,omitempty"`
 }
 
 func Browser(ctx context.Context, engine, source, theme string, scale float64) (Picture, error) {
@@ -67,6 +70,77 @@ func Browser(ctx context.Context, engine, source, theme string, scale float64) (
 		return Picture{}, err
 	}
 	return decodeBrowserReply(reply, source)
+}
+
+type pdfRequestPayload struct {
+	Data string `json:"data"`
+	Page int    `json:"page"`
+}
+
+func buildPDFPayload(data []byte, page int) ([]byte, error) {
+	if page < 1 {
+		return nil, ErrPage
+	}
+	if len(data) == 0 {
+		return nil, ErrFormat
+	}
+	if len(data) > MaxPDF {
+		return nil, ErrLimit
+	}
+	payload, err := json.Marshal(pdfRequestPayload{Data: base64.StdEncoding.EncodeToString(data), Page: page})
+	if err != nil || len(payload) > maxPDFEnvelope {
+		return nil, ErrLimit
+	}
+	return payload, nil
+}
+
+// PDFPage renders exactly one page of a local PDF in the isolated browser
+// worker. Bytes never pass through the main WebView and no path is sent.
+func PDFPage(ctx context.Context, data []byte, page int) (Picture, int, error) {
+	payload, err := buildPDFPayload(data, page)
+	if err != nil {
+		return Picture{}, 0, err
+	}
+	reply, err := callBrowser(ctx, browserRequest{"atlas-pdf", "pdf", string(payload), "default", 1})
+	if err != nil {
+		return Picture{}, 0, err
+	}
+	return decodePDFReply(reply)
+}
+
+func decodePDFReply(reply browserReply) (Picture, int, error) {
+	pages := reply.Pages
+	switch reply.Code {
+	case "password":
+		return Picture{}, pages, ErrPassword
+	case "format":
+		return Picture{}, pages, ErrFormat
+	case "page":
+		if pages < 1 {
+			pages = 0
+		}
+		return Picture{}, pages, ErrPage
+	case "limit":
+		return Picture{}, pages, ErrLimit
+	case "":
+		if len(reply.PNG) > base64.StdEncoding.EncodedLen(MaxPNG) {
+			return Picture{}, pages, ErrLimit
+		}
+		raw, err := base64.StdEncoding.Strict().DecodeString(reply.PNG)
+		if err != nil {
+			return Picture{}, pages, ErrEngine
+		}
+		picture, err := checkedPNG(raw)
+		if err != nil {
+			return Picture{}, pages, err
+		}
+		if pages < 1 {
+			pages = 1
+		}
+		return picture, pages, nil
+	default:
+		return Picture{}, pages, ErrEngine
+	}
 }
 
 func decodeBrowserReply(reply browserReply, source string) (Picture, error) {
@@ -139,9 +213,9 @@ var user32 = windows.NewLazySystemDLL("user32.dll")
 // RunBrowserWorker runs on the separate process's main STA thread. It handles a
 // single request and returns once its response is written to the inherited pipe.
 func RunBrowserWorker(assets fs.FS) error {
-	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 32<<20))
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, maxPDFEnvelope+1))
 	var request browserRequest
-	if err != nil || json.Unmarshal(raw, &request) != nil || request.ID == "" {
+	if err != nil || len(raw) > maxPDFEnvelope || json.Unmarshal(raw, &request) != nil || request.ID == "" {
 		return ErrEngine
 	}
 	base, err := os.Getwd()
@@ -252,7 +326,8 @@ func workerAsset(address string) (string, string) {
 	if u.Path == "/index.html" {
 		return "index.html", "text/html; charset=utf-8"
 	}
-	if strings.HasPrefix(u.Path, "/assets/") && path.Dir(u.Path) == "/assets" && path.Ext(u.Path) == ".js" {
+	if strings.HasPrefix(u.Path, "/assets/") && path.Dir(u.Path) == "/assets" &&
+		(path.Ext(u.Path) == ".js" || path.Ext(u.Path) == ".mjs") {
 		return strings.TrimPrefix(u.Path, "/"), "application/javascript"
 	}
 	return "", ""

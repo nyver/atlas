@@ -17,13 +17,15 @@ const props = defineProps<{
   state: EditorState; scroll: number; tabKey: string; live?: boolean
   sessionId: string; fileId: string; revision: string; dirty: boolean; editSeq: number; epoch: number
   pendingCell?: PendingTableCell
+  attachments?: boolean
 }>()
 const emit = defineEmits<{
   update: [key: string, state: EditorState, changed: boolean]
   pending: [key: string, cell: PendingTableCell | undefined]
   message: [message: string]
   position: [key: string, scroll: number]
-  pasteImage: [file: File]
+  pasteFiles: [files: File[], range: { from: number; to: number }]
+  dropFiles: [files: File[], position: number]
   link: [target: string, wiki: boolean]
   settings: []
 }>()
@@ -261,6 +263,9 @@ onMounted(() => {
   observer = new MutationObserver(syncWidgets)
   observer.observe(editor.contentDOM, { childList: true, subtree: true })
   syncWidgets()
+  // Focusing through CodeMirror commits the restored state's selection to the
+  // DOM before input can arrive, including after a draft restore.
+  editor.focus()
   editor.requestMeasure({
     read: () => props.scroll,
     write: position => { editor.scrollDOM.scrollTop = position },
@@ -295,18 +300,79 @@ function followLink(event: Event) {
   if (typeof detail.target === 'string' && typeof detail.wiki === 'boolean') emit('link', detail.target, detail.wiki)
 }
 
+function clipboardFiles(event: ClipboardEvent): File[] {
+  const files = Array.from(event.clipboardData?.files ?? [])
+  if (files.length) return files
+  return Array.from(event.clipboardData?.items ?? []).flatMap(item => item.kind === 'file' ? [item.getAsFile()].filter((file): file is File => !!file) : [])
+}
+
 function paste(event: ClipboardEvent) {
-  if (props.state.readOnly || pending.value) return
-  const image = Array.from(event.clipboardData?.files ?? []).find(file => file.type.startsWith('image/'))
-  if (!image) return
+  if (props.state.readOnly || pending.value || !props.attachments) return
+  const files = clipboardFiles(event)
+  if (!files.length) return
+  // Stop CodeMirror's own paste handler from inserting the clipboard's text
+  // representation before the image attachment replaces the selection.
   event.preventDefault()
-  emit('pasteImage', image)
+  event.stopPropagation()
+  const selection = view?.state.selection.main ?? props.state.selection.main
+  emit('pasteFiles', files, { from: selection.from, to: selection.to })
+}
+
+function hasExternalFiles(event: DragEvent) {
+  const transfer = event.dataTransfer
+  if (!transfer) return false
+  if (transfer.files?.length) return true
+  return Array.from(transfer.types ?? []).some(type => type.toLowerCase() === 'files')
+}
+
+function canAcceptFiles() {
+  return !!props.attachments && !props.state.readOnly && !view?.state.readOnly && !pending.value
+}
+
+function dragOver(event: DragEvent) {
+  if (!hasExternalFiles(event)) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = canAcceptFiles() ? 'copy' : 'none'
+}
+
+function dropFiles(event: DragEvent) {
+  if (!hasExternalFiles(event)) return
+  event.preventDefault()
+  if (!view || !canAcceptFiles()) return
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  if (!files.length) return
+  const position = view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
+  if (position === null || position === undefined) return
+  emit('dropFiles', files, position)
 }
 
 function insert(link: string) {
-  if (!view || view.state.readOnly || !commitTableCell()) return
-  view.dispatch(view.state.replaceSelection(link), { annotations: isolateHistory.of('full') })
+  return insertLinks([link])
+}
+
+function insertLinks(links: string[], placement?: number | { from: number; to: number }) {
+  if (!view || view.state.readOnly || !commitTableCell() || !links.length) return false
+  const length = view.state.doc.length
+  const clamp = (value: number) => Math.max(0, Math.min(length, Math.trunc(Number.isFinite(value) ? value : 0)))
+  let from = view.state.selection.main.from
+  let to = view.state.selection.main.to
+  if (typeof placement === 'number') {
+    from = to = clamp(placement)
+  } else if (placement) {
+    from = clamp(placement.from)
+    to = clamp(placement.to)
+    if (from > to) [from, to] = [to, from]
+  }
+  const insert = links.join('\n')
+  const transaction = view.state.update({
+    changes: { from, to, insert },
+    selection: { anchor: from + insert.length },
+    scrollIntoView: true,
+    annotations: isolateHistory.of('full'),
+  })
+  view.dispatch(transaction)
   view.focus()
+  return true
 }
 
 function reveal(line: number) {
@@ -346,11 +412,14 @@ function heading(fragment: string) {
   if (found) reveal(found)
 }
 
-defineExpose({ insert, reveal, revealRange, heading, createTable, commitTableCell, focus: () => view?.focus() })
+defineExpose({ insert, insertLinks, reveal, revealRange, heading, createTable, commitTableCell, focus: () => view?.focus() })
 </script>
 
 <template>
-  <div class="source-editor" @paste="paste" @scroll.capture.passive="emit('position', tabKey, view?.scrollDOM.scrollTop ?? 0)">
+  <div
+    class="source-editor" @paste.capture="paste" @dragover="dragOver" @drop="dropFiles"
+    @scroll.capture.passive="emit('position', tabKey, view?.scrollDOM.scrollTop ?? 0)"
+  >
     <div v-if="detachedInput && pending" class="table-edit-error" role="alert">
       <p>{{ pending.error || 'Ячейка сейчас недоступна. Введённый текст сохранён.' }}</p>
       <textarea aria-label="Неподтверждённый текст ячейки" :value="pending.value" @input="editPending(($event.target as HTMLTextAreaElement).value)" />

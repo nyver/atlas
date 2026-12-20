@@ -56,6 +56,10 @@ func (d *dialogs) ChooseImage() (string, error) {
 		Filters: []runtime.FileFilter{{DisplayName: "Изображения", Pattern: "*.png;*.jpg;*.jpeg;*.gif;*.webp"}}})
 }
 
+func (d *dialogs) ChooseFiles() ([]string, error) {
+	return runtime.OpenMultipleFilesDialog(d.ctx, runtime.OpenDialogOptions{Title: "Вложить файлы"})
+}
+
 func (d *dialogs) ChooseRenderTool(kind string) (string, error) {
 	name, pattern := "Java", "java.exe"
 	switch kind {
@@ -111,7 +115,11 @@ func main() {
 		AssetServer: &assetserver.Options{Assets: workspaceAssets{appAssets}},
 		Bind:        []interface{}{facade},
 		Windows:     &winoptions.Options{WebviewUserDataPath: filepath.Join(home, "webview")},
-		DragAndDrop: &options.DragAndDrop{DisableWebViewDrop: true},
+		// Keep external WebView drops enabled so the frontend can read DOM
+		// File objects for attachments. The window-level dragover/drop guard
+		// prevents the default navigation and Wails' path-based file drop is
+		// intentionally left disabled.
+		DragAndDrop: &options.DragAndDrop{DisableWebViewDrop: false, EnableFileDrop: false},
 		OnStartup: func(wailsContext context.Context) {
 			picker.ctx = wailsContext
 			app.SetIndexPublisher(facade, func(event index.Event) {
@@ -122,6 +130,9 @@ func main() {
 			})
 			app.SetAutoCommitPublisher(facade, func(event app.AutoCommitEvent) {
 				runtime.EventsEmit(wailsContext, "git.autocommit", event)
+			})
+			app.SetAttachmentScanPublisher(facade, func(event app.AttachmentScanEvent) {
+				runtime.EventsEmit(wailsContext, event.Topic, event)
 			})
 			app.SetHotkeyPublisher(facade, func(event app.CaptureHotkeyEvent) {
 				runtime.WindowUnminimise(wailsContext)

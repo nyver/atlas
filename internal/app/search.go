@@ -233,10 +233,7 @@ func (a *App) ResolveDocumentLink(req ResolveDocumentRequest) Result[LinkedRespo
 				return out, err
 			}
 		}
-		if req.Wiki {
-			return out, index.ErrDisabled
-		}
-		node, err := s.vault.Resolve(req.FromID, req.Target)
+		node, err := s.vault.ResolveTarget(from.ID, req.Target, req.Wiki)
 		switch {
 		case errors.Is(err, platform.ErrBoundary):
 			out.State = "blocked"

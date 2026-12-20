@@ -4,7 +4,7 @@ import { bindings, call, explanation, type vault } from '../../bridge'
 import { visualEngine } from './formats'
 import VisualPreview from './VisualPreview.vue'
 
-const props = defineProps<{ sessionId: string; fromId: string; target: string; wiki: boolean; label: string; width?: number; epoch?: number }>()
+const props = defineProps<{ sessionId: string; fromId: string; target: string; wiki: boolean; label: string; caption?: string; width?: number; epoch?: number }>()
 const emit = defineEmits<{ open: [node: vault.Node, line: number]; settings: [] }>()
 const resolved = ref<{ node: vault.Node; revision: string; source?: string }>()
 const error = ref('')
@@ -56,7 +56,7 @@ onBeforeUnmount(() => observer?.disconnect())
   <span ref="root" class="visual-embed">
     <VisualPreview
       v-if="resolved && engine" :engine="engine" :session-id="sessionId" :file-id="resolved.node.id"
-      :revision="resolved.revision" :source="resolved.source" :label="label" :width="width" :epoch="epoch"
+      :revision="resolved.revision" :source="resolved.source" :label="label" :caption="caption" :width="width" :epoch="epoch"
       @source="line => resolved && emit('open', resolved.node, line)" @settings="emit('settings')"
     />
     <span v-else class="asset-label" :role="error ? 'status' : undefined">{{ label }}<template v-if="error"> · {{ error }}</template></span>

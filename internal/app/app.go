@@ -30,6 +30,7 @@ var (
 type Dialogs interface {
 	ChooseDirectory() (string, error)
 	ChooseImage() (string, error)
+	ChooseFiles() ([]string, error)
 	SaveCopy() (string, error)
 	Exit()
 }
@@ -46,6 +47,7 @@ type App struct {
 	publishAnswer          func(assistant.Event)
 	publishAutoCommit      func(AutoCommitEvent)
 	publishHotkey          func(CaptureHotkeyEvent)
+	publishAttachment      func(AttachmentScanEvent)
 	newHotkeys             func(func()) hotkeyRegistrar
 	writeNotesSettings     func(string, vault.NotesSettings) error
 	assistantTransport     http.RoundTripper
@@ -72,6 +74,7 @@ type active struct {
 	autoQueue             []autoCommitRequest
 	publishAutoCommit     func(AutoCommitEvent)
 	noteEffects           map[string]bool
+	picked                map[string]pickedAttachment
 	hotkey                hotkeyRegistrar
 	hotkeyStatus          HotkeyStatus
 	hotkeyStopped         bool
@@ -83,6 +86,9 @@ type active struct {
 	assistant             *assistant.Service
 	log                   *diagnosticLog
 	report                DiagnosticReport
+	attachmentMu          sync.Mutex
+	attachmentScan        *attachmentScanTask
+	publishAttachmentScan func(AttachmentScanEvent)
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
@@ -95,6 +101,12 @@ func SetAutoCommitPublisher(a *App, publish func(AutoCommitEvent)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.publishAutoCommit = publish
+}
+
+func SetAttachmentScanPublisher(a *App, publish func(AttachmentScanEvent)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.publishAttachment = publish
 }
 
 func Shutdown(a *App) {
@@ -125,6 +137,13 @@ func (s *active) stop() {
 			s.autoBatch.timer.Stop()
 		}
 		s.autoBatch = nil
+	}
+	s.attachmentMu.Lock()
+	scan := s.attachmentScan
+	s.attachmentMu.Unlock()
+	if scan != nil {
+		scan.cancel()
+		<-scan.done
 	}
 	s.cancel()
 	s.assistant.Close()
@@ -220,6 +239,12 @@ func failureFor(err error) Failure {
 		return Failure{"GIT_REPOSITORY", "Рабочее дерево Git недоступно.", false}
 	case errors.Is(err, render.ErrTimeout):
 		return Failure{"RENDER_TIMEOUT", "Не удалось построить схему за отведённое время.", true}
+	case errors.Is(err, render.ErrPassword):
+		return Failure{"PDF_PASSWORD", "PDF защищён паролем. Снимите защиту или откройте другой документ.", false}
+	case errors.Is(err, render.ErrFormat):
+		return Failure{"PDF_FORMAT", "Не удалось прочитать PDF: файл повреждён или не является PDF.", false}
+	case errors.Is(err, render.ErrPage):
+		return Failure{"PDF_PAGE", "Указанная страница отсутствует в документе.", false}
 	case errors.Is(err, render.ErrCancelled):
 		return Failure{"RENDER_CANCELLED", "Показ отменён.", true}
 	case errors.Is(err, render.ErrBusy):
@@ -280,6 +305,8 @@ func failureFor(err error) Failure {
 		return Failure{"INVALID_TEMPLATE_NAME", "Укажите имя файла шаблона .md в папке Templates/.", false}
 	case errors.Is(err, vault.ErrCaptureDestination):
 		return Failure{"INVALID_DESTINATION", "Выберите назначение Inbox или «Сегодня».", false}
+	case errors.Is(err, vault.ErrAttachmentSettings):
+		return Failure{"INVALID_ATTACHMENT_SETTINGS", "Папка и шаблон вложения недопустимы. Укажите относительную папку и допустимый шаблон имени.", false}
 	case errors.Is(err, vault.ErrHotkey), errors.Is(err, platform.ErrHotkeyInvalid):
 		return Failure{"INVALID_HOTKEY", "Укажите сочетание с модификатором и клавишей A–Z, 0–9 или F1–F24.", false}
 	case errors.Is(err, platform.ErrHotkeyConflict):
@@ -314,6 +341,10 @@ func failureFor(err error) Failure {
 		return Failure{"CURSOR_STALE", "Состав папки изменился. Обновите список.", true}
 	case errors.Is(err, vault.ErrBusy):
 		return Failure{"NODE_BUSY", "Сохраните или отмените несохранённые правки в затронутых файлах и повторите.", false}
+	case errors.Is(err, vault.ErrDeletePlan):
+		return Failure{"DELETE_PLAN_UNAVAILABLE", "Состав объекта или найденные ссылки изменились. Просмотрите удаление заново.", true}
+	case errors.Is(err, vault.ErrDeleteRisk):
+		return Failure{"DELETE_RISK_REQUIRED", "Подтвердите удаление объекта со ссылками или неполной проверкой.", false}
 	case errors.Is(err, vault.ErrTarget):
 		return Failure{"TARGET_CONFLICT", "Имя занято, либо целевая папка находится внутри перемещаемой.", false}
 	case errors.Is(err, vault.ErrTargetLimit):
@@ -430,9 +461,10 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 	if a.current != nil {
 		a.current.stop()
 	}
-	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w,
+	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w, picked: make(map[string]pickedAttachment),
 		git: gitversion.New(w, rasterizeGitSVG), renders: render.NewQueue(ctx), previews: render.NewCache(w.DataDir),
-		publishAutoCommit: a.publishAutoCommit, autoCommitBatchWindow: autoCommitBatchWindow}
+		publishAutoCommit: a.publishAutoCommit, publishAttachmentScan: a.publishAttachment,
+		autoCommitBatchWindow: autoCommitBatchWindow}
 	a.startHotkey(a.current)
 	log := &diagnosticLog{profile: w.DataDir, limit: 5 << 20}
 	a.current.log = log
@@ -443,9 +475,11 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 	}
 	if a.fts5 {
 		publish := a.publish
+		session := a.current
 		a.current.index = index.Start(ctx, a.current.id, w.DataDir, w.IndexSource(), func(event index.Event) {
 			if event.Topic == "index.ready" || event.Topic == "job.failed" {
 				_ = log.write(indexModule, indexOutcome(event.Data), 0, 0, event.Data.Scanned)
+				a.invalidateAttachmentFor(session)
 			}
 			if publish != nil {
 				publish(event)
@@ -607,6 +641,7 @@ func (a *App) create(s *active, input vault.CreateInput, folder bool) (vault.Nod
 	}
 	node, err := s.vault.Create(s.ctx, input, folder)
 	if err == nil {
+		s.invalidateAttachmentScanLocked()
 		if s.index != nil {
 			s.index.Notify(node.Path)
 		}

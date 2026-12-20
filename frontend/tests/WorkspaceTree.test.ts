@@ -120,6 +120,58 @@ describe('Компонент дерева: операции и журнал', ()
     wrapper.unmount()
   })
 
+  it('предупреждает о ссылках, требует согласие с риском и повторно проверяет план удаления', async () => {
+    const { store, wrapper } = setup()
+    const preview = vi.spyOn(store, 'previewDelete').mockResolvedValue({
+      nodeId: 'note', path: 'Заметка.md', kind: 'note', total: 1, counts: { note: 1 }, busy: [],
+      planId: 'plan-1', linkCount: 1, partial: false,
+      links: [{ sourcePath: 'Источник.md', line: 3, unsaved: true, target: 'Заметка.md', state: 'resolved' }],
+    } as unknown as vault.DeletePreview)
+    const remove = vi.spyOn(store, 'deleteNode').mockResolvedValue(true)
+    const row = wrapper.find('[data-node-id="note"]')
+    await row.trigger('keydown', { key: 'Delete' })
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.text()).toContain('Ссылок: 1')
+    expect(wrapper.text()).toContain('Источник.md · строка 3')
+    expect(wrapper.text()).toContain('несохранённая версия')
+    const button = wrapper.findAll('dialog button').find(item => item.text() === 'Удалить в корзину')!
+    expect(button.attributes('disabled')).toBeDefined()
+    const risk = wrapper.find('.delete-risk-check input')
+    await risk.setValue(true)
+    expect(button.attributes('disabled')).toBeUndefined()
+    await button.trigger('click')
+    await flushPromises()
+    expect(remove).toHaveBeenCalledWith(expect.objectContaining({ id: 'note' }), false,
+      expect.objectContaining({ planId: 'plan-1', acceptRisk: true }))
+    expect(preview).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('при отмене копии со ссылками показывает источники и требует согласие с риском', async () => {
+    const { store, wrapper } = setup()
+    store.undoPrompt = {
+      entryId: 'e1', last: false, confirmChangedCopy: false,
+      conflict: new vault.UndoConflict({ kind: 'delete_risk', path: 'Копия.md', message: 'На копию есть ссылки.' }),
+      preview: {
+        planId: 'plan-copy', linkCount: 1, partial: false,
+        links: [{ sourcePath: 'Источник.md', line: 2, unsaved: false, target: 'Копия.md', state: 'resolved' }],
+      } as unknown as vault.DeletePreview,
+    }
+    const accept = vi.spyOn(store, 'acceptUndoPrompt').mockResolvedValue(true)
+    await nextTick()
+    await nextTick()
+    expect(wrapper.text()).toContain('Удаление копии со ссылками')
+    expect(wrapper.text()).toContain('Источник.md · строка 2')
+    const button = wrapper.findAll('dialog button').find(item => item.text() === 'Удалить копию')!
+    expect(button.attributes('disabled')).toBeDefined()
+    await wrapper.find('.delete-risk-check input').setValue(true)
+    await button.trigger('click')
+    await flushPromises()
+    expect(accept).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('кнопка «Отменить» в журнале вызывает отмену записи', async () => {
     const { store, wrapper } = setup()
     const undoEntry = vi.spyOn(store, 'undoEntry').mockResolvedValue(true)

@@ -40,12 +40,19 @@ type BusyFile struct {
 }
 
 type DeletePreview struct {
-	NodeID string         `json:"nodeId"`
-	Path   string         `json:"path"`
-	Kind   string         `json:"kind"`
-	Total  int            `json:"total"`
-	Counts map[string]int `json:"counts"`
-	Busy   []BusyFile     `json:"busy"`
+	NodeID    string            `json:"nodeId"`
+	Path      string            `json:"path"`
+	Kind      string            `json:"kind"`
+	Total     int               `json:"total"`
+	Counts    map[string]int    `json:"counts"`
+	Busy      []BusyFile        `json:"busy"`
+	Paths     []string          `json:"paths,omitempty"`
+	PlanID    string            `json:"planId,omitempty"`
+	Permanent bool              `json:"permanent"`
+	LinkCount int               `json:"linkCount"`
+	Links     []AttachmentUsage `json:"links"`
+	Partial   bool              `json:"partial"`
+	Skipped   []AttachmentSkip  `json:"skipped,omitempty"`
 }
 
 type DeleteReport struct {
@@ -131,6 +138,7 @@ type walkStats struct {
 	total     int
 	paths     []string
 	files     []string
+	objects   []deleteObject
 	busy      []BusyFile
 	readOnly  bool
 	oversized bool
@@ -162,6 +170,7 @@ func (w *Workspace) walkTree(dir *platform.Directory, rel string, stats *walkSta
 		child := path.Join(rel, entry.Name())
 		stats.total++
 		stats.paths = append(stats.paths, child)
+		stats.objects = append(stats.objects, objectFromInfo(child, info))
 		stats.counts[objectKind(child, info)]++
 		if info.ReadOnly || (!info.Directory && info.Links != 1) {
 			stats.readOnly = true
@@ -190,29 +199,7 @@ func (w *Workspace) walkTree(dir *platform.Directory, rel string, stats *walkSta
 }
 
 func (w *Workspace) DeletePreview(nodeID string) (DeletePreview, error) {
-	node, dir, info, err := w.operationRoot(nodeID)
-	if err != nil {
-		return DeletePreview{}, err
-	}
-	defer dir.Close()
-	preview := DeletePreview{NodeID: node.ID, Path: node.Path, Kind: node.Kind, Counts: map[string]int{}, Busy: []BusyFile{}}
-	if !info.Directory {
-		if draftID, blocked := w.busyReason(node.Path); draftID != "" || blocked {
-			return DeletePreview{}, ErrBusy
-		}
-		preview.Total = 1
-		preview.Counts[node.Kind] = 1
-		return preview, nil
-	}
-	stats := walkStats{counts: map[string]int{}}
-	if err := w.walkNode(dir, node, &stats); err != nil {
-		return DeletePreview{}, err
-	}
-	preview.Total = stats.total + 1
-	preview.Counts = stats.counts
-	preview.Counts["directory"]++
-	preview.Busy = stats.busy
-	return preview, nil
+	return w.DeletePreviewWith(context.Background(), DeletePreviewInput{NodeID: nodeID})
 }
 
 func (w *Workspace) Delete(ctx context.Context, input DeleteInput) (DeleteReport, error) {
@@ -745,31 +732,21 @@ func matchedPair(sourceOld string, link documents.Link, pairs []pathPair) (pathP
 	return pathPair{}, false
 }
 
-// linkPointsAt mirrors index.targetFor resolution against a known old path.
+// linkPointsAt uses the same normalized target rules as index.targetFor and
+// resolves candidate paths against a known old path.
 func linkPointsAt(source, raw string, wiki bool, oldTarget string) bool {
-	target, _, _ := strings.Cut(strings.TrimSpace(raw), "#")
-	decoded, err := url.PathUnescape(target)
-	if err != nil || decoded == "" || strings.HasPrefix(decoded, "/") || strings.ContainsAny(decoded, "\\:\x00?") {
+	parsed := ResolveLocalTarget(source, raw, wiki)
+	if parsed.Blocked || parsed.RawTarget == "" {
 		return false
 	}
-	for _, part := range strings.Split(decoded, "/") {
-		if part != ".." && part != "." && !allowedName(part) {
-			return false
+	for _, candidate := range parsed.Paths {
+		if pathMatches(candidate, oldTarget) {
+			return true
 		}
 	}
-	adjacent := path.Join(path.Dir(source), decoded)
-	if pathMatches(adjacent, oldTarget) {
+	if parsed.WikiBasenameFallback && documents.Kind(oldTarget) == "md" &&
+		baseNameKey(oldTarget) == documents.Key(parsed.RawTarget) {
 		return true
-	}
-	if wiki {
-		fromRoot := path.Clean(decoded)
-		if fromRoot != adjacent && pathMatches(fromRoot, oldTarget) {
-			return true
-		}
-		if !strings.Contains(decoded, "/") && path.Ext(decoded) == "" &&
-			documents.Kind(oldTarget) == "md" && baseNameKey(oldTarget) == documents.Key(decoded) {
-			return true
-		}
 	}
 	return false
 }
@@ -794,9 +771,9 @@ func baseNameKey(relative string) string {
 
 // newRawFor computes the replacement target keeping the link style and anchor.
 func newRawFor(link documents.Link, sourceNew string, pair pathPair) string {
-	target, anchor, hasAnchor := strings.Cut(link.Raw, "#")
-	decoded, err := url.PathUnescape(target)
-	if err != nil {
+	target, anchor, hasAnchor := strings.Cut(strings.TrimSpace(link.Raw), "#")
+	decoded, _, blocked := ParseLocalLink(target)
+	if blocked {
 		return ""
 	}
 	rel := relativeTarget(path.Dir(sourceNew), pair.new)
@@ -845,7 +822,11 @@ func encodeMarkdownTarget(rel, original string) string {
 	parts := strings.Split(rel, "/")
 	for i, part := range parts {
 		if fullyEncoded {
-			parts[i] = url.PathEscape(part)
+			escaped := url.PathEscape(part)
+			escaped = strings.ReplaceAll(escaped, "(", "%28")
+			escaped = strings.ReplaceAll(escaped, ")", "%29")
+			escaped = strings.ReplaceAll(escaped, "#", "%23")
+			parts[i] = escaped
 			continue
 		}
 		var escaped strings.Builder
@@ -857,6 +838,10 @@ func encodeMarkdownTarget(rel, original string) string {
 				escaped.WriteString("%28")
 			case ')':
 				escaped.WriteString("%29")
+			case '#':
+				escaped.WriteString("%23")
+			case '%':
+				escaped.WriteString("%25")
 			default:
 				escaped.WriteRune(character)
 			}

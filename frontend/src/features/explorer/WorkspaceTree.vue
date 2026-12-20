@@ -63,6 +63,9 @@ const nameInput = ref('')
 const targetId = ref('')
 const permanent = ref(false)
 const preview = ref<vault.DeletePreview>()
+const acceptRisk = ref(false)
+const previewBusy = ref(false)
+const undoAcceptRisk = ref(false)
 const dialogError = ref('')
 const busyPaths = ref<string[]>([])
 const working = ref(false)
@@ -143,6 +146,7 @@ const drop = createDropController({
 })
 
 watch(undoPrompt, async prompt => {
+  undoAcceptRisk.value = false
   await nextTick()
   if (prompt) {
     if (undoDialog.value && !undoDialog.value.open) undoDialog.value.showModal()
@@ -162,6 +166,11 @@ const previewRows = computed(() => {
   return Object.entries(counts).filter(([, count]) => count > 0)
     .map(([kind, count]) => ({ label: previewKindLabels[kind] ?? kind, count }))
 })
+const deleteRiskRequired = computed(() => {
+  const value = preview.value
+  return !!value && ((value.linkCount ?? 0) > 0 || (value.links?.length ?? 0) > 0 || !!value.partial)
+})
+const deleteLinks = computed(() => preview.value?.links ?? [])
 
 const folderChoices = computed(() => {
   const choices: { id: string; label: string; depth: number; disabled: boolean }[] = []
@@ -312,21 +321,36 @@ function startMove(row: Row) {
   moveDialog.value?.showModal()
 }
 
+async function refreshDeletePreview() {
+  const op = operation.value
+  if (!op || op.kind !== 'delete' || previewBusy.value) return
+  previewBusy.value = true
+  acceptRisk.value = false
+  preview.value = undefined
+  dialogError.value = ''
+  try {
+    const value = await store.previewDelete(op.node, permanent.value)
+    if (!operation.value || operation.value.node.id !== op.node.id) return
+    preview.value = value
+    if (value.busy?.length) busyPaths.value = value.busy.map(item => item.path)
+  } catch (reason) {
+    if (operation.value?.node.id === op.node.id) dialogError.value = explanation(reason)
+  } finally {
+    previewBusy.value = false
+  }
+}
+
 async function startDelete(row: Row, permanentDelete = false) {
   closeMenu(false)
   operation.value = { kind: 'delete', node: row.node, parent: row.parent }
   permanent.value = permanentDelete
   preview.value = undefined
+  acceptRisk.value = false
   dialogError.value = ''
   busyPaths.value = store.operationBlockers(row.node).map(tab => tab.path)
   deleteDialog.value?.showModal()
   if (busyPaths.value.length) return
-  try {
-    preview.value = await store.previewDelete(row.node)
-    if (preview.value.busy?.length) busyPaths.value = preview.value.busy.map(item => item.path)
-  } catch (reason) {
-    dialogError.value = explanation(reason)
-  }
+  void refreshDeletePreview()
 }
 
 function closeDialog() {
@@ -414,13 +438,21 @@ async function confirmRefactorPreview(exclude: string[]) {
 
 async function confirmDelete() {
   const op = operation.value
-  if (!op || working.value) return
+  if (!op || working.value || previewBusy.value || !preview.value) return
+  if (deleteRiskRequired.value && !acceptRisk.value) return
   working.value = true
   dialogError.value = ''
-  const ok = await store.deleteNode(op.node, permanent.value)
+  const ok = preview.value.planId
+    ? await store.deleteNode(op.node, permanent.value, {
+      planId: preview.value.planId, acceptRisk: deleteRiskRequired.value ? acceptRisk.value : undefined,
+    })
+    : await store.deleteNode(op.node, permanent.value)
   working.value = false
-  if (ok) closeDialog()
-  else dialogError.value = store.error
+  if (ok) {
+    closeDialog()
+  } else {
+    dialogError.value = store.error
+  }
 }
 
 function copyRow(node: vault.Node) {
@@ -448,10 +480,19 @@ function declineUndoPrompt() {
 
 async function confirmUndoPrompt() {
   if (undoWorking.value) return
+  if (undoPrompt.value?.conflict.kind === 'delete_risk' && !undoAcceptRisk.value) return
   undoWorking.value = true
   await store.acceptUndoPrompt()
   undoWorking.value = false
 }
+
+function focusPath(path: string) {
+  const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('.tree-row'))
+  const target = rows.find(row => row.title === path)
+  target?.focus()
+}
+
+defineExpose({ focusPath })
 </script>
 
 <template>
@@ -587,33 +628,92 @@ async function confirmUndoPrompt() {
           <li v-for="row in previewRows" :key="row.label">{{ row.label }}: {{ row.count }}</li>
           <li>Всего объектов: {{ preview.total }}</li>
         </ul>
+        <template v-if="deleteRiskRequired">
+          <p class="message error delete-risk-warning" role="alert">
+            <span>
+              На удаляемые объекты есть ссылки или проверка неполная. Ссылок: {{ preview.linkCount ?? 0 }}.
+              Ссылки в оставшихся заметках не будут изменены.
+            </span>
+          </p>
+          <ul v-if="deleteLinks.length" class="delete-link-list">
+            <li v-for="(link, index) in deleteLinks" :key="index">
+              <span>{{ link.sourcePath }} · строка {{ link.line }}</span>
+              <span v-if="link.unsaved"> · несохранённая версия</span>
+              <span v-if="link.state === 'ambiguous'"> · неоднозначная цель</span>
+              <span class="hint"> → {{ link.target }}</span>
+            </li>
+          </ul>
+          <template v-if="preview.partial">
+            <p>Проверка неполная: часть заметок недоступна.</p>
+            <ul v-if="preview.skipped?.length" class="delete-link-list">
+              <li v-for="item in preview.skipped" :key="item.path + item.reason">{{ item.path }} — {{ item.reason }}</li>
+            </ul>
+          </template>
+        </template>
       </template>
-      <p v-else-if="!dialogError">Загрузка состава…</p>
+      <p v-else-if="!dialogError">Проверка состава и ссылок…</p>
       <label class="dialog-check">
-        <input v-model="permanent" type="checkbox" :disabled="working">
+        <input v-model="permanent" type="checkbox" :disabled="working || previewBusy" @change="refreshDeletePreview">
         Удалить безвозвратно <span class="menu-key">Shift+Delete</span>
+      </label>
+      <label v-if="preview && deleteRiskRequired" class="dialog-check delete-risk-check">
+        <input v-model="acceptRisk" type="checkbox" :disabled="working || previewBusy">
+        Согласен с риском: удалить несмотря на ссылки и неполную проверку
       </label>
       <p v-if="dialogError" role="alert">{{ dialogError }}</p>
       <div class="dialog-actions">
+        <button class="button" :disabled="working || previewBusy" @click="refreshDeletePreview">Проверить снова</button>
         <button class="button" :disabled="working" @click="closeDialog">Отмена</button>
-        <button class="button danger" :disabled="working || busyPaths.length > 0 || !preview" @click="confirmDelete">
+        <button
+          class="button danger"
+          :disabled="working || previewBusy || busyPaths.length > 0 || !preview || (deleteRiskRequired && !acceptRisk)"
+          @click="confirmDelete"
+        >
           {{ permanent ? 'Удалить безвозвратно' : 'Удалить в корзину' }}
         </button>
       </div>
     </dialog>
 
     <dialog ref="undoDialog" class="dialog" aria-labelledby="undo-title" @cancel.prevent="declineUndoPrompt">
-      <h2 id="undo-title">{{ undoPrompt?.conflict.kind === 'name' ? 'Исходный путь занят' : undoPrompt?.conflict.kind === 'changed_file' ? 'Файл изменился' : 'Копия изменилась' }}</h2>
+      <h2 id="undo-title">{{ undoPrompt?.conflict.kind === 'name' ? 'Исходный путь занят' : undoPrompt?.conflict.kind === 'delete_risk' ? 'Удаление копии со ссылками' : undoPrompt?.conflict.kind === 'changed_file' ? 'Файл изменился' : 'Копия изменилась' }}</h2>
       <template v-if="undoPrompt?.conflict.kind === 'name'">
         <p>Исходный путь {{ undoPrompt.conflict.path }} уже занят. Восстановить объект под свободным именем?</p>
         <p><strong>{{ undoPrompt.conflict.proposedName }}</strong></p>
+      </template>
+      <template v-else-if="undoPrompt?.conflict.kind === 'delete_risk'">
+        <p>{{ undoPrompt.conflict.message }}</p>
+        <p class="message error" role="alert">
+          <span>На копию есть ссылки или проверка неполная. Ссылок: {{ undoPrompt.preview?.linkCount ?? 0 }}.</span>
+        </p>
+        <ul v-if="undoPrompt.preview?.links?.length" class="delete-link-list">
+          <li v-for="(link, index) in undoPrompt.preview.links" :key="index">
+            <span>{{ link.sourcePath }} · строка {{ link.line }}</span>
+            <span v-if="link.unsaved"> · несохранённая версия</span>
+            <span v-if="link.state === 'ambiguous'"> · неоднозначная цель</span>
+            <span class="hint"> → {{ link.target }}</span>
+          </li>
+        </ul>
+        <template v-if="undoPrompt.preview?.partial">
+          <p>Проверка неполная: часть заметок недоступна.</p>
+          <ul v-if="undoPrompt.preview.skipped?.length" class="delete-link-list">
+            <li v-for="item in undoPrompt.preview.skipped" :key="item.path + item.reason">{{ item.path }} — {{ item.reason }}</li>
+          </ul>
+        </template>
+        <label class="dialog-check delete-risk-check">
+          <input v-model="undoAcceptRisk" type="checkbox" :disabled="undoWorking">
+          Согласен с риском: удалить копию несмотря на ссылки и неполную проверку
+        </label>
       </template>
       <p v-else>{{ undoPrompt?.conflict.message }}</p>
       <p v-if="undoPrompt?.conflict.path" class="hint">{{ undoPrompt.conflict.path }}</p>
       <p v-if="store.error" role="alert">{{ store.error }}</p>
       <div class="dialog-actions">
         <button class="button" :disabled="undoWorking" @click="declineUndoPrompt">{{ undoPrompt?.conflict.kind === 'changed_file' ? 'Закрыть' : 'Отмена' }}</button>
-        <button v-if="undoPrompt?.conflict.kind !== 'changed_file'" class="button primary" :disabled="undoWorking" @click="confirmUndoPrompt">
+        <button
+          v-if="undoPrompt?.conflict.kind !== 'changed_file'" class="button primary"
+          :disabled="undoWorking || (undoPrompt?.conflict.kind === 'delete_risk' && !undoAcceptRisk)"
+          @click="confirmUndoPrompt"
+        >
           {{ undoPrompt?.conflict.kind === 'name' ? 'Восстановить под свободным именем' : 'Удалить копию' }}
         </button>
       </div>

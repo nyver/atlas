@@ -678,9 +678,6 @@ func (s *Service) applyEvents(ctx context.Context, catalogue *store, paths []str
 					return true, nil
 				}
 				item.state = "delete"
-			case entry.Err == nil && document.Kind(relative) == "":
-				s.rememberCommand(relative, nil)
-				continue
 			case entry.Err == nil:
 				snap, err := s.source.Read(ctx, relative)
 				switch {

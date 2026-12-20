@@ -28,6 +28,18 @@ import RefactorDialog from './features/refactor/RefactorDialog.vue'
 import { useRefactor } from './features/refactor/store'
 import TemplateDialog from './features/templates/TemplateDialog.vue'
 import NotesSettings from './features/settings/NotesSettings.vue'
+import AttachmentSettings from './features/settings/AttachmentSettings.vue'
+import {
+  attachmentOperation, attachmentSourceName, chooseAttachmentFiles, importAttachment, markdownAttachmentLink,
+  readFileBase64, resolveVaultPath, type AttachmentSettingsView, type AttachmentUsageView, type AttachmentView,
+} from './features/attachments/api'
+import AttachmentPanel from './features/attachments/AttachmentPanel.vue'
+import AttachmentCard from './features/attachments/AttachmentCard.vue'
+import ImageParamsDialog from './features/editor/ImageParamsDialog.vue'
+import PdfViewer from './features/preview/PdfViewer.vue'
+import {
+  applyImageParams, occurrenceAt, scanImageOccurrences, type ImageOccurrence, type ImageParams,
+} from './features/editor/imageParams'
 import QuickCaptureDialog from './features/capture/QuickCaptureDialog.vue'
 import { acknowledgeCapture, captureCall, openToday as requestOpenToday } from './features/notes/api'
 import atlasIcon from './assets/atlas-icon.png'
@@ -69,10 +81,29 @@ const templateContext = ref<{ sourceText: string; selection: string; parentPath:
 const refactorTitle = ref('Предпросмотр изменений')
 const refactorConfirmLabel = ref('Применить')
 const inspectedImage = ref<vault.Node>()
+const inspectedAttachment = ref<vault.Node>()
+interface ImageParamsFormState {
+  tabKey: string
+  start: number
+  end: number
+  originalText: string
+  editSeq: number
+  baseRevision: string
+  occurrence: ImageOccurrence
+  width: number
+  caption: string
+}
+const imageForm = ref<ImageParamsFormState>()
+const imageFormError = ref('')
+const pdfTarget = ref<{ key: string; node: vault.Node; revision?: string }>()
+const attachmentsPanelOpen = ref(false)
+const attachmentBatch = ref<AttachmentBatch>()
+const tree = useTemplateRef<{ focusPath: (path: string) => void }>('tree')
 const imageEngine = computed(() => inspectedImage.value && visualEngine(inspectedImage.value.path) === 'svg' ? 'svg' : 'image')
 const rendererSettingsOpen = ref(false)
 const autoSaveSettingsOpen = ref(false)
 const notesSettingsOpen = ref(false)
+const attachmentSettingsOpen = ref(false)
 const captureOpen = ref(false)
 const captureSending = ref(false)
 const captureDialog = useTemplateRef('captureDialog')
@@ -111,6 +142,13 @@ watch(() => active.value?.sessionId, id => {
   rendererSettingsOpen.value = false
   autoSaveSettingsOpen.value = false
   notesSettingsOpen.value = false
+  attachmentSettingsOpen.value = false
+  attachmentBatch.value = undefined
+  attachmentsPanelOpen.value = false
+  inspectedAttachment.value = undefined
+  imageForm.value = undefined
+  imageFormError.value = ''
+  pdfTarget.value = undefined
   captureOpen.value = false
   captureSending.value = false
   hotkeySession = id ?? ''
@@ -179,8 +217,8 @@ let hotkeyHandledSeq = 0
 let deferredHotkeyCall: { sessionId: string; seq: number } | undefined
 const hotkeyModalOpen = computed(() => !!modal.value || gitOpen.value || diagnosticsOpen.value ||
   commandsOpen.value || refactorOpen.value || rendererSettingsOpen.value || autoSaveSettingsOpen.value ||
-  notesSettingsOpen.value || templateOpen.value || searchMode.value !== undefined || forgetting.value ||
-  !!assistant.review)
+  notesSettingsOpen.value || attachmentSettingsOpen.value || templateOpen.value || searchMode.value !== undefined || forgetting.value ||
+  !!assistant.review || !!pdfTarget.value || !!imageForm.value || !!attachmentBatch.value?.running)
 
 async function ask(options: Modal) {
   if (completeModal) return 'cancel'
@@ -309,6 +347,8 @@ async function choose(rebind = false, resetProfiles = false) {
     await store.setWorkspace(() => bindings.ChooseVault({ rebind, resetProfiles }), guardWorkspace)
     recoveryOpen.value = recoveryCount.value > 0
     inspectedImage.value = undefined
+    inspectedAttachment.value = undefined
+    attachmentsPanelOpen.value = false
   } catch (reason) {
     if (!(reason instanceof BridgeError)) return
     if (reason.code === 'ROOT_CHANGED') await offerRebind()
@@ -336,6 +376,8 @@ async function openRecent(vaultId: string) {
     await store.setWorkspace(() => bindings.OpenRecent({ vaultId }), guardWorkspace)
     recoveryOpen.value = recoveryCount.value > 0
     inspectedImage.value = undefined
+    inspectedAttachment.value = undefined
+    attachmentsPanelOpen.value = false
   } catch (reason) {
     if (reason instanceof BridgeError && reason.code === 'ROOT_CHANGED') await offerRebind()
   }
@@ -393,6 +435,10 @@ async function closeTab(tab: Tab) {
 async function closeVault(quit = false) {
   await runWorkspaceTransition(async () => {
     try {
+      if (attachmentBatch.value?.running) {
+        notice.value = 'Дождитесь завершения импорта вложений или остановите его.'
+        return
+      }
       if (!(await guardWorkspace())) return
       if (active.value) {
         await store.saveLayout()
@@ -402,6 +448,8 @@ async function closeVault(quit = false) {
       searchMode.value = undefined
       choices.value = []
       inspectedImage.value = undefined
+      inspectedAttachment.value = undefined
+      attachmentsPanelOpen.value = false
       recoveryOpen.value = false
       diagnosticsOpen.value = false
       if (quit) await call(bindings.Quit)
@@ -411,13 +459,27 @@ async function closeVault(quit = false) {
   })
 }
 
+function isPDFPath(path: string) {
+  return /\.pdf$/i.test(path)
+}
+
 async function openNode(node: vault.Node, line = 0, expectedRevision?: string) {
   if (!commitCurrentTable()) return
   overview.value = undefined
-  if (node.kind === 'image') {
+  attachmentsPanelOpen.value = false
+  if (isPDFPath(node.path)) {
+    inspectedImage.value = undefined
+    inspectedAttachment.value = undefined
+    pdfTarget.value = {
+      key: crypto.randomUUID(), node,
+      revision: expectedRevision && /^sha256:[0-9a-f]{64}$/.test(expectedRevision) ? expectedRevision : undefined,
+    }
+  } else if (node.kind === 'image') {
     inspectedImage.value = node
+    inspectedAttachment.value = undefined
   } else if (node.kind === 'note' || node.kind === 'source') {
     inspectedImage.value = undefined
+    inspectedAttachment.value = undefined
     const tab = await store.openFile(node.id, commitCurrentTable)
     if (tab && line > 0 && current.value?.key === tab.key) {
       if (expectedRevision !== undefined && tab.dirty) notice.value = 'Сохраните правки, чтобы перейти к строке сохранённой версии.'
@@ -425,8 +487,174 @@ async function openNode(node: vault.Node, line = 0, expectedRevision?: string) {
       else await goToLine(line)
     }
   } else {
-    notice.value = 'Для этого формата доступно только имя в дереве.'
+    inspectedImage.value = undefined
+    inspectedAttachment.value = node
+    notice.value = ''
   }
+}
+
+function showAttachmentPanel() {
+  if (!active.value) return
+  overview.value = undefined
+  inspectedImage.value = undefined
+  inspectedAttachment.value = undefined
+  recoveryOpen.value = false
+  attachmentsPanelOpen.value = true
+}
+
+async function openAttachmentPath(path: string) {
+  const ref = store.sessionRef()
+  try {
+    const node = await resolveVaultPath(ref.sessionId, path)
+    if (ref.sessionId !== active.value?.sessionId) return
+    await openNode(node)
+  } catch (reason) {
+    if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+  }
+}
+
+async function openAttachmentUsage(usage: AttachmentUsageView) {
+  const ref = store.sessionRef()
+  try {
+    if (usage.unsaved) {
+      if (!commitCurrentTable()) return
+      const tab = tabs.value.find(candidate => usage.tabId
+        ? candidate.key === usage.tabId
+        : candidate.path.toLowerCase() === usage.sourcePath.toLowerCase() && candidate.dirty)
+      if (!tab || tab.path.toLowerCase() !== usage.sourcePath.toLowerCase() || tab.missing) {
+        notice.value = 'Открытая версия заметки недоступна. Повторите проверку.'
+        return
+      }
+      if ((usage.tabId && tab.key !== usage.tabId) ||
+        (usage.editSeq !== undefined && tab.editSeq !== usage.editSeq) || !tab.dirty) {
+        notice.value = 'Версия буфера изменилась. Повторите проверку.'
+        return
+      }
+      attachmentsPanelOpen.value = false
+      inspectedImage.value = undefined
+      inspectedAttachment.value = undefined
+      overview.value = undefined
+      activeKey.value = tab.key
+      if (tab.mode !== 'live') tab.mode = 'edit'
+      await nextTick()
+      if (ref.sessionId !== active.value?.sessionId || current.value?.key !== tab.key) return
+      editor.value?.reveal(usage.line)
+      return
+    }
+    const node = await resolveVaultPath(ref.sessionId, usage.sourcePath)
+    if (ref.sessionId !== active.value?.sessionId) return
+    await openReference(node.id, usage.sourceRevision, usage.line)
+  } catch (reason) {
+    if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+  }
+}
+
+function openImageParams(occurrence: ImageOccurrence) {
+  const tab = current.value
+  if (!tab || tab.base.readOnly || gitSettings.value?.readOnly || tab.missing || !isMarkdown(tab.path)) return
+  if (!commitCurrentTable()) return
+  const source = store.text(tab)
+  const fresh = scanImageOccurrences(source).find(item => item.start === occurrence.start &&
+    item.end === occurrence.end && item.linkRaw === occurrence.linkRaw)
+  if (!fresh) {
+    notice.value = 'Вставка изображения изменилась. Выберите её заново.'
+    return
+  }
+  imageFormError.value = ''
+  imageForm.value = {
+    tabKey: tab.key, start: fresh.start, end: fresh.end, originalText: source.slice(fresh.start, fresh.end),
+    editSeq: tab.editSeq, baseRevision: tab.base.revision, occurrence: fresh,
+    width: fresh.width, caption: fresh.caption,
+  }
+}
+
+function openImageParamsAtSelection() {
+  const tab = current.value
+  if (!tab || tab.base.readOnly || gitSettings.value?.readOnly || tab.missing || !isMarkdown(tab.path)) return
+  const source = store.text(tab)
+  const selection = store.state(tab)?.selection.main
+  const occurrence = occurrenceAt(source, selection?.from ?? 0, selection?.to ?? (selection?.from ?? 0))
+  if (!occurrence) {
+    notice.value = 'Установите курсор на локальное изображение в тексте заметки.'
+    return
+  }
+  openImageParams(occurrence)
+}
+
+function openImageParamsFromPreview(order: number) {
+  const tab = current.value
+  if (!tab || tab.base.readOnly || gitSettings.value?.readOnly || tab.missing || !isMarkdown(tab.path)) return
+  const occurrence = scanImageOccurrences(store.text(tab))[order]
+  if (!occurrence) {
+    notice.value = 'Вставка изображения недоступна для правки.'
+    return
+  }
+  openImageParams(occurrence)
+}
+
+function applyImageParamsForm(params: ImageParams) {
+  const form = imageForm.value
+  if (!form) return
+  const tab = tabs.value.find(candidate => candidate.key === form.tabKey)
+  if (!tab || tab.fileId === '') {
+    imageFormError.value = 'Вкладка заметки закрыта. Параметры не применены.'
+    return
+  }
+  const source = store.text(tab)
+  if (tab.editSeq !== form.editSeq || tab.base.revision !== form.baseRevision) {
+    imageFormError.value = 'Исходная вставка или буфер изменились. Закройте форму и выберите изображение заново.'
+    return
+  }
+  if (source.slice(form.start, form.end) !== form.originalText) {
+    imageFormError.value = 'Исходная вставка изображения изменилась. Закройте форму и выберите изображение заново.'
+    return
+  }
+  let change: { start: number; end: number; replacement: string }
+  try {
+    change = applyImageParams(source, form.occurrence, params)
+  } catch (reason) {
+    imageFormError.value = reason instanceof Error ? reason.message : 'Не удалось изменить параметры изображения.'
+    return
+  }
+  if (!store.replaceRange(tab, change.start, change.end, change.replacement)) {
+    imageFormError.value = 'Заметка недоступна для правки. Параметры не применены.'
+    return
+  }
+  imageForm.value = undefined
+  imageFormError.value = ''
+  notice.value = 'Параметры изображения обновлены.'
+}
+
+function closeImageParams() {
+  imageForm.value = undefined
+  imageFormError.value = ''
+}
+
+async function revealAttachmentInTree(path: string) {
+  const workspace = active.value
+  if (!workspace) return
+  const segments = path.split('/')
+  if (segments.length < 2) {
+    selectedFolder.value = workspace.rootId
+    await nextTick()
+    tree.value?.focusPath(path)
+    return
+  }
+  let folderId = workspace.rootId
+  let currentPath = ''
+  for (const segment of segments.slice(0, -1)) {
+    currentPath = currentPath ? currentPath + '/' + segment : segment
+    await store.loadFolder(folderId)
+    const folder = folders.value[folderId]
+    const child = folder?.items.find(item => item.kind === 'directory' && item.path.toLowerCase() === currentPath.toLowerCase())
+    if (!child) return
+    folder.expanded = true
+    await store.loadFolder(child.id)
+    folderId = child.id
+  }
+  selectedFolder.value = folderId
+  await nextTick()
+  tree.value?.focusPath(path)
 }
 
 function closeGraph() {
@@ -825,9 +1053,10 @@ async function importImage(file?: File) {
     return
   }
   const ref = store.sessionRef()
+  const folder = store.attachmentSettings?.settings.folder ?? '98 Вложения'
   if (await ask({
     title: 'Вставить изображение',
-    message: 'Атлас сохранит изображение в папке «98 Вложения» и вставит ссылку в заметку.',
+    message: `Атлас сохранит изображение в папке «${folder}» и вставит ссылку в заметку.`,
     primary: file ? 'Вставить' : 'Выбрать файл',
   }) !== 'primary') return
   try {
@@ -859,6 +1088,397 @@ function readBase64(file: File): Promise<string> {
     reader.onerror = () => reject(reader.error)
     reader.readAsDataURL(file)
   })
+}
+
+type AttachmentPlacement = number | { from: number; to: number }
+type AttachmentItemStatus = 'pending' | 'importing' | 'done' | 'failed' | 'uncertain' | 'stopped'
+
+interface AttachmentBatchItem {
+  id: string
+  operationId: string
+  name: string
+  size: number
+  source: 'file' | 'picked'
+  file?: File
+  pickedId?: string
+  sourceName?: string
+  status: AttachmentItemStatus
+  error?: string
+  attachment?: AttachmentView
+}
+
+interface AttachmentBatch {
+  id: string
+  sessionId: string
+  tabKey: string
+  fileId: string
+  notePath: string
+  baseRevision: string
+  editSeq: number
+  placement: AttachmentPlacement
+  items: AttachmentBatchItem[]
+  running: boolean
+  stopped: boolean
+  needsRecovery: boolean
+  recoveryReason: string
+  linksRecovered: string[]
+  recoveryNotePath: string
+  inserted: boolean
+}
+
+interface AttachmentImportContext {
+  sessionId: string
+  tabKey: string
+  fileId: string
+  notePath: string
+  baseRevision: string
+  editSeq: number
+  placement: AttachmentPlacement
+}
+
+interface AttachmentSeed {
+  name: string
+  size: number
+  file?: File
+  pickedId?: string
+  sourceName?: string
+}
+
+function captureAttachmentContext(tab: Tab, placement: AttachmentPlacement): AttachmentImportContext {
+  return {
+    sessionId: active.value?.sessionId ?? '',
+    tabKey: tab.key,
+    fileId: tab.fileId,
+    notePath: tab.path,
+    baseRevision: tab.base.revision,
+    editSeq: tab.editSeq,
+    placement,
+  }
+}
+
+function attachmentSelectionPlacement(tab: Tab): { from: number; to: number } {
+  const selection = store.state(tab)?.selection.main
+  return { from: selection?.from ?? 0, to: selection?.to ?? 0 }
+}
+
+function attachmentStatusLabel(status: AttachmentItemStatus) {
+  switch (status) {
+    case 'pending': return 'Ожидает'
+    case 'importing': return 'Копирование…'
+    case 'done': return 'Вложено'
+    case 'failed': return 'Ошибка'
+    case 'uncertain': return 'Не подтверждено'
+    case 'stopped': return 'Остановлено'
+  }
+}
+
+function attachmentSourcePayload(item: AttachmentBatchItem): Promise<{ base64?: string; sourceName?: string; pickedId?: string }> {
+  if (item.source === 'picked' && item.pickedId) return Promise.resolve({ pickedId: item.pickedId })
+  if (!item.file) return Promise.reject(new BridgeError('INVALID_OPERATION', 'Исходный файл больше недоступен.', false))
+  if (item.file.size > 25 * 1024 * 1024) {
+    return Promise.reject(new BridgeError('LIMIT', 'Файл больше 25 МиБ.', false))
+  }
+  return readFileBase64(item.file).then(base64 => ({ base64, sourceName: item.sourceName ?? '' }))
+}
+
+async function importAttachmentItem(batch: AttachmentBatch, item: AttachmentBatchItem): Promise<AttachmentView | undefined> {
+  const payload = await attachmentSourcePayload(item)
+  if (attachmentBatch.value !== batch || active.value?.sessionId !== batch.sessionId) return undefined
+  try {
+    return await importAttachment({
+      sessionId: batch.sessionId, fromId: batch.fileId, operationId: item.operationId,
+      expectedNoteRevision: batch.baseRevision, confirmed: true, ...payload,
+    })
+  } catch (reason) {
+    if (!(reason instanceof BridgeError) || reason.code !== 'BRIDGE_UNAVAILABLE') throw reason
+  }
+  // The reply was lost. Ask the backend for the confirmed operation result
+  // before doing anything else; never blindly repeat the copy.
+  try {
+    const operation = await attachmentOperation(batch.sessionId, item.operationId)
+    if (attachmentBatch.value !== batch || active.value?.sessionId !== batch.sessionId) return undefined
+    if (operation.status === 'saved') {
+      if (operation.attachment) return operation.attachment
+      item.status = 'uncertain'
+      item.error = 'Результат импорта не подтверждён. Проверьте файл перед повтором.'
+      batch.stopped = true
+      batch.needsRecovery = true
+      return undefined
+    }
+    if (operation.status === 'failed') {
+      throw new BridgeError('ATTACHMENT_FAILED', 'Импорт файла не подтверждён. Повторите попытку.', true)
+    }
+    item.status = 'uncertain'
+    item.error = operation.status === 'uncertain'
+      ? 'Результат импорта не подтверждён. Проверьте файл перед повтором.'
+      : 'Результат импорта неизвестен. Проверьте файл перед повтором.'
+    batch.stopped = true
+    batch.needsRecovery = true
+    return undefined
+  } catch (statusReason) {
+    if (statusReason instanceof BridgeError && statusReason.code === 'ATTACHMENT_FAILED') throw statusReason
+    if (attachmentBatch.value !== batch || active.value?.sessionId !== batch.sessionId) return undefined
+    // If even the status request is unavailable, the outcome is uncertain:
+    // stop the batch and require checking the file instead of writing again.
+    item.status = 'uncertain'
+    item.error = statusReason instanceof BridgeError && statusReason.code === 'ATTACHMENT_FAILED'
+      ? statusReason.message
+      : 'Связь прервалась. Результат импорта неизвестен — проверьте файл перед повтором.'
+    batch.stopped = true
+    batch.needsRecovery = true
+    return undefined
+  }
+}
+
+async function beginAttachmentBatch(context: AttachmentImportContext, seeds: AttachmentSeed[], placement: AttachmentPlacement) {
+  if (!seeds.length) return
+  if (!active.value || active.value.sessionId !== context.sessionId) return
+  if (attachmentBatch.value?.running) {
+    notice.value = 'Дождитесь завершения импорта вложений или остановите его.'
+    return
+  }
+  const folder = store.attachmentSettings?.settings.folder ?? '98 Вложения'
+  const template = store.attachmentSettings?.settings.template ?? '{date}-{id}'
+  const summary = `Файлы будут скопированы в папку «${folder}» (шаблон «${template}»):\n` +
+    seeds.map((seed, index) => `${index + 1}. ${seed.name}`).join('\n')
+  const choice = await ask({
+    title: 'Вложить файлы', message: summary, primary: 'Вложить',
+  })
+  if (choice !== 'primary') return
+  if (!active.value || active.value.sessionId !== context.sessionId) return
+  const batch: AttachmentBatch = {
+    id: crypto.randomUUID(), ...context, placement,
+    items: seeds.map(seed => ({
+      id: crypto.randomUUID(), operationId: crypto.randomUUID(), name: seed.name, size: seed.size,
+      source: seed.pickedId ? 'picked' : 'file', file: seed.file, pickedId: seed.pickedId, sourceName: seed.sourceName,
+      status: 'pending',
+    })),
+    running: true, stopped: false, needsRecovery: false, recoveryReason: '', linksRecovered: [], recoveryNotePath: '', inserted: false,
+  }
+  attachmentBatch.value = batch
+  // Ref wraps the batch in a reactive proxy; continue with that same instance
+  // so identity checks inside the runner and render state updates agree.
+  if (attachmentBatch.value) void runAttachmentBatch(attachmentBatch.value)
+}
+
+async function startPickedImport() {
+  if (gitSettings.value?.readOnly) return
+  const tab = current.value
+  if (!tab || tab.base.readOnly || tab.missing || !isMarkdown(tab.path)) return
+  if (tab.pendingCell) {
+    notice.value = 'Подтвердите или отмените правку ячейки перед вложением.'
+    return
+  }
+  const context = captureAttachmentContext(tab, attachmentSelectionPlacement(tab))
+  const ref = store.sessionRef()
+  try {
+    const picked = await chooseAttachmentFiles(ref.sessionId)
+    if (ref.sessionId !== active.value?.sessionId || picked.cancelled || !picked.items.length) return
+    await beginAttachmentBatch(context, picked.items.map(item => ({
+      name: item.name, size: item.size, pickedId: item.id,
+    })), context.placement)
+  } catch (reason) {
+    if (ref.sessionId === active.value?.sessionId) error.value = explanation(reason)
+  }
+}
+
+async function startDroppedImport(files: File[], placement: AttachmentPlacement) {
+  if (gitSettings.value?.readOnly) return
+  const tab = current.value
+  if (!tab || tab.base.readOnly || tab.missing || !isMarkdown(tab.path) || !files.length) return
+  if (tab.pendingCell) {
+    notice.value = 'Подтвердите или отмените правку ячейки перед вложением.'
+    return
+  }
+  const context = captureAttachmentContext(tab, placement)
+  await beginAttachmentBatch(context, files.map(file => {
+    const sourceName = attachmentSourceName(file)
+    return { name: file.name || sourceName || 'clipboard', size: file.size, file, sourceName }
+  }), placement)
+}
+
+function pasteAttachments(files: File[], range: { from: number; to: number }) {
+  void startDroppedImport(files, { from: range.from, to: range.to })
+}
+
+function dropAttachments(files: File[], position: number) {
+  void startDroppedImport(files, position)
+}
+
+function attachmentResultItems(batch: AttachmentBatch) {
+  return batch.items.filter(item => item.status === 'done' && item.attachment)
+}
+
+function recoveryReferencePath(batch: AttachmentBatch) {
+  const tab = current.value
+  return tab && isMarkdown(tab.path) ? tab.path : batch.notePath
+}
+
+function collectAttachmentRecoveryLinks(batch: AttachmentBatch) {
+  const fromPath = recoveryReferencePath(batch)
+  batch.recoveryNotePath = fromPath
+  batch.linksRecovered = attachmentResultItems(batch).map(item => markdownAttachmentLink(item.attachment!, fromPath))
+  return batch.linksRecovered
+}
+
+function getRecoveredAttachmentLinks() {
+  const batch = attachmentBatch.value
+  if (!batch) return
+  collectAttachmentRecoveryLinks(batch)
+  notice.value = `Ссылки рассчитаны относительно «${batch.recoveryNotePath}».`
+}
+
+async function insertRecoveredAttachmentLinks() {
+  const batch = attachmentBatch.value
+  if (!batch || batch.running) return
+  const tab = current.value
+  if (!tab || tab.base.readOnly || gitSettings.value?.readOnly || tab.missing || !isMarkdown(tab.path)) {
+    notice.value = 'Откройте доступную для правки Markdown-заметку.'
+    return
+  }
+  if (!commitCurrentTable()) return
+  const links = attachmentResultItems(batch).map(item => markdownAttachmentLink(item.attachment!, tab.path))
+  if (!links.length) return
+  if (tab.mode === 'read') tab.mode = 'edit'
+  await nextTick()
+  if (attachmentBatch.value !== batch || current.value?.key !== tab.key) return
+  if (!editor.value?.insertLinks(links)) {
+    notice.value = 'Редактор недоступен для вставки ссылок.'
+    return
+  }
+  batch.linksRecovered = links
+  batch.recoveryNotePath = tab.path
+  batch.recoveryReason = 'Ссылки вставлены в текущую заметку.'
+  notice.value = `Ссылки вставлены в «${tab.path}».`
+}
+
+async function finalizeAttachmentBatch(batch: AttachmentBatch) {
+  if (attachmentBatch.value !== batch || active.value?.sessionId !== batch.sessionId) return
+  const doneItems = attachmentResultItems(batch)
+  const failed = batch.items.find(item => item.status === 'failed')
+  if (failed?.error) error.value = failed.error
+  if (!doneItems.length) {
+    batch.running = false
+    if (!failed && batch.stopped) notice.value = 'Импорт вложений остановлен.'
+    return
+  }
+  // Published files also belong in the tree when the editor needs recovery.
+  void store.reloadFolders(doneItems.map(item => item.attachment!.path))
+  const links = doneItems.map(item => markdownAttachmentLink(item.attachment!, batch.notePath))
+  const tab = tabs.value.find(candidate => candidate.key === batch.tabKey)
+  const activeTab = current.value
+  let contextValid = !batch.stopped && !batch.needsRecovery && !!tab && activeTab?.key === batch.tabKey &&
+    tab.fileId === batch.fileId && tab.path === batch.notePath && tab.base.revision === batch.baseRevision &&
+    tab.editSeq === batch.editSeq && !tab.pendingCell && !tab.base.readOnly && !gitSettings.value?.readOnly &&
+    !tab.missing && isMarkdown(tab.path)
+  let recoveryReason = batch.recoveryReason
+  if (!contextValid || !recoveryReason) {
+    if (tab && !tab.pendingCell && tab.base.revision === batch.baseRevision && tab.editSeq === batch.editSeq && contextValid) {
+      const text = store.text(tab)
+      const clamp = (value: number) => Math.max(0, Math.min(text.length, Math.trunc(value)))
+      const from = typeof batch.placement === 'number' ? clamp(batch.placement) : clamp(batch.placement.from)
+      const to = typeof batch.placement === 'number' ? clamp(batch.placement) : clamp(batch.placement.to)
+      const insert = links.join('\n')
+      if (text.length - (Math.abs(to - from)) + insert.length > 5 * 1024 * 1024) {
+        contextValid = false
+        recoveryReason = 'Превышен лимит текста заметки. Созданные файлы сохранены — получите ссылки отдельно.'
+      } else if (tab.mode === 'read') {
+        tab.mode = 'edit'
+      }
+      if (contextValid) {
+        await nextTick()
+        if (attachmentBatch.value !== batch || active.value?.sessionId !== batch.sessionId) return
+        if (current.value?.key !== batch.tabKey || tab.editSeq !== batch.editSeq ||
+          tab.base.revision !== batch.baseRevision || tab.pendingCell || !editor.value) {
+          recoveryReason = 'Заметка или буфер изменились во время импорта. Созданные файлы сохранены — получите ссылки заново.'
+        } else if (!editor.value.insertLinks(links, batch.placement)) {
+          recoveryReason = 'Редактор недоступен для вставки ссылок.'
+        } else {
+          batch.inserted = true
+        }
+      }
+    }
+  }
+  if (!batch.inserted) {
+    if (!recoveryReason) {
+      if (!tab || activeTab?.key !== batch.tabKey) {
+        recoveryReason = 'Активная вкладка изменилась. Созданные файлы сохранены — получите ссылки для текущей заметки.'
+      } else if (tab.pendingCell) {
+        recoveryReason = 'В таблице есть незавершённая правка ячейки. Созданные файлы сохранены — получите ссылки заново.'
+      } else if (tab.base.revision !== batch.baseRevision || tab.editSeq !== batch.editSeq) {
+        recoveryReason = 'Заметка или буфер изменились во время импорта. Созданные файлы сохранены — получите ссылки заново.'
+      } else if (tab.base.readOnly || gitSettings.value?.readOnly || tab.missing) {
+        recoveryReason = 'Заметка доступна только для чтения. Созданные файлы сохранены — получите ссылки в доступной заметке.'
+      } else {
+        recoveryReason = 'Результат нельзя вставить автоматически. Созданные файлы сохранены — получите ссылки заново.'
+      }
+    }
+    batch.needsRecovery = true
+    batch.recoveryReason = recoveryReason
+  } else {
+    batch.needsRecovery = false
+    batch.recoveryReason = ''
+    notice.value = failed
+      ? `Вложено файлов: ${doneItems.length}. Не вложено: ${batch.items.filter(item => !['done', 'stopped'].includes(item.status)).length}.`
+      : `Вложено файлов: ${doneItems.length}.`
+  }
+  batch.running = false
+}
+
+async function runAttachmentBatch(batch: AttachmentBatch) {
+  if (attachmentBatch.value !== batch) return
+  batch.running = true
+  try {
+    for (const item of batch.items) {
+      if (attachmentBatch.value !== batch || active.value?.sessionId !== batch.sessionId) return
+      if (item.status !== 'pending') continue
+      if (batch.stopped) {
+        item.status = 'stopped'
+        continue
+      }
+      item.status = 'importing'
+      item.error = undefined
+      try {
+        const attachment = await importAttachmentItem(batch, item)
+        if (attachmentBatch.value !== batch || active.value?.sessionId !== batch.sessionId) return
+        if (attachment) {
+          item.attachment = attachment
+          item.status = 'done'
+        } else if (item.status === 'importing') {
+          item.status = 'failed'
+          item.error = 'Файл не вложен.'
+        }
+      } catch (reason) {
+        if (attachmentBatch.value !== batch || active.value?.sessionId !== batch.sessionId) return
+        item.status = 'failed'
+        item.error = explanation(reason)
+      }
+    }
+    if (attachmentBatch.value !== batch || active.value?.sessionId !== batch.sessionId) return
+    for (const item of batch.items) {
+      if (item.status === 'pending') item.status = 'stopped'
+    }
+    await finalizeAttachmentBatch(batch)
+  } finally {
+    batch.running = false
+    if (attachmentBatch.value === batch && active.value?.sessionId !== batch.sessionId) attachmentBatch.value = undefined
+  }
+}
+
+function stopAttachmentImport() {
+  const batch = attachmentBatch.value
+  if (!batch?.running || batch.stopped) return
+  batch.stopped = true
+  notice.value = 'Импорт остановится после текущего файла.'
+}
+
+function closeAttachmentBatch() {
+  if (attachmentBatch.value?.running) return
+  attachmentBatch.value = undefined
+}
+
+function attachmentSettingsSaved(view: AttachmentSettingsView) {
+  store.applyAttachmentSettings(view)
 }
 
 async function removeDraft(entry: vault.DraftEntry) {
@@ -901,6 +1521,8 @@ function setMode(mode: Tab['mode']) {
   if (!(mode === 'live' && !editor.value && tab.pendingCell) && !commitCurrentTable()) return
   overview.value = undefined
   inspectedImage.value = undefined
+  inspectedAttachment.value = undefined
+  attachmentsPanelOpen.value = false
   tab.mode = mode
   if (mode !== 'read') void nextTick(() => {
     if (current.value?.key === tab.key && documentMode.value === mode) editor.value?.focus()
@@ -925,16 +1547,25 @@ function selectTab(tab: Tab) {
   if (!commitCurrentTable()) return
   activeKey.value = tab.key
   inspectedImage.value = undefined
+  inspectedAttachment.value = undefined
+  attachmentsPanelOpen.value = false
   overview.value = undefined
 }
 
 function showOverview(kind: 'graph' | 'tags') {
-  if (commitCurrentTable()) overview.value = kind
+  if (!commitCurrentTable()) return
+  if (!overview.value) {
+    inspectedAttachment.value = undefined
+    attachmentsPanelOpen.value = false
+  }
+  overview.value = kind
 }
 
 function toggleRecovery() {
   if (!commitCurrentTable()) return
   overview.value = undefined
+  inspectedAttachment.value = undefined
+  attachmentsPanelOpen.value = false
   recoveryOpen.value = !recoveryOpen.value
   if (recoveryOpen.value) void store.loadRecovery()
 }
@@ -1115,6 +1746,8 @@ onBeforeUnmount(() => {
         <button v-if="active" class="ghost open-today-toggle" @click="openToday">Открыть сегодня</button>
         <button v-if="active" class="ghost capture-toggle" @click="openCapture">Быстрый захват</button>
         <button v-if="active" class="ghost notes-settings-toggle" @click="notesSettingsOpen = true">Заметки</button>
+        <button v-if="active" class="ghost attachment-settings-toggle" @click="attachmentSettingsOpen = true">Настройки вложений</button>
+        <button v-if="active" class="ghost attachments-toggle" aria-label="Вложения" @click="showAttachmentPanel">Вложения</button>
         <button v-if="active" class="ghost" @click="autoSaveSettingsOpen = true">Настройки</button>
         <button v-if="active" class="ghost" @click="rendererSettingsOpen = true">Рендереры</button>
         <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="toggleRecovery">
@@ -1171,7 +1804,7 @@ onBeforeUnmount(() => {
           <button class="ghost" @click="create(true)">+ Папка</button>
           <button class="ghost" aria-label="Обновить папку" @click="store.loadFolder(selectedFolder)">↻</button>
         </div>
-        <WorkspaceTree @open="openNode" />
+        <WorkspaceTree ref="tree" @open="openNode" />
       </aside>
       <div
         v-if="explorerOpen" class="sidebar-resizer" role="separator" aria-label="Ширина дерева"
@@ -1203,6 +1836,36 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <section v-if="attachmentBatch" class="attachment-results" role="region" aria-label="Результаты вложений">
+          <div class="section-title">
+            <h2>Вложения</h2>
+            <button class="ghost" :disabled="attachmentBatch.running" @click="closeAttachmentBatch">Закрыть</button>
+          </div>
+          <p v-if="attachmentBatch.running" role="status">
+            Копирование файлов…
+            <button type="button" class="link-button" :disabled="attachmentBatch.stopped" @click="stopAttachmentImport">Остановить импорт</button>
+          </p>
+          <p v-if="attachmentBatch.needsRecovery" class="message" role="status">
+            <span>{{ attachmentBatch.recoveryReason }}</span>
+            <button type="button" class="link-button" @click="getRecoveredAttachmentLinks">Получить ссылки</button>
+            <button type="button" class="link-button" @click="insertRecoveredAttachmentLinks">Вставить ссылки</button>
+          </p>
+          <ul class="attachment-result-list">
+            <li v-for="item in attachmentBatch.items" :key="item.id" class="attachment-result-item" :data-status="item.status">
+              <strong>{{ item.name }}</strong>
+              <span class="attachment-status">{{ attachmentStatusLabel(item.status) }}</span>
+              <span v-if="item.attachment" class="attachment-path">{{ item.attachment.path }}</span>
+              <span v-if="item.error" class="attachment-item-error" role="alert">{{ item.error }}</span>
+            </li>
+          </ul>
+          <div v-if="attachmentBatch.linksRecovered.length" class="attachment-recovered">
+            <p>Ссылки для заметки «{{ attachmentBatch.recoveryNotePath }}»:</p>
+            <ul>
+              <li v-for="(link, index) in attachmentBatch.linksRecovered" :key="index"><code>{{ link }}</code></li>
+            </ul>
+          </div>
+        </section>
+
         <GraphView
           v-if="overview === 'graph'" :key="active.sessionId" :session-id="active.sessionId"
           :generation="indexStatus?.generation ?? 0" :index-key="overviewIndexKey" :updating="indexStatus?.running ?? false"
@@ -1212,6 +1875,11 @@ onBeforeUnmount(() => {
           v-else-if="overview === 'tags'" :key="active.sessionId" :session-id="active.sessionId"
           :generation="indexStatus?.generation ?? 0" :index-key="overviewIndexKey" :updating="indexStatus?.running ?? false"
           @close="closeTags" @tag="searchTag"
+        />
+        <AttachmentPanel
+          v-else-if="attachmentsPanelOpen" :key="active.sessionId" :session-id="active.sessionId"
+          @close="attachmentsPanelOpen = false" @open-file="openAttachmentPath" @open-usage="openAttachmentUsage"
+          @settings="attachmentSettingsOpen = true"
         />
         <section v-else-if="recoveryOpen" class="recovery">
           <div class="section-title"><h2>Восстановление</h2><button class="ghost" @click="recoveryOpen = false">Закрыть</button></div>
@@ -1240,6 +1908,10 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
+        <AttachmentCard
+          v-else-if="inspectedAttachment" :node="inspectedAttachment"
+          @close="inspectedAttachment = undefined" @reveal="revealAttachmentInTree"
+        />
         <section v-else-if="inspectedImage" class="standalone-image">
           <div class="document-toolbar"><span>{{ inspectedImage.name }}</span><button class="ghost" @click="inspectedImage = undefined">Закрыть</button></div>
           <div class="image-area">
@@ -1264,6 +1936,8 @@ onBeforeUnmount(() => {
               </div>
               <button v-else-if="current.mode !== 'read'" class="ghost" @click="setMode('read')">Чтение</button>
               <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost attachment-button" @click="importImage()">Вставить изображение</button>
+              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost attachment-files-button" @click="startPickedImport">Вложить файлы</button>
+              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost image-params-button" @click="openImageParamsAtSelection">Параметры изображения</button>
               <button v-if="documentMode === 'live' && !current.base.readOnly && !gitSettings?.readOnly" type="button" class="ghost" @click="editor?.createTable()">Вставить таблицу</button>
               <button
                 v-if="!current.base.readOnly && !gitSettings?.readOnly" class="button primary" title="Ctrl+S"
@@ -1316,9 +1990,11 @@ onBeforeUnmount(() => {
               :session-id="active.sessionId" :file-id="current.fileId" :revision="current.base.revision"
               :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
               :pending-cell="current.pendingCell"
+              :attachments="isMarkdown(current.path) && !current.base.readOnly && !gitSettings?.readOnly"
               @update="updateSource" @pending="updatePendingCell" @message="notice = $event"
               @position="(key, scroll) => store.rememberScroll(key, 'editorScroll', scroll)"
-              @paste-image="importImage" @link="follow" @settings="rendererSettingsOpen = true"
+              @paste-files="pasteAttachments" @drop-files="dropAttachments"
+              @link="follow" @settings="rendererSettingsOpen = true"
             />
             <div v-if="showPreview && currentDiagram" class="preview-scroll">
               <article class="document">
@@ -1337,7 +2013,7 @@ onBeforeUnmount(() => {
               :revision="current.base.revision" :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
               @position="(key, scroll) => store.rememberScroll(key, 'previewScroll', scroll)"
               @link="follow" @source-line="line => goToLine(line, false)" @open-resource="openNode"
-              @settings="rendererSettingsOpen = true"
+              @select-image="openImageParamsFromPreview" @settings="rendererSettingsOpen = true"
             />
           </div>
           <NoteLinks
@@ -1394,6 +2070,20 @@ onBeforeUnmount(() => {
     <NotesSettings
       v-if="active && notesSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
       @close="notesSettingsOpen = false" @saved="notesSettingsSaved"
+    />
+    <AttachmentSettings
+      v-if="active && attachmentSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
+      @close="attachmentSettingsOpen = false" @saved="attachmentSettingsSaved"
+    />
+    <ImageParamsDialog
+      v-if="imageForm" :key="imageForm.tabKey + ':' + imageForm.start"
+      :initial-width="imageForm.width" :initial-caption="imageForm.caption" :error="imageFormError"
+      @close="closeImageParams" @apply="applyImageParamsForm"
+    />
+    <PdfViewer
+      v-if="pdfTarget && active" :key="pdfTarget.key" :session-id="active.sessionId"
+      :file-id="pdfTarget.node.id" :path="pdfTarget.node.path" :revision="pdfTarget.revision"
+      @close="pdfTarget = undefined"
     />
     <QuickCaptureDialog
       v-if="active && captureOpen" ref="captureDialog" :key="active.sessionId"

@@ -6,12 +6,17 @@ import (
 
 type NodeRequest struct {
 	SessionRef
-	NodeID string `json:"nodeId"`
+	NodeID    string                 `json:"nodeId"`
+	Permanent bool                   `json:"permanent,omitempty"`
+	Buffers   []vault.OpenNoteBuffer `json:"buffers,omitempty"`
 }
 
 type DeleteNodeRequest struct {
 	SessionRef
 	vault.DeleteInput
+	PlanID     string                 `json:"planId,omitempty"`
+	AcceptRisk bool                   `json:"acceptRisk,omitempty"`
+	Buffers    []vault.OpenNoteBuffer `json:"buffers,omitempty"`
 }
 
 type RenameNodeRequest struct {
@@ -46,7 +51,9 @@ type UndoOperationRequest struct {
 
 func (a *App) DeletePreview(req NodeRequest) Result[vault.DeletePreview] {
 	return within(a, req.SessionRef, func(s *active) (vault.DeletePreview, error) {
-		return s.vault.DeletePreview(req.NodeID)
+		return s.vault.DeletePreviewWith(s.ctx, vault.DeletePreviewInput{
+			NodeID: req.NodeID, Permanent: req.Permanent, Buffers: req.Buffers,
+		})
 	})
 }
 
@@ -56,7 +63,10 @@ func (a *App) DeleteNode(req DeleteNodeRequest) Result[vault.DeleteReport] {
 			return vault.DeleteReport{}, err
 		}
 		node, nodeErr := s.vault.Registered(req.NodeID)
-		report, err := s.vault.Delete(s.ctx, req.DeleteInput)
+		report, err := s.vault.DeleteConfirmed(s.ctx, vault.DeleteConfirmedInput{
+			DeleteInput: req.DeleteInput, PlanID: req.PlanID, AcceptRisk: req.AcceptRisk, Buffers: req.Buffers,
+		})
+		s.invalidateAttachmentScanLocked()
 		if nodeErr == nil {
 			if s.index != nil {
 				s.index.Notify(node.Path)
@@ -76,6 +86,7 @@ func (a *App) RenameNode(req RenameNodeRequest) Result[vault.MoveResult] {
 		}
 		node, nodeErr := s.vault.Registered(req.NodeID)
 		result, err := s.vault.Rename(s.ctx, req.RenameInput)
+		s.invalidateAttachmentScanLocked()
 		if nodeErr == nil {
 			a.notifyMove(s, node.Path, result, err)
 			if err == nil {
@@ -94,6 +105,7 @@ func (a *App) MoveNode(req MoveNodeRequest) Result[vault.MoveResult] {
 		}
 		node, nodeErr := s.vault.Registered(req.NodeID)
 		result, err := s.vault.Move(s.ctx, req.MoveInput)
+		s.invalidateAttachmentScanLocked()
 		if nodeErr == nil {
 			a.notifyMove(s, node.Path, result, err)
 			if err == nil {
@@ -111,6 +123,7 @@ func (a *App) CopyNode(req CopyNodeRequest) Result[vault.CopyResult] {
 			return vault.CopyResult{}, err
 		}
 		result, err := s.vault.Copy(s.ctx, req.CopyInput)
+		s.invalidateAttachmentScanLocked()
 		if err == nil {
 			if s.index != nil {
 				s.index.Notify(result.Node.Path)
@@ -127,6 +140,7 @@ func (a *App) DuplicateNode(req DuplicateNodeRequest) Result[vault.CopyResult] {
 			return vault.CopyResult{}, err
 		}
 		result, err := s.vault.Duplicate(s.ctx, req.DuplicateInput)
+		s.invalidateAttachmentScanLocked()
 		if err == nil {
 			if s.index != nil {
 				s.index.Notify(result.Node.Path)
@@ -155,6 +169,7 @@ func (a *App) UndoLastOperation(req UndoOperationRequest) Result[vault.UndoRepor
 			return vault.UndoReport{}, err
 		}
 		report, err := s.vault.UndoLast(s.ctx, req.UndoInput)
+		s.invalidateAttachmentScanLocked()
 		a.notifyUndo(s, report, err)
 		if err == nil {
 			a.scheduleUndoAutoCommit(s, report)
@@ -169,6 +184,7 @@ func (a *App) UndoOperation(req UndoOperationRequest) Result[vault.UndoReport] {
 			return vault.UndoReport{}, err
 		}
 		report, err := s.vault.UndoEntry(s.ctx, req.UndoInput)
+		s.invalidateAttachmentScanLocked()
 		a.notifyUndo(s, report, err)
 		if err == nil {
 			a.scheduleUndoAutoCommit(s, report)

@@ -22,6 +22,9 @@ var (
 	ErrEngine    = errors.New("renderer unavailable")
 	ErrSyntax    = errors.New("invalid diagram source")
 	ErrSVG       = errors.New("unsupported SVG")
+	ErrPassword  = errors.New("PDF is password protected")
+	ErrFormat    = errors.New("invalid PDF document")
+	ErrPage      = errors.New("invalid PDF page")
 )
 
 type Picture struct {

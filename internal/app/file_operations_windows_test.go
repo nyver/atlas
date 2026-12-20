@@ -30,8 +30,8 @@ func TestFileOperationBridgeCodes(t *testing.T) {
 	note := require(t, a.CreateNote(CreateRequest{ref, vault.CreateInput{ParentID: folder.ID, Name: "Заметка", OperationID: uuid.NewString()}}))
 	other := require(t, a.CreateNote(CreateRequest{ref, vault.CreateInput{ParentID: folder.ID, Name: "Другая", OperationID: uuid.NewString()}}))
 
-	preview := require(t, a.DeletePreview(NodeRequest{ref, note.ID}))
-	if preview.Total != 1 || preview.Kind != "note" {
+	preview := require(t, a.DeletePreview(NodeRequest{SessionRef: ref, NodeID: note.ID}))
+	if preview.Total != 1 || preview.Kind != "note" || preview.PlanID == "" {
 		t.Fatalf("preview: %+v", preview)
 	}
 	if code := codeOf(t, a.RenameNode(RenameNodeRequest{ref, vault.RenameInput{NodeID: note.ID, Name: "../побег", OperationID: uuid.NewString()}})); code != "INVALID_NAME" {
@@ -43,16 +43,17 @@ func TestFileOperationBridgeCodes(t *testing.T) {
 	if code := codeOf(t, a.MoveNode(MoveNodeRequest{ref, vault.MoveInput{NodeID: folder.ID, TargetDirID: folder.ID, OperationID: uuid.NewString()}})); code != "TARGET_CONFLICT" {
 		t.Fatalf("self move code: %s", code)
 	}
-	if code := codeOf(t, a.DeleteNode(DeleteNodeRequest{SessionRef{"чужая-сессия"}, vault.DeleteInput{NodeID: note.ID, OperationID: uuid.NewString()}})); code != "SESSION_CLOSED" {
+	if code := codeOf(t, a.DeleteNode(DeleteNodeRequest{SessionRef: SessionRef{"чужая-сессия"}, DeleteInput: vault.DeleteInput{NodeID: note.ID, OperationID: uuid.NewString()}})); code != "SESSION_CLOSED" {
 		t.Fatalf("foreign session code: %s", code)
 	}
 
 	doc := require(t, a.ReadFile(FileRequest{ref, note.ID}))
+	busyPlan := require(t, a.DeletePreview(NodeRequest{SessionRef: ref, NodeID: note.ID}))
 	require(t, a.PutDraft(PutDraftRequest{ref, vault.DraftInput{FileID: note.ID, BaseRevision: doc.Revision, Text: "черновик", EditSeq: 1}}))
-	if code := codeOf(t, a.DeletePreview(NodeRequest{ref, note.ID})); code != "NODE_BUSY" {
+	if code := codeOf(t, a.DeletePreview(NodeRequest{SessionRef: ref, NodeID: note.ID})); code != "NODE_BUSY" {
 		t.Fatalf("busy preview code: %s", code)
 	}
-	if code := codeOf(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: note.ID, OperationID: uuid.NewString()}})); code != "NODE_BUSY" {
+	if code := codeOf(t, a.DeleteNode(DeleteNodeRequest{SessionRef: ref, DeleteInput: vault.DeleteInput{NodeID: note.ID, OperationID: uuid.NewString()}, PlanID: busyPlan.PlanID})); code != "NODE_BUSY" {
 		t.Fatalf("busy delete code: %s", code)
 	}
 	if code := codeOf(t, a.RenameNode(RenameNodeRequest{ref, vault.RenameInput{NodeID: note.ID, Name: "Ещё.md", OperationID: uuid.NewString()}})); code != "NODE_BUSY" {
@@ -61,17 +62,18 @@ func TestFileOperationBridgeCodes(t *testing.T) {
 	require(t, a.DiscardBuffer(DiscardRequest{FileRequest{ref, note.ID}, 1}))
 
 	operation := uuid.NewString()
-	report := require(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: note.ID, OperationID: operation, Permanent: true}}))
+	permanentPreview := require(t, a.DeletePreview(NodeRequest{SessionRef: ref, NodeID: note.ID, Permanent: true}))
+	report := require(t, a.DeleteNode(DeleteNodeRequest{SessionRef: ref, DeleteInput: vault.DeleteInput{NodeID: note.ID, OperationID: operation, Permanent: true}, PlanID: permanentPreview.PlanID}))
 	if len(report.Removed) != 1 {
 		t.Fatalf("delete report: %+v", report)
 	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(note.Path))); !os.IsNotExist(err) {
 		t.Fatalf("note still on disk: %v", err)
 	}
-	if replay := require(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: note.ID, OperationID: operation, Permanent: true}})); len(replay.Removed) != 0 {
+	if replay := require(t, a.DeleteNode(DeleteNodeRequest{SessionRef: ref, DeleteInput: vault.DeleteInput{NodeID: note.ID, OperationID: operation, Permanent: true}, PlanID: permanentPreview.PlanID})); len(replay.Removed) != 0 {
 		t.Fatalf("replay deleted twice: %+v", replay)
 	}
-	if code := codeOf(t, a.DeletePreview(NodeRequest{ref, note.ID})); code != "FILE_MISSING" {
+	if code := codeOf(t, a.DeletePreview(NodeRequest{SessionRef: ref, NodeID: note.ID})); code != "FILE_MISSING" {
 		t.Fatalf("deleted preview code: %s", code)
 	}
 
@@ -79,7 +81,8 @@ func TestFileOperationBridgeCodes(t *testing.T) {
 	if err := os.Chmod(filename, 0400); err != nil {
 		t.Fatal(err)
 	}
-	deleteCode := codeOf(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: other.ID, OperationID: uuid.NewString()}}))
+	readOnlyPreview := require(t, a.DeletePreview(NodeRequest{SessionRef: ref, NodeID: other.ID}))
+	deleteCode := codeOf(t, a.DeleteNode(DeleteNodeRequest{SessionRef: ref, DeleteInput: vault.DeleteInput{NodeID: other.ID, OperationID: uuid.NewString()}, PlanID: readOnlyPreview.PlanID}))
 	if err := os.Chmod(filename, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +189,8 @@ func TestFileOperationsBridgeCopyPreviewJournalUndo(t *testing.T) {
 		t.Fatalf("unknown undo entry code: %s", code)
 	}
 
-	require(t, a.DeleteNode(DeleteNodeRequest{ref, vault.DeleteInput{NodeID: note.ID, OperationID: uuid.NewString()}}))
+	deletePlan := require(t, a.DeletePreview(NodeRequest{SessionRef: ref, NodeID: note.ID}))
+	require(t, a.DeleteNode(DeleteNodeRequest{SessionRef: ref, DeleteInput: vault.DeleteInput{NodeID: note.ID, OperationID: uuid.NewString()}, PlanID: deletePlan.PlanID}))
 	restored := require(t, a.UndoLastOperation(UndoOperationRequest{SessionRef: ref}))
 	if restored.Kind != "delete" || restored.Path != note.Path {
 		t.Fatalf("undo recycle delete: %+v", restored)

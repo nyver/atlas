@@ -2,8 +2,10 @@ package app
 
 import (
 	"encoding/base64"
+	"path/filepath"
 
 	"atlas/internal/vault"
+	"github.com/google/uuid"
 )
 
 type ImportRequest struct {
@@ -65,20 +67,23 @@ func (a *App) ImportImage(req ImportRequest) Result[ImportResponse] {
 		}
 		var data []byte
 		var err error
+		sourceName := "clipboard"
 		if selected != "" {
 			data, err = vault.PickedImage(selected)
+			sourceName = filepath.Base(selected)
 		} else {
 			data, err = base64.StdEncoding.DecodeString(req.Base64)
 		}
 		if err != nil {
 			return ImportResponse{}, err
 		}
-		attachment, err := s.vault.ImportImage(s.ctx, req.FromID, data)
+		operationID := uuid.NewString()
+		attachment, err := s.vault.ImportAttachment(s.ctx, vault.AttachmentImportInput{
+			FromID: req.FromID, OperationID: operationID, SourceName: sourceName, Data: data, ForceImage: true,
+		})
 		if err == nil {
-			if s.index != nil {
-				s.index.Notify(attachment.Path)
-			}
-			a.scheduleVaultAutoCommit(s, attachment.Path, attachment.Path)
+			s.invalidateAttachmentScanLocked()
+			a.applyAttachmentEffect(s, operationID, attachment.Path)
 		}
 		return ImportResponse{Attachment: &attachment}, err
 	})

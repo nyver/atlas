@@ -25,12 +25,13 @@ type SaveInput struct {
 }
 
 type Receipt struct {
-	FileID     string `json:"fileId"`
-	Revision   string `json:"revision"`
-	EditSeq    int    `json:"editSeq"`
-	IndexState string `json:"indexState"`
-	Path       string `json:"path,omitempty"`
-	Created    bool   `json:"created,omitempty"`
+	FileID     string      `json:"fileId"`
+	Revision   string      `json:"revision"`
+	EditSeq    int         `json:"editSeq"`
+	IndexState string      `json:"indexState"`
+	Path       string      `json:"path,omitempty"`
+	Created    bool        `json:"created,omitempty"`
+	Attachment *Attachment `json:"attachment,omitempty"`
 }
 
 type OperationStatus struct {
@@ -248,6 +249,9 @@ func (w *Workspace) Operation(id string) OperationStatus {
 func (w *Workspace) reconcileOperation(id string, op operation) operation {
 	if !errors.Is(op.err, ErrUncertain) || op.receipt.Path == "" || !validRevision(op.receipt.Revision) {
 		return op
+	}
+	if op.receipt.Attachment != nil {
+		return w.reconcileAttachmentOperation(id, op)
 	}
 	node, err := w.lookup(op.receipt.Path)
 	if err != nil || node.Kind != "note" || !editable(node) {

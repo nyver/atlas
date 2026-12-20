@@ -4,6 +4,8 @@ type FixtureNode = { id: string; name: string; path: string; kind: string; readO
 type FixtureEntry = { id: string; kind: string; object: string; oldPath: string; newPath: string; at: string }
 type FileOpsMock = {
   conflictNextUndo: boolean
+  deleteRisk: boolean
+  undoRisk: boolean
   calls: { method: string; request: Record<string, unknown> }[]
 }
 
@@ -15,7 +17,7 @@ async function setup(page: Page) {
       sessionId: 'session', rootId: 'root', name: 'Учебная база', vaultId: 'vault', initialFileId: '',
       fts5: false, layout: { tabs: [], missing: [], activeId: '', sidebarWidth: 280, assistantWidth: 360 },
     }
-    const state: FileOpsMock = { conflictNextUndo: false, calls: [] }
+    const state: FileOpsMock = { conflictNextUndo: false, deleteRisk: false, undoRisk: false, calls: [] }
     ;(window as unknown as { fileOps: FileOpsMock }).fileOps = state
     let sequence = 0
     let nodes: FixtureNode[] = [
@@ -94,6 +96,18 @@ async function setup(page: Page) {
           links: { updated: ['Источник.md'], skipped: [] },
         })
       }
+      if (entry.kind === 'copy' && state.undoRisk && !request.acceptRisk) {
+        return ok({
+          entryId: entry.id, kind: 'copy', previousPath: entry.newPath,
+          links: { updated: [], skipped: [] },
+          conflict: { kind: 'delete_risk', path: entry.newPath, message: 'На копию есть ссылки.' },
+          deletePreview: {
+            nodeId: 'copy-node', path: entry.newPath, kind: 'note', total: 1, counts: { note: 1 }, busy: [],
+            planId: 'undo-plan-' + entry.id, permanent: false, linkCount: 1, partial: false,
+            links: [{ sourcePath: 'Источник.md', line: 2, unsaved: false, target: entry.newPath, state: 'resolved' }],
+          },
+        })
+      }
       const index = nodes.findIndex(item => item.path === entry.newPath)
       if (index >= 0) nodes = [...nodes.slice(0, index), ...nodes.slice(index + 1)]
       journal = journal.filter(item => item.id !== entry.id)
@@ -128,20 +142,29 @@ async function setup(page: Page) {
             if (!node) return fail('FILE_MISSING', 'Объект недоступен.')
             return ok({
               nodeId: node.id, path: node.path, kind: node.kind, total: 1,
-              counts: { [node.kind]: 1 }, busy: [],
+              counts: { [node.kind]: 1 }, busy: [], planId: 'plan-' + ++sequence,
+              permanent: Boolean(request?.permanent), linkCount: state.deleteRisk ? 1 : 0,
+              partial: false,
+              links: state.deleteRisk
+                ? [{ sourcePath: 'Цель.md', line: 3, unsaved: true, target: node.path, state: 'resolved' }]
+                : [],
             })
           },
           DeleteNode: request => {
             record('DeleteNode', request ?? {})
             const node = byId(String(request?.nodeId))
             if (!node) return fail('FILE_MISSING', 'Объект недоступен.')
+            if (!request?.planId) return fail('DELETE_PLAN', 'Подтверждение устарело. Проверьте удаление заново.')
+            if (state.deleteRisk && !request?.acceptRisk) return fail('DELETE_RISK', 'Требуется согласие с риском.')
             const removing = nodes.filter(item => item.path === node.path || item.path.startsWith(node.path + '/'))
             nodes = nodes.filter(item => !removing.includes(item))
-            const entry: FixtureEntry = {
-              id: 'entry-' + ++sequence, kind: 'delete', object: node.name, oldPath: node.path, newPath: '', at: new Date().toISOString(),
+            if (!request?.permanent) {
+              const entry: FixtureEntry = {
+                id: 'entry-' + ++sequence, kind: 'delete', object: node.name, oldPath: node.path, newPath: '', at: new Date().toISOString(),
+              }
+              deleted.set(entry.id, node)
+              journal.unshift(entry)
             }
-            deleted.set(entry.id, node)
-            journal.unshift(entry)
             return ok({ removed: removing.map(item => item.path), remaining: [] })
           },
           RenameNode: request => {
@@ -326,6 +349,92 @@ test('удаление папки в корзину, Ctrl+Z и отмена пе
     .filter(call => call.method === 'UndoLastOperation').at(-1)
   expect(undoCall?.request.acceptAlternative).toBe(true)
   await expect(journal).toContainText('Обратимых операций пока нет.')
+})
+
+test('Shift+Delete удаляет безвозвратно, а Esc отменяет диалог с возвратом фокуса', async ({ page }) => {
+  await setup(page)
+  const folder = page.locator('[data-node-id="folder"]')
+  await folder.focus()
+  await folder.press('Shift+Delete')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('checkbox', { name: /Удалить безвозвратно/ })).toBeChecked()
+  await expect(dialog.getByRole('button', { name: 'Удалить безвозвратно' })).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(folder).toBeFocused()
+  expect((await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
+    .filter(call => call.method === 'DeleteNode')).toHaveLength(0)
+
+  await folder.press('Shift+Delete')
+  await dialog.getByRole('button', { name: 'Удалить безвозвратно' }).click()
+  await expect(folder).toHaveCount(0)
+  const deleteCall = (await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
+    .find(call => call.method === 'DeleteNode')
+  expect(deleteCall?.request).toMatchObject({ permanent: true })
+  expect('acceptRisk' in (deleteCall?.request ?? {})).toBe(false)
+  expect(typeof deleteCall?.request.planId).toBe('string')
+  await expect(page.locator('.tree-journal')).toContainText('Обратимых операций пока нет.')
+})
+
+test('предупреждает о ссылках при удалении и не меняет открытую заметку', async ({ page }) => {
+  await setup(page)
+  await page.evaluate(() => { (window as unknown as { fileOps: FileOpsMock }).fileOps.deleteRisk = true })
+  await page.locator('[data-node-id="note"]').click()
+  await expect(page.getByRole('heading', { name: 'Цель.md' })).toBeVisible()
+  const folder = page.locator('[data-node-id="folder"]')
+  await folder.focus()
+  await folder.press('Delete')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('Ссылок: 1')).toBeVisible()
+  await expect(dialog.getByText('Цель.md · строка 3')).toBeVisible()
+  await expect(dialog.getByText('несохранённая версия')).toBeVisible()
+  const confirm = dialog.getByRole('button', { name: 'Удалить в корзину' })
+  await expect(confirm).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Отмена' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(folder).toBeVisible()
+  expect((await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
+    .filter(call => call.method === 'DeleteNode')).toHaveLength(0)
+
+  await folder.press('Delete')
+  await dialog.getByRole('checkbox', { name: /Согласен с риском/ }).check()
+  await confirm.click()
+  await expect(folder).toHaveCount(0)
+  const deleteCall = (await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
+    .find(call => call.method === 'DeleteNode')
+  expect(deleteCall?.request).toMatchObject({ permanent: false, acceptRisk: true })
+  await expect(page.getByRole('heading', { name: 'Цель.md' })).toBeVisible()
+  await expect(page.locator('.document')).toContainText('Цель.md')
+})
+
+test('отмена копии из журнала со ссылками требует согласие и сохраняет запись при отказе', async ({ page }) => {
+  await setup(page)
+  await page.evaluate(() => { (window as unknown as { fileOps: FileOpsMock }).fileOps.undoRisk = true })
+  await page.locator('[data-node-id="note"]').focus()
+  await page.keyboard.press('Control+d')
+  await expect(page.locator('[data-node-id^="copy-"]')).toBeVisible()
+  const journal = page.locator('.tree-journal')
+  const undoButton = journal.getByRole('button', { name: 'Отменить: Цель (копия).md' })
+  await undoButton.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: 'Удаление копии со ссылками' })).toBeVisible()
+  await expect(dialog.getByText('Источник.md · строка 2')).toBeVisible()
+  const confirm = dialog.getByRole('button', { name: 'Удалить копию' })
+  await expect(confirm).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Отмена' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.locator('[data-node-id^="copy-"]')).toBeVisible()
+  await expect(journal).toContainText('Цель (копия).md')
+
+  await undoButton.click()
+  await dialog.getByRole('checkbox', { name: /Согласен с риском/ }).check()
+  await confirm.click()
+  await expect(page.locator('[data-node-id^="copy-"]')).toHaveCount(0)
+  await expect(journal).toContainText('Обратимых операций пока нет.')
+  const call = (await page.evaluate(() => (window as unknown as { fileOps: FileOpsMock }).fileOps.calls))
+    .filter(item => item.method === 'UndoOperation').at(-1)
+  expect(call?.request).toMatchObject({ acceptRisk: true, confirmChangedCopy: false, planId: expect.any(String) })
 })
 
 test('копирование, дублирование и перетаскивание с предпросмотром ссылок', async ({ page }) => {

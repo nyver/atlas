@@ -206,6 +206,7 @@ func (a *App) applyNoteCreationEffect(s *active, operationID, path string) {
 	if !a.markNoteEffect(s, operationID) {
 		return
 	}
+	s.invalidateAttachmentScanLocked()
 	if s.index != nil {
 		s.index.Notify(path)
 	}
@@ -216,6 +217,7 @@ func (a *App) applyNoteAppendEffect(s *active, operationID, path, revision strin
 	if !a.markNoteEffect(s, operationID) {
 		return
 	}
+	s.invalidateAttachmentScanLocked()
 	if s.index != nil {
 		s.index.Notify(path)
 	}

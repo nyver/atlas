@@ -145,6 +145,7 @@ func (a *App) SaveFile(req SaveRequest) Result[SaveReceipt] {
 		receipt, err := s.vault.Save(s.ctx, req.SaveInput)
 		savedAt := time.Now()
 		if err == nil {
+			s.invalidateAttachmentScanLocked()
 			if node, lookup := s.vault.Registered(receipt.FileID); lookup == nil && s.index != nil && s.index.Notify(node.Path) {
 				receipt.IndexState = "queued"
 			}

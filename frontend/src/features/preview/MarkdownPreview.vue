@@ -11,9 +11,12 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   link: [target: string, wiki: boolean]; position: [key: string, scroll: number]; sourceLine: [line: number]
-  openResource: [node: vault.Node, line: number]; settings: []
+  openResource: [node: vault.Node, line: number]; settings: []; selectImage: [order: number]
 }>()
-type Attachment = { element: HTMLElement; key: string; target: string; wiki: boolean; label: string; width?: number }
+type Attachment = {
+  element: HTMLElement; key: string; target: string; wiki: boolean; label: string; caption?: string
+  width?: number; order: number
+}
 type Block = { element: HTMLElement; key: number; position: number }
 
 const root = useTemplateRef('root')
@@ -36,11 +39,14 @@ async function findTargets() {
     const target = element.dataset.image ?? element.dataset.embed ?? ''
     const width = Number(element.dataset.width)
     const label = element.dataset.label ?? element.textContent ?? ''
+    const caption = element.dataset.caption ?? ''
+    const order = Number(element.dataset.order)
     if (element.dataset.label === undefined) {
       element.dataset.label = label
       element.textContent = ''
     }
     return { element, key: index + ':' + target, target, wiki: element.dataset.wiki === '1', label,
+      caption: caption || undefined, order: Number.isSafeInteger(order) ? order : -1,
       width: Number.isSafeInteger(width) && width > 0 ? Math.min(width, 1200) : undefined }
   })
   blocks.value = points.map((element, index) => ({ element, key: index, position: Number(element.dataset.diagram) }))
@@ -86,7 +92,8 @@ defineExpose({ heading })
     <Teleport v-for="entry in attachments" :key="entry.key" :to="entry.element">
       <VisualEmbed
         :from-id="fileId" :session-id="sessionId" :target="entry.target" :wiki="entry.wiki"
-        :label="entry.label" :width="entry.width" :epoch="epoch"
+        :label="entry.label" :caption="entry.caption" :width="entry.width" :epoch="epoch"
+        @click="entry.order >= 0 && emit('selectImage', entry.order)"
         @open="(node, line) => emit('openResource', node, line)" @settings="emit('settings')"
       />
     </Teleport>

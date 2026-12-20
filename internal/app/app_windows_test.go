@@ -20,6 +20,7 @@ type testDialogs struct{ directory string }
 
 func (d *testDialogs) ChooseDirectory() (string, error) { return d.directory, nil }
 func (*testDialogs) ChooseImage() (string, error)       { return "", nil }
+func (*testDialogs) ChooseFiles() ([]string, error)     { return nil, nil }
 func (*testDialogs) SaveCopy() (string, error)          { return "", nil }
 func (*testDialogs) Exit()                              {}
 

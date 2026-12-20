@@ -8,6 +8,12 @@ export function AnswerSnapshot(arg1:app.AnswerRequest):Promise<app.Result_atlas_
 
 export function ApplyEdit(arg1:app.ApplyEditRequest):Promise<app.Result___atlas_internal_app_EditApplyResult_>;
 
+export function AttachmentPage(arg1:app.AttachmentPageRequest):Promise<app.Result_atlas_internal_app_AttachmentPage_>;
+
+export function AttachmentScanStatus(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_AttachmentScanStatus_>;
+
+export function AttachmentSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_AttachmentSettingsView_>;
+
 export function AutoCommitBatch(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_AutoCommitBatchStatus_>;
 
 export function AutoSaveSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_vault_AutoSaveSettings_>;
@@ -16,6 +22,8 @@ export function Backlinks(arg1:app.NoteDetailsRequest):Promise<app.Result_atlas_
 
 export function Cancel(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
+export function CancelAttachmentScan(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
 export function CancelCommit(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_Snapshot_>;
 
 export function CancelForget(arg1:app.ForgetRequest):Promise<app.Result_atlas_internal_app_Done_>;
@@ -23,6 +31,8 @@ export function CancelForget(arg1:app.ForgetRequest):Promise<app.Result_atlas_in
 export function CancelGit(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function CancelOverview(arg1:app.OverviewRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function CancelPDF(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function CancelPreview(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
@@ -35,6 +45,8 @@ export function CaptureCall(arg1:app.SessionRef):Promise<app.Result_atlas_intern
 export function CaptureText(arg1:app.CaptureRequest):Promise<app.Result_atlas_internal_vault_NoteResult_>;
 
 export function ChangeRange(arg1:app.ChangeRangeRequest):Promise<app.Result_atlas_internal_gitversion_Range_>;
+
+export function ChooseAttachmentFiles(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_PickFilesResponse_>;
 
 export function ChooseRendererTool(arg1:app.ToolRequest):Promise<app.Result_atlas_internal_app_RendererSettings_>;
 
@@ -88,6 +100,8 @@ export function GitShow(arg1:app.GitShowRequest):Promise<app.Result_atlas_intern
 
 export function GitStatus(arg1:app.JobRequest):Promise<app.Result_atlas_internal_gitversion_Snapshot_>;
 
+export function ImportAttachment(arg1:app.AttachmentImportRequest):Promise<app.Result_atlas_internal_app_AttachmentImportResponse_>;
+
 export function ImportImage(arg1:app.ImportRequest):Promise<app.Result_atlas_internal_app_ImportResponse_>;
 
 export function InitRepository(arg1:app.GitInitRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
@@ -126,17 +140,23 @@ export function OpenToday(arg1:app.OpenTodayRequest):Promise<app.Result_atlas_in
 
 export function OperationsJournal(arg1:app.SessionRef):Promise<app.Result___atlas_internal_vault_JournalEntry_>;
 
+export function PrepareAttachment(arg1:app.AttachmentPrepareRequest):Promise<app.Result_atlas_internal_vault_AttachmentPlan_>;
+
 export function PrepareCapture(arg1:app.CapturePrepareRequest):Promise<app.Result_atlas_internal_vault_CaptureTarget_>;
 
 export function PrepareCommit(arg1:app.GitCommitRequest):Promise<app.Result_atlas_internal_gitversion_CommitReview_>;
 
 export function PrepareDiagnosticReport(arg1:app.DiagnosticRequest):Promise<app.Result_atlas_internal_app_DiagnosticReport_>;
 
+export function PreparePDF(arg1:app.PDFInfoRequest):Promise<app.Result_atlas_internal_app_PDFInfoResponse_>;
+
 export function PrepareQuestion(arg1:app.QuestionRequest):Promise<app.Result_atlas_internal_assistant_Plan_>;
 
 export function PrepareSync(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_SyncReview_>;
 
 export function PrepareTemplate(arg1:app.TemplatePrepareRequest):Promise<app.Result_atlas_internal_app_TemplatePrepareResult_>;
+
+export function PreviewAttachmentSettings(arg1:app.AttachmentSettingsPreviewRequest):Promise<app.Result_atlas_internal_app_AttachmentSettingsPreview_>;
 
 export function PreviewForget(arg1:app.RecentRequest):Promise<app.Result_atlas_internal_app_ForgetPreview_>;
 
@@ -178,15 +198,21 @@ export function RenameNode(arg1:app.RenameNodeRequest):Promise<app.Result_atlas_
 
 export function RenderDiagram(arg1:app.PreviewRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
 
+export function RenderPDF(arg1:app.PDFRequest):Promise<app.Result_atlas_internal_app_PDFResponse_>;
+
 export function RenderSnippet(arg1:app.SnippetRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
 
 export function RendererSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_RendererSettings_>;
+
+export function ResetAttachmentSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_AttachmentSettingsView_>;
 
 export function ResolveDocumentLink(arg1:app.ResolveDocumentRequest):Promise<app.Result_atlas_internal_app_LinkedResponse_>;
 
 export function ResolveDraft(arg1:app.ResolveDraftRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function ResolveLink(arg1:app.LinkRequest):Promise<app.Result_atlas_internal_vault_Node_>;
+
+export function ResolveVaultPath(arg1:app.ResolveVaultPathRequest):Promise<app.Result_atlas_internal_vault_Node_>;
 
 export function ResolveVisual(arg1:app.VisualRequest):Promise<app.Result_atlas_internal_vault_Node_>;
 
@@ -206,6 +232,8 @@ export function Search(arg1:app.SearchRequest):Promise<app.Result_atlas_internal
 
 export function Send(arg1:app.QuestionPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
 
+export function SetAttachmentSettings(arg1:app.AttachmentSettingsRequest):Promise<app.Result_atlas_internal_app_AttachmentSettingsView_>;
+
 export function SetAutoSaveSettings(arg1:app.AutoSaveSettingsRequest):Promise<app.Result_atlas_internal_vault_AutoSaveSettings_>;
 
 export function SetGitAutoCommit(arg1:app.GitAutoCommitRequest):Promise<app.Result_atlas_internal_gitversion_Settings_>;
@@ -219,6 +247,8 @@ export function SetRendererMode(arg1:app.RendererModeRequest):Promise<app.Result
 export function SetSecret(arg1:app.ModelSecretRequest):Promise<app.Result_atlas_internal_assistant_SettingsView_>;
 
 export function StageDiagramEdit(arg1:app.AnswerRequest):Promise<app.Result___atlas_internal_assistant_FileEdit_>;
+
+export function StartAttachmentScan(arg1:app.AttachmentScanRequest):Promise<app.Result_atlas_internal_app_AttachmentScanStatus_>;
 
 export function Stop(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_app_Done_>;
 

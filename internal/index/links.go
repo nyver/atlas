@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"path"
 	"slices"
 	"sort"
@@ -23,36 +22,19 @@ type targetRef struct {
 }
 
 func targetFor(source, raw string, wiki bool) targetRef {
-	target, anchor, _ := strings.Cut(strings.TrimSpace(raw), "#")
-	target, err := url.PathUnescape(target)
-	decodedAnchor, anchorErr := url.PathUnescape(anchor)
-	out := targetRef{key: baseKey(target), anchor: decodedAnchor, name: document.Key(target)}
-	if err != nil || anchorErr != nil || strings.HasPrefix(target, "/") || strings.ContainsAny(target, "\\:\x00?") {
-		out.blocked = true
+	parsed := vault.ResolveLocalTarget(source, raw, wiki)
+	out := targetRef{key: baseKey(parsed.RawTarget), anchor: parsed.Anchor, name: document.Key(parsed.RawTarget),
+		paths: parsed.Paths, fallback: parsed.WikiBasenameFallback, blocked: parsed.Blocked}
+	if parsed.Blocked {
 		return out
 	}
-	if target == "" {
+	if parsed.RawTarget == "" {
 		out.key = baseKey(source)
-		out.paths = []string{source}
 		return out
 	}
-	for _, part := range strings.Split(target, "/") {
-		if part != ".." && part != "." && !vault.IndexPathAllowed(part) {
-			out.blocked = true
-			return out
-		}
-	}
-	adjacent := path.Join(path.Dir(source), target)
-	if !vault.IndexPathAllowed(adjacent) {
+	if len(parsed.Paths) == 0 {
 		out.blocked = true
-		return out
 	}
-	out.paths = []string{adjacent}
-	fromRoot := path.Clean(target)
-	if wiki && adjacent != fromRoot && vault.IndexPathAllowed(fromRoot) {
-		out.paths = append(out.paths, fromRoot)
-	}
-	out.fallback = wiki && !strings.Contains(target, "/") && path.Ext(target) == ""
 	return out
 }
 
