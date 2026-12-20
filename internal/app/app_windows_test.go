@@ -16,13 +16,21 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-type testDialogs struct{ directory string }
+type testDialogs struct {
+	directory       string
+	exportFile      string
+	exportDirectory string
+}
 
 func (d *testDialogs) ChooseDirectory() (string, error) { return d.directory, nil }
 func (*testDialogs) ChooseImage() (string, error)       { return "", nil }
 func (*testDialogs) ChooseFiles() ([]string, error)     { return nil, nil }
 func (*testDialogs) SaveCopy() (string, error)          { return "", nil }
-func (*testDialogs) Exit()                              {}
+func (d *testDialogs) SaveExportFile(format, defaultName string) (string, error) {
+	return d.exportFile, nil
+}
+func (d *testDialogs) ChooseExportDirectory() (string, error) { return d.exportDirectory, nil }
+func (*testDialogs) Exit()                                    {}
 
 func fixture(t *testing.T) string {
 	t.Helper()

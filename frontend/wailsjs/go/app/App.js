@@ -6,6 +6,10 @@ export function AcknowledgeCapture(arg1) {
   return window['go']['app']['App']['AcknowledgeCapture'](arg1);
 }
 
+export function AddPrivateFolder(arg1) {
+  return window['go']['app']['App']['AddPrivateFolder'](arg1);
+}
+
 export function AnswerSnapshot(arg1) {
   return window['go']['app']['App']['AnswerSnapshot'](arg1);
 }
@@ -38,6 +42,14 @@ export function Backlinks(arg1) {
   return window['go']['app']['App']['Backlinks'](arg1);
 }
 
+export function BeginNoteExport(arg1) {
+  return window['go']['app']['App']['BeginNoteExport'](arg1);
+}
+
+export function BeginSiteExport(arg1) {
+  return window['go']['app']['App']['BeginSiteExport'](arg1);
+}
+
 export function Cancel(arg1) {
   return window['go']['app']['App']['Cancel'](arg1);
 }
@@ -48,6 +60,10 @@ export function CancelAttachmentScan(arg1) {
 
 export function CancelCommit(arg1) {
   return window['go']['app']['App']['CancelCommit'](arg1);
+}
+
+export function CancelExportTask(arg1) {
+  return window['go']['app']['App']['CancelExportTask'](arg1);
 }
 
 export function CancelForget(arg1) {
@@ -98,8 +114,16 @@ export function ChooseAttachmentFiles(arg1) {
   return window['go']['app']['App']['ChooseAttachmentFiles'](arg1);
 }
 
+export function ChooseNoteExportDestination(arg1) {
+  return window['go']['app']['App']['ChooseNoteExportDestination'](arg1);
+}
+
 export function ChooseRendererTool(arg1) {
   return window['go']['app']['App']['ChooseRendererTool'](arg1);
+}
+
+export function ChooseSiteExportDestination(arg1) {
+  return window['go']['app']['App']['ChooseSiteExportDestination'](arg1);
 }
 
 export function ChooseVault(arg1) {
@@ -112,6 +136,10 @@ export function CloseVault(arg1) {
 
 export function ConfirmCommit(arg1) {
   return window['go']['app']['App']['ConfirmCommit'](arg1);
+}
+
+export function ConfirmExportPlan(arg1) {
+  return window['go']['app']['App']['ConfirmExportPlan'](arg1);
 }
 
 export function ConfirmGenerate(arg1) {
@@ -168,6 +196,10 @@ export function DiscardBuffer(arg1) {
 
 export function DuplicateNode(arg1) {
   return window['go']['app']['App']['DuplicateNode'](arg1);
+}
+
+export function ExportTaskStatus(arg1) {
+  return window['go']['app']['App']['ExportTaskStatus'](arg1);
 }
 
 export function FavoritesPage(arg1) {
@@ -354,6 +386,10 @@ export function PreviewGitAutoCommit(arg1) {
   return window['go']['app']['App']['PreviewGitAutoCommit'](arg1);
 }
 
+export function PrivacySettings(arg1) {
+  return window['go']['app']['App']['PrivacySettings'](arg1);
+}
+
 export function Probe(arg1) {
   return window['go']['app']['App']['Probe'](arg1);
 }
@@ -372,6 +408,10 @@ export function ReadAsset(arg1) {
 
 export function ReadFile(arg1) {
   return window['go']['app']['App']['ReadFile'](arg1);
+}
+
+export function RebindPrivateFolder(arg1) {
+  return window['go']['app']['App']['RebindPrivateFolder'](arg1);
 }
 
 export function RebuildIndex(arg1) {
@@ -422,6 +462,10 @@ export function RejectEdit(arg1) {
   return window['go']['app']['App']['RejectEdit'](arg1);
 }
 
+export function RemovePrivateFolder(arg1) {
+  return window['go']['app']['App']['RemovePrivateFolder'](arg1);
+}
+
 export function RenameNode(arg1) {
   return window['go']['app']['App']['RenameNode'](arg1);
 }
@@ -446,6 +490,10 @@ export function ResetAttachmentSettings(arg1) {
   return window['go']['app']['App']['ResetAttachmentSettings'](arg1);
 }
 
+export function ResetPrivacy(arg1) {
+  return window['go']['app']['App']['ResetPrivacy'](arg1);
+}
+
 export function ResolveDocumentLink(arg1) {
   return window['go']['app']['App']['ResolveDocumentLink'](arg1);
 }
@@ -468,6 +516,10 @@ export function ResolveVisual(arg1) {
 
 export function RestoreDraft(arg1) {
   return window['go']['app']['App']['RestoreDraft'](arg1);
+}
+
+export function RetryExportPlan(arg1) {
+  return window['go']['app']['App']['RetryExportPlan'](arg1);
 }
 
 export function SaveCopy(arg1) {
@@ -532,6 +584,10 @@ export function SetRendererMode(arg1) {
 
 export function SetSecret(arg1) {
   return window['go']['app']['App']['SetSecret'](arg1);
+}
+
+export function SkipExportIssues(arg1) {
+  return window['go']['app']['App']['SkipExportIssues'](arg1);
 }
 
 export function StageDiagramEdit(arg1) {

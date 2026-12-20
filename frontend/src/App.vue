@@ -32,6 +32,9 @@ import { useRefactor } from './features/refactor/store'
 import TemplateDialog from './features/templates/TemplateDialog.vue'
 import NotesSettings from './features/settings/NotesSettings.vue'
 import AttachmentSettings from './features/settings/AttachmentSettings.vue'
+import ExportDialog from './features/export/ExportDialog.vue'
+import PrivacySettings from './features/settings/PrivacySettings.vue'
+import { useExport } from './features/export/store'
 import {
   attachmentOperation, attachmentSourceName, chooseAttachmentFiles, importAttachment, markdownAttachmentLink,
   readFileBase64, resolveVaultPath, type AttachmentSettingsView, type AttachmentUsageView, type AttachmentView,
@@ -61,6 +64,7 @@ const assistantPanel = useTemplateRef('assistantPanel')
 const assistantToggle = useTemplateRef('assistantToggle')
 const git = useGit()
 const navigation = useNavigation()
+const exportStore = useExport()
 const { settings: gitSettings, status: gitStatus, autoCommitLabel, autoCommitJob } = storeToRefs(git)
 const gitOpen = ref(false)
 const gitDirty = computed(() => tabs.value.filter(tab => tab.dirty || tab.pendingCell || tab.saving || tab.uncertain))
@@ -108,10 +112,32 @@ const rendererSettingsOpen = ref(false)
 const autoSaveSettingsOpen = ref(false)
 const notesSettingsOpen = ref(false)
 const attachmentSettingsOpen = ref(false)
+const exportOpen = ref(false)
+const exportMode = ref<'note' | 'site'>('note')
+const privacySettingsOpen = ref(false)
+const exportDialog = useTemplateRef<{ noteSaved: () => void; noteSaveFailed: (message: string) => void }>('exportDialog')
 const captureOpen = ref(false)
 const captureSending = ref(false)
 const captureDialog = useTemplateRef('captureDialog')
 const captureDefaultDestination = computed(() => store.notesSettings?.settings.captureDestination ?? '')
+const canExportNote = computed(() => !!current.value && !current.value.missing && isMarkdown(current.value.path))
+const exportNote = computed(() => {
+  const tab = current.value
+  if (!tab) return undefined
+  return {
+    fileId: tab.fileId, path: tab.path, name: tab.path.split('/').at(-1) ?? tab.path,
+    dirty: tab.dirty || !!tab.pendingCell || tab.saving || tab.uncertain,
+  }
+})
+const exportFolderId = computed(() => selectedFolder.value || active.value?.rootId || '')
+const exportFolderPath = computed(() => {
+  if (!selectedFolder.value || !active.value || selectedFolder.value === active.value.rootId) return '.'
+  for (const folder of Object.values(store.folders)) {
+    const item = folder.items.find(candidate => candidate.id === selectedFolder.value && candidate.kind === 'directory')
+    if (item) return item.path
+  }
+  return ''
+})
 const renderEpoch = ref(0)
 const searchMode = ref<'search' | 'names' | 'filters' | 'tag'>()
 const selectedTag = ref('')
@@ -155,6 +181,9 @@ watch(() => active.value?.sessionId, id => {
   autoSaveSettingsOpen.value = false
   notesSettingsOpen.value = false
   attachmentSettingsOpen.value = false
+  exportOpen.value = false
+  privacySettingsOpen.value = false
+  exportStore.bind(id ?? '')
   attachmentBatch.value = undefined
   attachmentsPanelOpen.value = false
   inspectedAttachment.value = undefined
@@ -229,7 +258,8 @@ let hotkeyHandledSeq = 0
 let deferredHotkeyCall: { sessionId: string; seq: number } | undefined
 const hotkeyModalOpen = computed(() => !!modal.value || gitOpen.value || diagnosticsOpen.value ||
   commandsOpen.value || refactorOpen.value || rendererSettingsOpen.value || autoSaveSettingsOpen.value ||
-  notesSettingsOpen.value || attachmentSettingsOpen.value || templateOpen.value || searchMode.value !== undefined || forgetting.value ||
+  notesSettingsOpen.value || attachmentSettingsOpen.value || exportOpen.value || privacySettingsOpen.value ||
+  templateOpen.value || searchMode.value !== undefined || forgetting.value ||
   !!assistant.review || !!pdfTarget.value || !!imageForm.value || !!attachmentBatch.value?.running)
 
 async function ask(options: Modal) {
@@ -927,6 +957,37 @@ function openTemplate() {
   }
   templateContext.value = { sourceText, selection, parentPath: selectedFolderPath() }
   templateOpen.value = true
+}
+
+function openExport(next: 'note' | 'site') {
+  if (!active.value || switching.value || workspaceLocked.value) return
+  if (next === 'note' && !canExportNote.value) {
+    notice.value = 'Откройте сохранённую заметку Markdown для экспорта.'
+    return
+  }
+  if (next === 'note' && !commitCurrentTable()) return
+  exportMode.value = next
+  exportOpen.value = true
+}
+
+async function saveNoteForExport() {
+  const tab = current.value
+  if (!tab) {
+    exportDialog.value?.noteSaveFailed('Заметка недоступна. Текст не изменён.')
+    return
+  }
+  if (!commitCurrentTable()) {
+    exportDialog.value?.noteSaveFailed('Подтвердите правку ячейки перед сохранением.')
+    return
+  }
+  const success = await store.save(tab)
+  if (!active.value) return
+  if (success) {
+    await nextTick()
+    exportDialog.value?.noteSaved()
+  } else {
+    exportDialog.value?.noteSaveFailed(tab.error || 'Не удалось сохранить заметку. Текст остался в редакторе.')
+  }
 }
 
 async function templateCreated(result: vault.NoteResult) {
@@ -1722,7 +1783,7 @@ async function navigateCitation(citation: app.CitationResponse) {
 function keys(event: KeyboardEvent) {
   if (workspaceLocked.value) return
   if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value || diagnosticsOpen.value ||
-    commandsOpen.value || refactorOpen.value || assistant.review) return
+    commandsOpen.value || refactorOpen.value || exportOpen.value || privacySettingsOpen.value || assistant.review) return
   const tab = current.value
   const code = (!event.code || event.code === 'Unidentified') && /^[a-z]$/iu.test(event.key)
     ? 'Key' + event.key.toUpperCase() : event.code
@@ -1813,6 +1874,9 @@ onBeforeUnmount(() => {
         <button v-if="active" class="ghost open-today-toggle" @click="openToday">Открыть сегодня</button>
         <button v-if="active" class="ghost capture-toggle" @click="openCapture">Быстрый захват</button>
         <button v-if="active" class="ghost notes-settings-toggle" @click="notesSettingsOpen = true">Заметки</button>
+        <button v-if="active" class="ghost export-note-toggle" :disabled="!canExportNote" title="Печать, PDF или автономный HTML текущей заметки" @click="openExport('note')">Экспорт</button>
+        <button v-if="active" class="ghost export-site-toggle" title="Автономный сайт из папки или всей базы" @click="openExport('site')">Сайт</button>
+        <button v-if="active" class="ghost privacy-settings-toggle" @click="privacySettingsOpen = true">Приватные папки</button>
         <button v-if="active" class="ghost attachment-settings-toggle" @click="attachmentSettingsOpen = true">Настройки вложений</button>
         <button v-if="active" class="ghost attachments-toggle" aria-label="Вложения" @click="showAttachmentPanel">Вложения</button>
         <button v-if="active" class="ghost" @click="autoSaveSettingsOpen = true">Настройки</button>
@@ -2165,6 +2229,16 @@ onBeforeUnmount(() => {
     <AttachmentSettings
       v-if="active && attachmentSettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
       @close="attachmentSettingsOpen = false" @saved="attachmentSettingsSaved"
+    />
+    <PrivacySettings
+      v-if="active && privacySettingsOpen" :key="active.sessionId" :session-id="active.sessionId"
+      :selected-folder-id="exportFolderId" @close="privacySettingsOpen = false"
+    />
+    <ExportDialog
+      v-if="active && exportOpen" ref="exportDialog" :key="active.sessionId"
+      :session-id="active.sessionId" :initial-mode="exportMode" :note="exportNote"
+      :folder-id="exportFolderId" :folder-path="exportFolderPath" :root-id="active.rootId"
+      @close="exportOpen = false" @save="saveNoteForExport"
     />
     <ImageParamsDialog
       v-if="imageForm" :key="imageForm.tabKey + ':' + imageForm.start"

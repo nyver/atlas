@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'none'; script-src 'sha256-3JUc8QfIugrJ3yYi+x7UTRQrPzL8ZJbH5vNh44KRFZk='; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>001</title>
+<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; color: #1f2430; background: #fff; font-family: "Segoe UI", "Noto Sans", Arial, sans-serif; font-size: 15px; line-height: 1.55; }
+a { color: #2d4f9e; text-decoration: underline; text-underline-offset: 2px; }
+.document { max-width: 860px; margin: 0 auto; padding: 28px 32px 48px; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.2em 0 0.55em; break-after: avoid; page-break-after: avoid; }
+h1 { font-size: 1.8em; } h2 { font-size: 1.45em; } h3 { font-size: 1.22em; } h4 { font-size: 1.08em; } h5, h6 { font-size: 1em; }
+p { margin: 0.7em 0; }
+ul, ol { margin: 0.6em 0; padding-left: 1.6em; }
+li > p { margin: 0.2em 0; }
+blockquote { margin: 0.9em 0; padding: 0.3em 1em; border-left: 3px solid #b8c2dc; color: #3a4358; background: #f7f8fc; }
+hr { border: 0; border-top: 1px solid #d8dce8; margin: 1.4em 0; }
+code { font-family: "Cascadia Mono", Consolas, "Liberation Mono", monospace; font-size: 0.93em; background: #f1f3f8; padding: 0.08em 0.3em; border-radius: 3px; }
+pre { margin: 0.9em 0; padding: 12px 14px; background: #f5f6fa; border: 1px solid #e0e4ee; border-radius: 6px; overflow: hidden; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+pre code { background: transparent; padding: 0; font-size: 0.9em; }
+.code-block { margin: 0.9em 0; }
+.code-language { font-size: 0.78em; color: #5b6478; margin-bottom: 4px; text-transform: lowercase; }
+.table-wrap { margin: 1em 0; overflow-x: auto; max-width: 100%; }
+table { border-collapse: collapse; width: 100%; max-width: 100%; table-layout: auto; font-size: 0.94em; }
+th, td { border: 1px solid #cfd5e4; padding: 7px 9px; vertical-align: top; text-align: left; overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
+th { background: #f3f5fa; font-weight: 600; }
+.literal-html { white-space: pre-wrap; overflow-wrap: anywhere; background: #f7f8fa; border: 1px dashed #d4d8e3; padding: 10px 12px; border-radius: 5px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 0.88em; }
+.figure { display: inline-block; max-width: 100%; vertical-align: top; margin: 0.5em 0; }
+figure { margin: 1em 0; max-width: 100%; break-inside: avoid; page-break-inside: avoid; }
+img { display: block; max-width: 100%; height: auto; }
+.figure img, figure img { margin: 0 auto; }
+.caption, figcaption { display: block; margin-top: 5px; color: #4e586d; font-size: 0.88em; text-align: center; overflow-wrap: anywhere; }
+.asset-missing { display: inline-block; padding: 6px 10px; border: 1px dashed #b9c0d1; border-radius: 4px; color: #5a6377; background: #fafbfe; font-style: italic; }
+.placeholder { margin: 0.5em 0; }
+.plain-link { color: inherit; }
+.task-box { font-family: Consolas, monospace; margin-right: 0.3em; }
+.page-nav { max-width: 860px; margin: 0 auto; padding: 16px 32px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; font-size: 0.92em; }
+.page-path { color: #5c6579; overflow-wrap: anywhere; }
+.site-index { max-width: 900px; margin: 0 auto; padding: 28px 32px 48px; }
+.site-index h1 { margin-top: 0; }
+.search-box { display: flex; flex-wrap: wrap; gap: 8px; margin: 1em 0 0.5em; }
+.search-box input { flex: 1 1 240px; min-width: 0; padding: 8px 10px; border: 1px solid #b9c1d3; border-radius: 4px; font: inherit; }
+.search-results { list-style: none; padding: 0; margin: 0.5em 0 1.4em; }
+.search-results li { padding: 8px 0; border-bottom: 1px solid #e4e8f1; }
+.search-results .search-snippet { display: block; color: #4c566b; font-size: 0.9em; overflow-wrap: anywhere; }
+.search-status { min-height: 1.3em; color: #4c566b; font-size: 0.9em; }
+.toc ul { list-style: none; padding-left: 1.15em; }
+.toc > ul { padding-left: 0; }
+.toc li { margin: 0.3em 0; }
+.toc .folder { font-weight: 600; color: #2d3445; }
+.toc .page-link { display: inline-block; }
+@page { size: A4; margin: 14mm; }
+@media print {
+  html, body { background: #fff; }
+  body { font-size: 11pt; }
+  .document { max-width: none; padding: 0; margin: 0; }
+  .page-nav, .search-box, .search-results, .no-print { display: none !important; }
+  .table-wrap { overflow: visible; }
+  thead { display: table-header-group; }
+  tr, img, figure, pre, blockquote { break-inside: avoid; page-break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; page-break-after: avoid; }
+  a { color: inherit; text-decoration: none; }
+}
+</style>
+</head>
+<body>
+<main class="site-index">
+<header><h1>001</h1><p class="page-path">Опубликованных страниц: 2</p></header>
+<section class="search" aria-label="Поиск по сайту">
+<h2>Поиск</h2>
+<div class="search-box"><label for="site-search">Слово или фраза</label><input id="site-search" type="search" autocomplete="off" placeholder="Введите запрос"><button id="site-search-clear" type="button">Очистить</button></div>
+<p id="site-search-status" class="search-status" role="status" aria-live="polite"></p>
+<ul id="site-search-results" class="search-results"></ul>
+</section>
+<nav class="toc" aria-label="Оглавление">
+<h2>Оглавление</h2>
+<ul>
+<li><span class="folder">Раздел</span>
+<ul>
+<li><a class="page-link" href="pages/p-1.html">Вторая заметка</a></li>
+<li><a class="page-link" href="pages/p-2.html">Первая заметка</a></li>
+</ul>
+</li>
+</ul>
+</nav>
+
+</main>
+<template id="atlas-search-data">[{"path":"pages/p-1.html","title":"Вторая заметка","sections":[{"anchor":"вторая-заметка","text":"Вторая заметка"},{"anchor":"цели","text":"Цели\nУникальное слово цель и ссылка Первая заметка."}]},{"path":"pages/p-2.html","title":"Первая заметка","sections":[{"anchor":"первая-заметка","text":"Первая заметка"},{"anchor":"кириллический-раздел","text":"Кириллический раздел\nЗдесь есть фраза для поиска и \u003cb\u003eразметка\u003c/b\u003e в тексте.\nВторая заметка"}]}]</template>
+<script>(function () {
+  "use strict";
+  var dataNode = document.getElementById("atlas-search-data");
+  var input = document.getElementById("site-search");
+  var list = document.getElementById("site-search-results");
+  var status = document.getElementById("site-search-status");
+  var clearButton = document.getElementById("site-search-clear");
+  if (!dataNode || !input || !list || !status) return;
+  var pages = [];
+  var rawData = dataNode.content && dataNode.content.textContent ? dataNode.content.textContent : (dataNode.textContent || "[]");
+  try { pages = JSON.parse(rawData); } catch (error) { pages = []; }
+  if (!Array.isArray(pages)) pages = [];
+  var hrefPattern = /^pages\/p-\d+\.html(?:#[\p{L}\p{N}_-]+)?$/u;
+  function norm(value) { return String(value || "").normalize("NFC").toLocaleLowerCase("ru"); }
+  function render(query) {
+    while (list.firstChild) list.removeChild(list.firstChild);
+    var needle = norm(query).trim();
+    if (!needle) { status.textContent = ""; return; }
+    var found = 0;
+    for (var p = 0; p < pages.length && found < 50; p++) {
+      var page = pages[p];
+      if (!page || typeof page.path !== "string" || typeof page.title !== "string" || !Array.isArray(page.sections)) continue;
+      for (var s = 0; s < page.sections.length && found < 50; s++) {
+        var section = page.sections[s];
+        if (!section || typeof section.text !== "string") continue;
+        var text = norm(section.text);
+        var at = text.indexOf(needle);
+        if (at < 0) continue;
+        var href = page.path + (typeof section.anchor === "string" && section.anchor ? "#" + section.anchor : "");
+        if (!hrefPattern.test(href)) continue;
+        var item = document.createElement("li");
+        var link = document.createElement("a");
+        link.setAttribute("href", href);
+        link.textContent = page.title;
+        var snippet = document.createElement("span");
+        snippet.className = "search-snippet";
+        var start = Math.max(0, at - 40);
+        var end = Math.min(section.text.length, at + needle.length + 80);
+        snippet.textContent = (start > 0 ? "…" : "") + section.text.slice(start, end) + (end < section.text.length ? "…" : "");
+        item.appendChild(link);
+        item.appendChild(snippet);
+        list.appendChild(item);
+        found++;
+      }
+    }
+    status.textContent = found === 0 ? "Ничего не найдено." : "Найдено совпадений: " + String(found);
+  }
+  input.addEventListener("input", function () { render(input.value); });
+  if (clearButton) clearButton.addEventListener("click", function () { input.value = ""; render(""); input.focus(); });
+  render(input.value);
+})();</script>
+</body>
+</html>

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'; script-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Перенесённая заметка</title>
+<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; color: #1f2430; background: #fff; font-family: "Segoe UI", "Noto Sans", Arial, sans-serif; font-size: 15px; line-height: 1.55; }
+a { color: #2d4f9e; text-decoration: underline; text-underline-offset: 2px; }
+.document { max-width: 860px; margin: 0 auto; padding: 28px 32px 48px; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.2em 0 0.55em; break-after: avoid; page-break-after: avoid; }
+h1 { font-size: 1.8em; } h2 { font-size: 1.45em; } h3 { font-size: 1.22em; } h4 { font-size: 1.08em; } h5, h6 { font-size: 1em; }
+p { margin: 0.7em 0; }
+ul, ol { margin: 0.6em 0; padding-left: 1.6em; }
+li > p { margin: 0.2em 0; }
+blockquote { margin: 0.9em 0; padding: 0.3em 1em; border-left: 3px solid #b8c2dc; color: #3a4358; background: #f7f8fc; }
+hr { border: 0; border-top: 1px solid #d8dce8; margin: 1.4em 0; }
+code { font-family: "Cascadia Mono", Consolas, "Liberation Mono", monospace; font-size: 0.93em; background: #f1f3f8; padding: 0.08em 0.3em; border-radius: 3px; }
+pre { margin: 0.9em 0; padding: 12px 14px; background: #f5f6fa; border: 1px solid #e0e4ee; border-radius: 6px; overflow: hidden; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+pre code { background: transparent; padding: 0; font-size: 0.9em; }
+.code-block { margin: 0.9em 0; }
+.code-language { font-size: 0.78em; color: #5b6478; margin-bottom: 4px; text-transform: lowercase; }
+.table-wrap { margin: 1em 0; overflow-x: auto; max-width: 100%; }
+table { border-collapse: collapse; width: 100%; max-width: 100%; table-layout: auto; font-size: 0.94em; }
+th, td { border: 1px solid #cfd5e4; padding: 7px 9px; vertical-align: top; text-align: left; overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
+th { background: #f3f5fa; font-weight: 600; }
+.literal-html { white-space: pre-wrap; overflow-wrap: anywhere; background: #f7f8fa; border: 1px dashed #d4d8e3; padding: 10px 12px; border-radius: 5px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 0.88em; }
+.figure { display: inline-block; max-width: 100%; vertical-align: top; margin: 0.5em 0; }
+figure { margin: 1em 0; max-width: 100%; break-inside: avoid; page-break-inside: avoid; }
+img { display: block; max-width: 100%; height: auto; }
+.figure img, figure img { margin: 0 auto; }
+.caption, figcaption { display: block; margin-top: 5px; color: #4e586d; font-size: 0.88em; text-align: center; overflow-wrap: anywhere; }
+.asset-missing { display: inline-block; padding: 6px 10px; border: 1px dashed #b9c0d1; border-radius: 4px; color: #5a6377; background: #fafbfe; font-style: italic; }
+.placeholder { margin: 0.5em 0; }
+.plain-link { color: inherit; }
+.task-box { font-family: Consolas, monospace; margin-right: 0.3em; }
+.page-nav { max-width: 860px; margin: 0 auto; padding: 16px 32px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; font-size: 0.92em; }
+.page-path { color: #5c6579; overflow-wrap: anywhere; }
+.site-index { max-width: 900px; margin: 0 auto; padding: 28px 32px 48px; }
+.site-index h1 { margin-top: 0; }
+.search-box { display: flex; flex-wrap: wrap; gap: 8px; margin: 1em 0 0.5em; }
+.search-box input { flex: 1 1 240px; min-width: 0; padding: 8px 10px; border: 1px solid #b9c1d3; border-radius: 4px; font: inherit; }
+.search-results { list-style: none; padding: 0; margin: 0.5em 0 1.4em; }
+.search-results li { padding: 8px 0; border-bottom: 1px solid #e4e8f1; }
+.search-results .search-snippet { display: block; color: #4c566b; font-size: 0.9em; overflow-wrap: anywhere; }
+.search-status { min-height: 1.3em; color: #4c566b; font-size: 0.9em; }
+.toc ul { list-style: none; padding-left: 1.15em; }
+.toc > ul { padding-left: 0; }
+.toc li { margin: 0.3em 0; }
+.toc .folder { font-weight: 600; color: #2d3445; }
+.toc .page-link { display: inline-block; }
+@page { size: A4; margin: 14mm; }
+@media print {
+  html, body { background: #fff; }
+  body { font-size: 11pt; }
+  .document { max-width: none; padding: 0; margin: 0; }
+  .page-nav, .search-box, .search-results, .no-print { display: none !important; }
+  .table-wrap { overflow: visible; }
+  thead { display: table-header-group; }
+  tr, img, figure, pre, blockquote { break-inside: avoid; page-break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; page-break-after: avoid; }
+  a { color: inherit; text-decoration: none; }
+}
+</style>
+</head>
+<body>
+<article class="document">
+<h1 id="перенесённая-заметка">Перенесённая заметка</h1>
+<h2 id="раздел-назначения">Раздел назначения</h2>
+<p>Текст раздела и <a href="#%D1%80%D0%B0%D0%B7%D0%B4%D0%B5%D0%BB-%D0%BD%D0%B0%D0%B7%D0%BD%D0%B0%D1%87%D0%B5%D0%BD%D0%B8%D1%8F">переход к разделу</a>.</p>
+<div class="table-wrap"><table><thead><tr><th>Колонка</th><th>Значение</th></tr></thead><tbody><tr><td>A</td><td>1</td></tr></tbody></table></div>
+<p><span class="figure"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAGElEQVR4nGLRqDjBgA0wYRWlkwQgAAD//9VcAXdS5044AAAAAElFTkSuQmCC" alt="План" width="240" style="width:240px;max-width:100%;height:auto"><span class="caption">Подпись плана</span></span></p>
+<p><span class="plain-link">Соседняя подпись</span> и <span class="plain-link">внешний</span>.</p>
+<p class="literal-html">&lt;script&gt;window.__noteExecuted = true&lt;/script&gt;
+</p>
+</article>
+</body>
+</html>

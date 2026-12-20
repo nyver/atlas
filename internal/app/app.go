@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"atlas/internal/assistant"
+	export "atlas/internal/export"
 	"atlas/internal/gitversion"
 	"atlas/internal/index"
 	"atlas/internal/platform"
@@ -32,6 +33,8 @@ type Dialogs interface {
 	ChooseImage() (string, error)
 	ChooseFiles() ([]string, error)
 	SaveCopy() (string, error)
+	SaveExportFile(format, defaultName string) (string, error)
+	ChooseExportDirectory() (string, error)
 	Exit()
 }
 
@@ -53,6 +56,7 @@ type App struct {
 	assistantTransport     http.RoundTripper
 	forget                 *forgetApproval
 	removeProfileSecrets   func(string) error
+	configureExport        func(*export.Options)
 	version, sqliteVersion string
 }
 
@@ -89,6 +93,7 @@ type active struct {
 	attachmentMu          sync.Mutex
 	attachmentScan        *attachmentScanTask
 	publishAttachmentScan func(AttachmentScanEvent)
+	exports               *export.Service
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
@@ -119,6 +124,9 @@ func Shutdown(a *App) {
 }
 
 func (s *active) stop() {
+	if s.exports != nil {
+		s.exports.Close()
+	}
 	s.captureMu.Lock()
 	s.hotkeyStopped = true
 	s.capturePendingSeq = 0
@@ -237,6 +245,40 @@ func failureFor(err error) Failure {
 		return Failure{"GIT_REJECTED", "Git отклонил команду. Проверьте состояние, настройки пользователя и hooks.", false}
 	case errors.Is(err, gitversion.ErrRepository):
 		return Failure{"GIT_REPOSITORY", "Рабочее дерево Git недоступно.", false}
+	case errors.Is(err, vault.ErrPrivacy):
+		return Failure{"PRIVACY_DAMAGED", "Настройки приватных папок повреждены или имеют неизвестную версию. Явно сбросьте список, чтобы продолжить.", false}
+	case errors.Is(err, vault.ErrPrivacyReview):
+		return Failure{"PRIVACY_REVIEW_REQUIRED", "Приватная папка отсутствует, перемещена или заменена. Пересмотрите исключения в профиле.", false}
+	case errors.Is(err, vault.ErrPrivacyRevision):
+		return Failure{"PRIVACY_STALE", "Список приватных папок изменился. Обновите его и повторите действие.", true}
+	case errors.Is(err, export.ErrPlanUnavailable):
+		return Failure{"EXPORT_PLAN_UNAVAILABLE", "План экспорта устарел или недоступен. Подготовьте состав заново.", true}
+	case errors.Is(err, export.ErrPlanStale):
+		return Failure{"EXPORT_PLAN_STALE", "Состав, источники или настройки изменились. Подготовьте новый просмотр.", true}
+	case errors.Is(err, export.ErrIssuesPending):
+		return Failure{"EXPORT_ISSUES_PENDING", "Подтвердите пропуски или повторите подготовку проблемных иллюстраций.", false}
+	case errors.Is(err, export.ErrScanIncomplete):
+		return Failure{"EXPORT_SCAN_INCOMPLETE", "Не удалось проверить часть выбранного дерева. Проверьте доступ и повторите.", true}
+	case errors.Is(err, export.ErrEmptySelection):
+		return Failure{"EXPORT_EMPTY_SELECTION", "В выбранном составе не осталось страниц после применения исключений.", false}
+	case errors.Is(err, export.ErrDestinationChanged):
+		return Failure{"EXPORT_DESTINATION_CHANGED", "Папка назначения изменилась или недоступна. Выберите место заново.", true}
+	case errors.Is(err, export.ErrUncertainPublish):
+		return Failure{"EXPORT_UNCERTAIN", "Результат записи не подтверждён. Проверьте итоговый путь перед повтором.", false}
+	case errors.Is(err, export.ErrPrivateTarget):
+		return Failure{"EXPORT_PRIVATE_TARGET", "Заметка находится в приватной папке и исключена из экспорта.", false}
+	case errors.Is(err, export.ErrPrintUnavailable), errors.Is(err, render.ErrExportPrint):
+		return Failure{"PRINT_UNAVAILABLE", "Системный диалог печати недоступен в этой среде. Автономный HTML остаётся доступен.", false}
+	case errors.Is(err, export.ErrPDFUnavailable):
+		return Failure{"PDF_UNAVAILABLE", "Создание PDF недоступно в этой среде. Автономный HTML остаётся доступен.", false}
+	case errors.Is(err, export.ErrLimit):
+		return Failure{"EXPORT_LIMIT", "Превышен допустимый размер или лимит экспорта.", false}
+	case errors.Is(err, export.ErrCancelled):
+		return Failure{"EXPORT_CANCELLED", "Операция экспорта отменена.", true}
+	case errors.Is(err, export.ErrBusy):
+		return Failure{"EXPORT_BUSY", "Дождитесь завершения текущей операции экспорта.", true}
+	case errors.Is(err, export.ErrSiteIntegrity):
+		return Failure{"EXPORT_SITE_BROKEN", "Внутренние ссылки сайта не прошли проверку. Повторите подготовку.", true}
 	case errors.Is(err, render.ErrTimeout):
 		return Failure{"RENDER_TIMEOUT", "Не удалось построить схему за отведённое время.", true}
 	case errors.Is(err, render.ErrPassword):
@@ -473,6 +515,12 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 		git: gitversion.New(w, rasterizeGitSVG), renders: render.NewQueue(ctx), previews: render.NewCache(w.DataDir),
 		publishAutoCommit: a.publishAutoCommit, publishAttachmentScan: a.publishAttachment,
 		autoCommitBatchWindow: autoCommitBatchWindow}
+	exportOptions := export.Options{Root: w.RootPath, RootIdentity: w.RootIdentity, ProfileDir: w.DataDir,
+		Renderer: export.NewDefaultRenderer(w.RootPath, w.DataDir), ToPDF: defaultExportPDF, ShowPrint: defaultExportPrint}
+	if a.configureExport != nil {
+		a.configureExport(&exportOptions)
+	}
+	a.current.exports = export.NewService(ctx, exportOptions)
 	a.startHotkey(a.current)
 	log := &diagnosticLog{profile: w.DataDir, limit: 5 << 20}
 	a.current.log = log

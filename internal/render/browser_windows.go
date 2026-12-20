@@ -354,7 +354,12 @@ var (
 		if uri != nil {
 			defer windows.CoTaskMemFree(unsafe.Pointer(uri))
 		}
-		if int32(code) < 0 || uri == nil || windows.UTF16PtrToString(uri) != workerPage {
+		if int32(code) < 0 || uri == nil {
+			code, _, _ := syscall.SyscallN(table[8], uintptr(args), 1)
+			return code
+		}
+		allowed := windows.UTF16PtrToString(uri)
+		if allowed != workerPage && allowed != exportWorkerPage {
 			code, _, _ := syscall.SyscallN(table[8], uintptr(args), 1)
 			return code
 		}

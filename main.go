@@ -82,10 +82,33 @@ func (d *dialogs) SaveDiagnostics() (string, error) {
 		DefaultFilename: "Atlas-диагностика.json", Filters: []runtime.FileFilter{{DisplayName: "JSON", Pattern: "*.json"}}})
 }
 
+func (d *dialogs) SaveExportFile(format, defaultName string) (string, error) {
+	title, pattern, name := "Сохранить автономный HTML", "*.html", "HTML"
+	if format == "pdf" {
+		title, pattern, name = "Сохранить PDF", "*.pdf", "PDF"
+	}
+	if defaultName == "" {
+		defaultName = "note" + strings.TrimPrefix(pattern, "*")
+	}
+	return runtime.SaveFileDialog(d.ctx, runtime.SaveDialogOptions{Title: title, DefaultFilename: defaultName,
+		Filters: []runtime.FileFilter{{DisplayName: name, Pattern: pattern}}})
+}
+
+func (d *dialogs) ChooseExportDirectory() (string, error) {
+	return runtime.OpenDirectoryDialog(d.ctx, runtime.OpenDialogOptions{Title: "Выберите папку для сайта", DefaultDirectory: d.initialFolder})
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == render.BrowserMode {
 		worker, err := fs.Sub(assets, "frontend/dist/render")
 		if err != nil || render.RunBrowserWorker(worker) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == render.ExportWorkerMode {
+		if err := render.RunExportWorker(); err != nil {
+			_, _ = os.Stderr.WriteString("export worker: " + err.Error() + "\n")
 			os.Exit(1)
 		}
 		return

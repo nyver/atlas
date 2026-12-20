@@ -4,6 +4,8 @@ import {app} from '../models';
 
 export function AcknowledgeCapture(arg1:app.AcknowledgeCaptureRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
+export function AddPrivateFolder(arg1:app.AddPrivateFolderRequest):Promise<app.Result_atlas_internal_app_PrivacyView_>;
+
 export function AnswerSnapshot(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_assistant_Answer_>;
 
 export function ApplyEdit(arg1:app.ApplyEditRequest):Promise<app.Result___atlas_internal_app_EditApplyResult_>;
@@ -20,11 +22,17 @@ export function AutoSaveSettings(arg1:app.SessionRef):Promise<app.Result_atlas_i
 
 export function Backlinks(arg1:app.NoteDetailsRequest):Promise<app.Result_atlas_internal_app_NoteInfo_>;
 
+export function BeginNoteExport(arg1:app.ExportNoteRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
+
+export function BeginSiteExport(arg1:app.ExportSiteRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
+
 export function Cancel(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function CancelAttachmentScan(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function CancelCommit(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_Snapshot_>;
+
+export function CancelExportTask(arg1:app.ExportTaskRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function CancelForget(arg1:app.ForgetRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
@@ -50,13 +58,19 @@ export function ChangeRange(arg1:app.ChangeRangeRequest):Promise<app.Result_atla
 
 export function ChooseAttachmentFiles(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_PickFilesResponse_>;
 
+export function ChooseNoteExportDestination(arg1:app.NoteExportDestinationRequest):Promise<app.Result_atlas_internal_app_ExportDestinationChoice_>;
+
 export function ChooseRendererTool(arg1:app.ToolRequest):Promise<app.Result_atlas_internal_app_RendererSettings_>;
+
+export function ChooseSiteExportDestination(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_ExportDestinationChoice_>;
 
 export function ChooseVault(arg1:app.ChooseRequest):Promise<app.Result_atlas_internal_app_OpenResponse_>;
 
 export function CloseVault(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function ConfirmCommit(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_gitversion_CommitResult_>;
+
+export function ConfirmExportPlan(arg1:app.ExportPlanRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
 
 export function ConfirmGenerate(arg1:app.GenerateConfirmRequest):Promise<app.Result_atlas_internal_app_GenerateConfirmResponse_>;
 
@@ -85,6 +99,8 @@ export function Diagnostics(arg1:app.SessionRef):Promise<app.Result_atlas_intern
 export function DiscardBuffer(arg1:app.DiscardRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function DuplicateNode(arg1:app.DuplicateNodeRequest):Promise<app.Result_atlas_internal_vault_CopyResult_>;
+
+export function ExportTaskStatus(arg1:app.ExportTaskRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
 
 export function FavoritesPage(arg1:app.CollectionRequest):Promise<app.Result_atlas_internal_app_CollectionPage_>;
 
@@ -178,6 +194,8 @@ export function PreviewForget(arg1:app.RecentRequest):Promise<app.Result_atlas_i
 
 export function PreviewGitAutoCommit(arg1:app.GitTemplateRequest):Promise<app.Result_atlas_internal_app_GitTemplatePreview_>;
 
+export function PrivacySettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_PrivacyView_>;
+
 export function Probe(arg1:app.SessionRef):Promise<app.Result_atlas_internal_assistant_ModelList_>;
 
 export function PutDraft(arg1:app.PutDraftRequest):Promise<app.Result_atlas_internal_app_Done_>;
@@ -187,6 +205,8 @@ export function Quit():Promise<app.Result_atlas_internal_app_Done_>;
 export function ReadAsset(arg1:app.AssetRequest):Promise<app.Result_atlas_internal_vault_Asset_>;
 
 export function ReadFile(arg1:app.FileRequest):Promise<app.Result_atlas_internal_vault_Document_>;
+
+export function RebindPrivateFolder(arg1:app.RebindPrivateFolderRequest):Promise<app.Result_atlas_internal_app_PrivacyView_>;
 
 export function RebuildIndex(arg1:app.SessionRef):Promise<app.Result_atlas_internal_index_Status_>;
 
@@ -212,6 +232,8 @@ export function RefreshFile(arg1:app.FileRequest):Promise<app.Result_atlas_inter
 
 export function RejectEdit(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
+export function RemovePrivateFolder(arg1:app.RemovePrivateFolderRequest):Promise<app.Result_atlas_internal_app_PrivacyView_>;
+
 export function RenameNode(arg1:app.RenameNodeRequest):Promise<app.Result_atlas_internal_vault_MoveResult_>;
 
 export function RenderDiagram(arg1:app.PreviewRequest):Promise<app.Result_atlas_internal_app_PreviewResponse_>;
@@ -224,6 +246,8 @@ export function RendererSettings(arg1:app.SessionRef):Promise<app.Result_atlas_i
 
 export function ResetAttachmentSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_AttachmentSettingsView_>;
 
+export function ResetPrivacy(arg1:app.ResetPrivacyRequest):Promise<app.Result_atlas_internal_app_PrivacyView_>;
+
 export function ResolveDocumentLink(arg1:app.ResolveDocumentRequest):Promise<app.Result_atlas_internal_app_LinkedResponse_>;
 
 export function ResolveDraft(arg1:app.ResolveDraftRequest):Promise<app.Result_atlas_internal_app_Done_>;
@@ -235,6 +259,8 @@ export function ResolveVaultPath(arg1:app.ResolveVaultPathRequest):Promise<app.R
 export function ResolveVisual(arg1:app.VisualRequest):Promise<app.Result_atlas_internal_vault_Node_>;
 
 export function RestoreDraft(arg1:app.ResolveDraftRequest):Promise<app.Result_atlas_internal_vault_DraftEntry_>;
+
+export function RetryExportPlan(arg1:app.ExportPlanRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
 
 export function SaveCopy(arg1:app.CopyRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
@@ -267,6 +293,8 @@ export function SetNotesSettings(arg1:app.NotesSettingsRequest):Promise<app.Resu
 export function SetRendererMode(arg1:app.RendererModeRequest):Promise<app.Result_atlas_internal_app_RendererSettings_>;
 
 export function SetSecret(arg1:app.ModelSecretRequest):Promise<app.Result_atlas_internal_assistant_SettingsView_>;
+
+export function SkipExportIssues(arg1:app.ExportSkipRequest):Promise<app.Result_atlas_internal_export_Plan_>;
 
 export function StageDiagramEdit(arg1:app.AnswerRequest):Promise<app.Result___atlas_internal_assistant_FileEdit_>;
 
