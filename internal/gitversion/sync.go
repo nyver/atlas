@@ -175,7 +175,22 @@ func (r *Repository) SyncAction(id string) string {
 type SyncResult struct {
 	Status     Snapshot `json:"status"`
 	Unsafe     bool     `json:"unsafe"`
+	Relation   string   `json:"relation,omitempty"`   // equal, ahead, behind, diverged
+	NextAction string   `json:"nextAction,omitempty"` // none, push, pull, merge
 	Reconciled bool     `json:"-"`
+}
+
+func syncRelation(state Snapshot) (string, string) {
+	switch {
+	case state.Ahead == 0 && state.Behind == 0:
+		return "equal", "none"
+	case state.Ahead > 0 && state.Behind == 0:
+		return "ahead", "push"
+	case state.Ahead == 0 && state.Behind > 0:
+		return "behind", "pull"
+	default:
+		return "diverged", "merge"
+	}
 }
 
 func (r *Repository) ConfirmSync(ctx context.Context, id string, check DraftCheck) (SyncResult, error) {
@@ -210,6 +225,9 @@ func (r *Repository) ConfirmSync(ctx context.Context, id string, check DraftChec
 	result := SyncResult{Status: after, Reconciled: true, Unsafe: plan.Action == "pull" && (statusErr != nil || after.Busy || len(after.Changes) != 0)}
 	if statusErr != nil || result.Unsafe || after.Branch != plan.Branch {
 		return result, ErrUncertain
+	}
+	if plan.Action == "fetch" && commandErr == nil {
+		result.Relation, result.NextAction = syncRelation(after)
 	}
 	if commandErr != nil {
 		if plan.Action == "push" && !errors.Is(commandErr, ErrAuth) && !errors.Is(commandErr, ErrDiverged) {

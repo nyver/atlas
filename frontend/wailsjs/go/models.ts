@@ -1574,6 +1574,7 @@ export namespace app {
 	    drafts: string[];
 	    recovery: string[];
 	    assistantHistory: boolean;
+	    gitMergeCopies: number;
 	    unreadable: number;
 	    forgetPending: boolean;
 	    filesRemain: boolean;
@@ -1591,6 +1592,7 @@ export namespace app {
 	        this.drafts = source["drafts"];
 	        this.recovery = source["recovery"];
 	        this.assistantHistory = source["assistantHistory"];
+	        this.gitMergeCopies = source["gitMergeCopies"];
 	        this.unreadable = source["unreadable"];
 	        this.forgetPending = source["forgetPending"];
 	        this.filesRemain = source["filesRemain"];
@@ -1704,6 +1706,62 @@ export namespace app {
 	        this.dirtyIds = source["dirtyIds"];
 	    }
 	}
+	export class GitConfirmMergeRequest {
+	    sessionId: string;
+	    jobId: string;
+	    planId: string;
+	    generation: number;
+	    dirtyIds: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new GitConfirmMergeRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.jobId = source["jobId"];
+	        this.planId = source["planId"];
+	        this.generation = source["generation"];
+	        this.dirtyIds = source["dirtyIds"];
+	    }
+	}
+	export class GitDescribeSyncRequest {
+	    sessionId: string;
+	    jobId: string;
+	    action: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GitDescribeSyncRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.jobId = source["jobId"];
+	        this.action = source["action"];
+	    }
+	}
+	export class GitDiagnoseSyncRequest {
+	    sessionId: string;
+	    jobId: string;
+	    action: string;
+	    remote: string;
+	    target: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GitDiagnoseSyncRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.jobId = source["jobId"];
+	        this.action = source["action"];
+	        this.remote = source["remote"];
+	        this.target = source["target"];
+	    }
+	}
 	export class GitDiffRequest {
 	    sessionId: string;
 	    jobId: string;
@@ -1780,6 +1838,22 @@ export namespace app {
 	        this.action = source["action"];
 	    }
 	}
+	export class GitPrepareMergeRequest {
+	    sessionId: string;
+	    jobId: string;
+	    dirtyIds: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new GitPrepareMergeRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.jobId = source["jobId"];
+	        this.dirtyIds = source["dirtyIds"];
+	    }
+	}
 	export class GitRemoteRequest {
 	    sessionId: string;
 	    jobId: string;
@@ -1794,6 +1868,68 @@ export namespace app {
 	        this.sessionId = source["sessionId"];
 	        this.jobId = source["jobId"];
 	        this.enabled = source["enabled"];
+	    }
+	}
+	export class GitRestoreMergeBackupRequest {
+	    sessionId: string;
+	    jobId: string;
+	    operationId: string;
+	    entryId: string;
+	    dirId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GitRestoreMergeBackupRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.jobId = source["jobId"];
+	        this.operationId = source["operationId"];
+	        this.entryId = source["entryId"];
+	        this.dirId = source["dirId"];
+	    }
+	}
+	export class GitResumeMergeRequest {
+	    sessionId: string;
+	    jobId: string;
+	    operationId: string;
+	    action: string;
+	    dirtyIds: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new GitResumeMergeRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.jobId = source["jobId"];
+	        this.operationId = source["operationId"];
+	        this.action = source["action"];
+	        this.dirtyIds = source["dirtyIds"];
+	    }
+	}
+	export class GitSelectMergeBlockRequest {
+	    sessionId: string;
+	    jobId: string;
+	    planId: string;
+	    fileId: string;
+	    blockId: string;
+	    side: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GitSelectMergeBlockRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.jobId = source["jobId"];
+	        this.planId = source["planId"];
+	        this.fileId = source["fileId"];
+	        this.blockId = source["blockId"];
+	        this.side = source["side"];
 	    }
 	}
 	export class GitShowRequest {
@@ -3809,6 +3945,40 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.value = this.convertValues(source["value"], assistant.FileEdit);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result___atlas_internal_gitversion_MergeBackupOperation_ {
+	    ok: boolean;
+	    value?: gitversion.MergeBackupOperation[];
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result___atlas_internal_gitversion_MergeBackupOperation_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], gitversion.MergeBackupOperation);
 	        this.error = this.convertValues(source["error"], Failure);
 	    }
 	
@@ -6206,6 +6376,108 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class Result_atlas_internal_gitversion_MergePlan_ {
+	    ok: boolean;
+	    value?: gitversion.MergePlan;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_gitversion_MergePlan_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], gitversion.MergePlan);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_gitversion_MergeRecovery_ {
+	    ok: boolean;
+	    value?: gitversion.MergeRecovery;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_gitversion_MergeRecovery_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], gitversion.MergeRecovery);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_gitversion_MergeResult_ {
+	    ok: boolean;
+	    value?: gitversion.MergeResult;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_gitversion_MergeResult_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], gitversion.MergeResult);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Result_atlas_internal_gitversion_Range_ {
 	    ok: boolean;
 	    value?: gitversion.Range;
@@ -6287,6 +6559,74 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.value = this.convertValues(source["value"], gitversion.Snapshot);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_gitversion_SyncDestination_ {
+	    ok: boolean;
+	    value?: gitversion.SyncDestination;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_gitversion_SyncDestination_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], gitversion.SyncDestination);
+	        this.error = this.convertValues(source["error"], Failure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Result_atlas_internal_gitversion_SyncDiagnosis_ {
+	    ok: boolean;
+	    value?: gitversion.SyncDiagnosis;
+	    error?: Failure;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result_atlas_internal_gitversion_SyncDiagnosis_(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.value = this.convertValues(source["value"], gitversion.SyncDiagnosis);
 	        this.error = this.convertValues(source["error"], Failure);
 	    }
 	
@@ -9042,6 +9382,307 @@ export namespace gitversion {
 		    return a;
 		}
 	}
+	export class MergeBackupEntry {
+	    id: string;
+	    path: string;
+	    side: string;
+	    oid: string;
+	    size: number;
+	    exists: boolean;
+	    revision?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MergeBackupEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.path = source["path"];
+	        this.side = source["side"];
+	        this.oid = source["oid"];
+	        this.size = source["size"];
+	        this.exists = source["exists"];
+	        this.revision = source["revision"];
+	    }
+	}
+	export class MergeBackupOperation {
+	    operationId: string;
+	    planId: string;
+	    branch: string;
+	    localOid: string;
+	    remoteOid: string;
+	    baseOid: string;
+	    createdAt: string;
+	    entries: MergeBackupEntry[];
+	
+	    static createFrom(source: any = {}) {
+	        return new MergeBackupOperation(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.operationId = source["operationId"];
+	        this.planId = source["planId"];
+	        this.branch = source["branch"];
+	        this.localOid = source["localOid"];
+	        this.remoteOid = source["remoteOid"];
+	        this.baseOid = source["baseOid"];
+	        this.createdAt = source["createdAt"];
+	        this.entries = this.convertValues(source["entries"], MergeBackupEntry);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class MergeBlock {
+	    id: string;
+	    kind: string;
+	    local: string;
+	    remote: string;
+	    base?: string;
+	    startLine: number;
+	    choice: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MergeBlock(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.kind = source["kind"];
+	        this.local = source["local"];
+	        this.remote = source["remote"];
+	        this.base = source["base"];
+	        this.startLine = source["startLine"];
+	        this.choice = source["choice"];
+	    }
+	}
+	export class MergeSide {
+	    exists: boolean;
+	    oid?: string;
+	    size: number;
+	    binary?: boolean;
+	    text?: string;
+	    mode?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MergeSide(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.exists = source["exists"];
+	        this.oid = source["oid"];
+	        this.size = source["size"];
+	        this.binary = source["binary"];
+	        this.text = source["text"];
+	        this.mode = source["mode"];
+	    }
+	}
+	export class MergeFile {
+	    id: string;
+	    path: string;
+	    status: string;
+	    kind: string;
+	    local: MergeSide;
+	    remote: MergeSide;
+	    blocks: MergeBlock[];
+	    result: string;
+	    resultExists: boolean;
+	    resultKnown: boolean;
+	    resultBinary?: boolean;
+	    resolved: boolean;
+	    unresolved: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MergeFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.path = source["path"];
+	        this.status = source["status"];
+	        this.kind = source["kind"];
+	        this.local = this.convertValues(source["local"], MergeSide);
+	        this.remote = this.convertValues(source["remote"], MergeSide);
+	        this.blocks = this.convertValues(source["blocks"], MergeBlock);
+	        this.result = source["result"];
+	        this.resultExists = source["resultExists"];
+	        this.resultKnown = source["resultKnown"];
+	        this.resultBinary = source["resultBinary"];
+	        this.resolved = source["resolved"];
+	        this.unresolved = source["unresolved"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class MergePlan {
+	    id: string;
+	    branch: string;
+	    remote: string;
+	    target: string;
+	    localOid: string;
+	    remoteOid: string;
+	    baseOid: string;
+	    files: MergeFile[];
+	    unresolved: number;
+	    generation: number;
+	    blocked: boolean;
+	    blockReason?: string;
+	    truncated: boolean;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MergePlan(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.branch = source["branch"];
+	        this.remote = source["remote"];
+	        this.target = source["target"];
+	        this.localOid = source["localOid"];
+	        this.remoteOid = source["remoteOid"];
+	        this.baseOid = source["baseOid"];
+	        this.files = this.convertValues(source["files"], MergeFile);
+	        this.unresolved = source["unresolved"];
+	        this.generation = source["generation"];
+	        this.blocked = source["blocked"];
+	        this.blockReason = source["blockReason"];
+	        this.truncated = source["truncated"];
+	        this.message = source["message"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class MergeRecovery {
+	    state: string;
+	    operationId?: string;
+	    planId?: string;
+	    branch?: string;
+	    localOid?: string;
+	    remoteOid?: string;
+	    resultTree?: string;
+	    resultOid?: string;
+	    phase?: string;
+	    paths: string[];
+	    canContinue: boolean;
+	    canCancel: boolean;
+	    unsafe: boolean;
+	    message?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MergeRecovery(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.state = source["state"];
+	        this.operationId = source["operationId"];
+	        this.planId = source["planId"];
+	        this.branch = source["branch"];
+	        this.localOid = source["localOid"];
+	        this.remoteOid = source["remoteOid"];
+	        this.resultTree = source["resultTree"];
+	        this.resultOid = source["resultOid"];
+	        this.phase = source["phase"];
+	        this.paths = source["paths"];
+	        this.canContinue = source["canContinue"];
+	        this.canCancel = source["canCancel"];
+	        this.unsafe = source["unsafe"];
+	        this.message = source["message"];
+	    }
+	}
+	export class MergeResult {
+	    status: Snapshot;
+	    oid?: string;
+	    paths: string[];
+	    operationId?: string;
+	    unsafe: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new MergeResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = this.convertValues(source["status"], Snapshot);
+	        this.oid = source["oid"];
+	        this.paths = source["paths"];
+	        this.operationId = source["operationId"];
+	        this.unsafe = source["unsafe"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class Range {
 	    files: FileDiff[];
 	    total: number;
@@ -9109,9 +9750,75 @@ export namespace gitversion {
 	    }
 	}
 	
+	export class SyncDestination {
+	    action: string;
+	    branch: string;
+	    remote: string;
+	    target: string;
+	    transport: string;
+	    safeRemote: string;
+	    pushTransport?: string;
+	    safePushRemote?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncDestination(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.action = source["action"];
+	        this.branch = source["branch"];
+	        this.remote = source["remote"];
+	        this.target = source["target"];
+	        this.transport = source["transport"];
+	        this.safeRemote = source["safeRemote"];
+	        this.pushTransport = source["pushTransport"];
+	        this.safePushRemote = source["safePushRemote"];
+	    }
+	}
+	export class SyncDiagnosis {
+	    action: string;
+	    transport: string;
+	    safeRemote: string;
+	    category: string;
+	    hint: string;
+	    readable: boolean;
+	    readCategory: string;
+	    pushTransport?: string;
+	    safePushRemote?: string;
+	    pushChecked: boolean;
+	    pushReadable: boolean;
+	    pushCategory?: string;
+	    pushUncertain: boolean;
+	    checkedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncDiagnosis(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.action = source["action"];
+	        this.transport = source["transport"];
+	        this.safeRemote = source["safeRemote"];
+	        this.category = source["category"];
+	        this.hint = source["hint"];
+	        this.readable = source["readable"];
+	        this.readCategory = source["readCategory"];
+	        this.pushTransport = source["pushTransport"];
+	        this.safePushRemote = source["safePushRemote"];
+	        this.pushChecked = source["pushChecked"];
+	        this.pushReadable = source["pushReadable"];
+	        this.pushCategory = source["pushCategory"];
+	        this.pushUncertain = source["pushUncertain"];
+	        this.checkedAt = source["checkedAt"];
+	    }
+	}
 	export class SyncResult {
 	    status: Snapshot;
 	    unsafe: boolean;
+	    relation?: string;
+	    nextAction?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new SyncResult(source);
@@ -9121,6 +9828,8 @@ export namespace gitversion {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.status = this.convertValues(source["status"], Snapshot);
 	        this.unsafe = source["unsafe"];
+	        this.relation = source["relation"];
+	        this.nextAction = source["nextAction"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

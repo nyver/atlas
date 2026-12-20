@@ -68,6 +68,11 @@ const exportStore = useExport()
 const { settings: gitSettings, status: gitStatus, autoCommitLabel, autoCommitJob } = storeToRefs(git)
 const gitOpen = ref(false)
 const gitDirty = computed(() => tabs.value.filter(tab => tab.dirty || tab.pendingCell || tab.saving || tab.uncertain))
+async function saveAllForGit() {
+  for (const tab of [...tabs.value]) {
+    if ((tab.dirty || tab.pendingCell || tab.uncertain) && !tab.base.readOnly) await store.save(tab)
+  }
+}
 const documentMode = computed(() => {
   const tab = current.value
   if (gitSettings.value?.readOnly || (tab?.mode === 'live' && (tab.base.readOnly || !isMarkdown(tab.path)))) return 'read'
@@ -2274,8 +2279,9 @@ onBeforeUnmount(() => {
     <DiagramViewer />
     <GitPanel
       v-if="active && gitOpen" :key="active.sessionId" :session-id="active.sessionId"
-      :file-id="inspectedImage?.id || current?.fileId || ''" :dirty="gitDirty"
+      :file-id="inspectedImage?.id || current?.fileId || ''" :dirty="gitDirty" :root-id="active.rootId"
       @close="gitOpen = false" @refresh="store.reconcileAfterGit" @restored="node => { store.reconcileAfterGit(); openNode(node) }"
+      @save-all="saveAllForGit"
     />
     <dialog ref="dialog" class="dialog" aria-labelledby="modal-title" @cancel.prevent="answer('cancel')">
       <form v-if="modal" @submit.prevent="answer('primary')">
@@ -2293,6 +2299,10 @@ onBeforeUnmount(() => {
           <template v-if="modal.forget.recovery.length">
             <h3>Восстановление</h3>
             <ul><li v-for="(path, index) in modal.forget.recovery" :key="index">{{ path }}</li></ul>
+          </template>
+          <template v-if="modal.forget.gitMergeCopies">
+            <h3>Копии слияний Git</h3>
+            <p>В профиле сохранено операций слияния: {{ modal.forget.gitMergeCopies }}. Копии вытесненных версий также будут удалены из профиля.</p>
           </template>
           <template v-if="modal.forget.assistantHistory">
             <h3>История ассистента</h3>

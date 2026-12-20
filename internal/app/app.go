@@ -225,6 +225,16 @@ func failureFor(err error) Failure {
 		return Failure{"GIT_DIRTY", "Рабочая папка, открытые вкладки или операция Git требуют проверки.", false}
 	case errors.Is(err, gitversion.ErrDiverged):
 		return Failure{"GIT_DIVERGED", "Ветки разошлись или удалённая ветка опережает локальную. Обе версии сохранены.", false}
+	case errors.Is(err, gitversion.ErrMergeBlocked):
+		return Failure{"GIT_MERGE_BLOCKED", "План слияния заблокирован: обнаружен неподдерживаемый или неоднозначный случай. Частичное применение недоступно.", false}
+	case errors.Is(err, gitversion.ErrMergeUnresolved):
+		return Failure{"GIT_MERGE_UNRESOLVED", "Выберите сторону для каждого конфликтного блока перед подтверждением слияния.", false}
+	case errors.Is(err, gitversion.ErrBackup):
+		return Failure{"GIT_MERGE_BACKUP", "Не удалось сохранить проверяемые копии вытесняемых версий. Слияние не начато.", true}
+	case errors.Is(err, gitversion.ErrMergeRecovery):
+		return Failure{"GIT_MERGE_RECOVERY", "Предыдущее слияние не завершено. Сверьте состояние и продолжите или отмените его.", true}
+	case errors.Is(err, gitversion.ErrMergeUnsafe):
+		return Failure{"GIT_MERGE_UNSAFE", "Состояние слияния не подтверждено. Файлы сохранены, запись приостановлена до сверки.", false}
 	case errors.Is(err, gitversion.ErrUpstream):
 		return Failure{"GIT_UPSTREAM", "Для ветки требуется доступная отслеживаемая ветка и один адрес remote.", false}
 	case errors.Is(err, gitversion.ErrRemote):

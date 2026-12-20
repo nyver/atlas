@@ -94,6 +94,10 @@ export function CancelMentions(arg1) {
   return window['go']['app']['App']['CancelMentions'](arg1);
 }
 
+export function CancelMerge(arg1) {
+  return window['go']['app']['App']['CancelMerge'](arg1);
+}
+
 export function CancelOverview(arg1) {
   return window['go']['app']['App']['CancelOverview'](arg1);
 }
@@ -174,6 +178,10 @@ export function ConfirmGenerate(arg1) {
   return window['go']['app']['App']['ConfirmGenerate'](arg1);
 }
 
+export function ConfirmMerge(arg1) {
+  return window['go']['app']['App']['ConfirmMerge'](arg1);
+}
+
 export function ConfirmQuestion(arg1) {
   return window['go']['app']['App']['ConfirmQuestion'](arg1);
 }
@@ -220,6 +228,14 @@ export function DeleteNode(arg1) {
 
 export function DeletePreview(arg1) {
   return window['go']['app']['App']['DeletePreview'](arg1);
+}
+
+export function DescribeSync(arg1) {
+  return window['go']['app']['App']['DescribeSync'](arg1);
+}
+
+export function DiagnoseSync(arg1) {
+  return window['go']['app']['App']['DiagnoseSync'](arg1);
 }
 
 export function Diagnostics(arg1) {
@@ -334,6 +350,10 @@ export function ListDrafts(arg1) {
   return window['go']['app']['App']['ListDrafts'](arg1);
 }
 
+export function ListMergeBackups(arg1) {
+  return window['go']['app']['App']['ListMergeBackups'](arg1);
+}
+
 export function ListTemplates(arg1) {
   return window['go']['app']['App']['ListTemplates'](arg1);
 }
@@ -344,6 +364,10 @@ export function MentionsPage(arg1) {
 
 export function MentionsStatus(arg1) {
   return window['go']['app']['App']['MentionsStatus'](arg1);
+}
+
+export function MergeRecovery(arg1) {
+  return window['go']['app']['App']['MergeRecovery'](arg1);
 }
 
 export function ModelSettings(arg1) {
@@ -416,6 +440,10 @@ export function PrepareCommit(arg1) {
 
 export function PrepareDiagnosticReport(arg1) {
   return window['go']['app']['App']['PrepareDiagnosticReport'](arg1);
+}
+
+export function PrepareMerge(arg1) {
+  return window['go']['app']['App']['PrepareMerge'](arg1);
 }
 
 export function PreparePDF(arg1) {
@@ -590,6 +618,14 @@ export function RestoreDraft(arg1) {
   return window['go']['app']['App']['RestoreDraft'](arg1);
 }
 
+export function RestoreMergeBackup(arg1) {
+  return window['go']['app']['App']['RestoreMergeBackup'](arg1);
+}
+
+export function ResumeMerge(arg1) {
+  return window['go']['app']['App']['ResumeMerge'](arg1);
+}
+
 export function RetryExportPlan(arg1) {
   return window['go']['app']['App']['RetryExportPlan'](arg1);
 }
@@ -628,6 +664,10 @@ export function Search(arg1) {
 
 export function SearchChats(arg1) {
   return window['go']['app']['App']['SearchChats'](arg1);
+}
+
+export function SelectMergeBlock(arg1) {
+  return window['go']['app']['App']['SelectMergeBlock'](arg1);
 }
 
 export function Send(arg1) {

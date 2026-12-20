@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"atlas/internal/gitversion"
 	"atlas/internal/platform"
 	"atlas/internal/vault"
 )
@@ -28,6 +29,7 @@ type ForgetPreview struct {
 	Drafts           []string `json:"drafts"`
 	Recovery         []string `json:"recovery"`
 	AssistantHistory bool     `json:"assistantHistory"`
+	GitMergeCopies   int      `json:"gitMergeCopies"`
 	Unreadable       int      `json:"unreadable"`
 	ForgetPending    bool     `json:"forgetPending"`
 	FilesRemain      bool     `json:"filesRemain"`
@@ -129,6 +131,16 @@ func (p Profiles) inspectForget(ctx context.Context, data catalogue, id string) 
 			}{"assistant", name, info.Size, info.Modified}); err != nil {
 				return ForgetPlan{}, err
 			}
+		}
+		mergeOps, mergeUnreadable := gitversion.CountMergeBackups(root)
+		plan.Preview.GitMergeCopies = mergeOps
+		plan.Preview.Unreadable += mergeUnreadable
+		if err := encoder.Encode(struct {
+			Kind       string
+			Operations int
+			Unreadable int
+		}{"git-merges", mergeOps, mergeUnreadable}); err != nil {
+			return ForgetPlan{}, err
 		}
 	}
 	copy(plan.recovery[:], hash.Sum(nil))

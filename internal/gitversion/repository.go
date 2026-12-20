@@ -71,6 +71,8 @@ type Repository struct {
 	files                   map[string]string
 	commit                  *commitPlan
 	sync                    *syncPlan
+	merge                   *mergePlan
+	mergeHook               func(string) error
 	autoCommitUncertain     bool
 	history                 *historyPage
 	rasterizeSVG            func(context.Context, []byte) (vault.Asset, error)

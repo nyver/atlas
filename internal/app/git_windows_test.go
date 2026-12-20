@@ -292,6 +292,7 @@ func TestT10GitSyncTemporaryRemote(t *testing.T) {
 	require(t, a.TrustRepository(GitTrustRequest{ja(), first, true}))
 	require(t, b.TrustRepository(GitTrustRequest{jb(), second, true}))
 	expectCode(t, a.PrepareSync(GitPlanRequest{JobRequest: ja(), Action: "push"}), "GIT_REMOTE_DISABLED")
+	expectCode(t, b.PrepareSync(GitPlanRequest{JobRequest: jb(), Action: "fetch"}), "GIT_REMOTE_DISABLED")
 	require(t, a.SetGitRemote(GitRemoteRequest{ja(), true}))
 	require(t, b.SetGitRemote(GitRemoteRequest{jb(), true}))
 	old := require(t, b.ReadFile(FileRequest{secondRef, sb.InitialFileID}))
@@ -303,11 +304,21 @@ func TestT10GitSyncTemporaryRemote(t *testing.T) {
 		t.Fatal(push)
 	}
 	require(t, a.ConfirmSync(GitPlanRequest{JobRequest: ja(), PlanID: push.ID}))
+	behindFetch := require(t, b.PrepareSync(GitPlanRequest{JobRequest: jb(), Action: "fetch"}))
+	behindResult := require(t, b.ConfirmSync(GitPlanRequest{JobRequest: jb(), PlanID: behindFetch.ID}))
+	if behindResult.Relation != "behind" || behindResult.NextAction != "pull" {
+		t.Fatalf("expected behind/pull after fetch, got %+v", behindResult)
+	}
 	expectCode(t, b.PrepareSync(GitPlanRequest{JobRequest: jb(), Action: "pull", DirtyIDs: []string{old.FileID}}), "GIT_DIRTY")
 	pull := require(t, b.PrepareSync(GitPlanRequest{JobRequest: jb(), Action: "pull"}))
 	result := require(t, b.ConfirmSync(GitPlanRequest{JobRequest: jb(), PlanID: pull.ID}))
 	if result.Status.Head != push.Head || require(t, b.RefreshFile(FileRequest{secondRef, old.FileID})).Text != "обновлённыйтермин\n" {
 		t.Fatal(result)
+	}
+	equalFetch := require(t, b.PrepareSync(GitPlanRequest{JobRequest: jb(), Action: "fetch"}))
+	equalResult := require(t, b.ConfirmSync(GitPlanRequest{JobRequest: jb(), PlanID: equalFetch.ID}))
+	if equalResult.Relation != "equal" || equalResult.NextAction != "none" {
+		t.Fatalf("expected equal/none, got %+v", equalResult)
 	}
 	deadline := time.Now().Add(8 * time.Second)
 	for {
@@ -322,12 +333,20 @@ func TestT10GitSyncTemporaryRemote(t *testing.T) {
 	}
 	writeGitFixture(t, second, name, "версия второй копии\n")
 	testGit(t, second, "commit", "-am", "Локальная ветка")
+	aheadFetch := require(t, b.PrepareSync(GitPlanRequest{JobRequest: jb(), Action: "fetch"}))
+	aheadResult := require(t, b.ConfirmSync(GitPlanRequest{JobRequest: jb(), PlanID: aheadFetch.ID}))
+	if aheadResult.Relation != "ahead" || aheadResult.NextAction != "push" {
+		t.Fatalf("expected ahead/push, got %+v", aheadResult)
+	}
 	writeGitFixture(t, first, name, "версия первой копии\n")
 	testGit(t, first, "commit", "-am", "Удалённая ветка")
 	push = require(t, a.PrepareSync(GitPlanRequest{JobRequest: ja(), Action: "push"}))
 	require(t, a.ConfirmSync(GitPlanRequest{JobRequest: ja(), PlanID: push.ID}))
 	fetch := require(t, b.PrepareSync(GitPlanRequest{JobRequest: jb(), Action: "fetch"}))
-	require(t, b.ConfirmSync(GitPlanRequest{JobRequest: jb(), PlanID: fetch.ID}))
+	fetchResult := require(t, b.ConfirmSync(GitPlanRequest{JobRequest: jb(), PlanID: fetch.ID}))
+	if fetchResult.Relation != "diverged" || fetchResult.NextAction != "merge" {
+		t.Fatalf("expected diverged/merge, got %+v", fetchResult)
+	}
 	expectCode(t, b.PrepareSync(GitPlanRequest{JobRequest: jb(), Action: "pull"}), "GIT_DIVERGED")
 	if testGit(t, second, "show", "HEAD:"+name) != "версия второй копии" ||
 		testGit(t, second, "show", "origin/main:"+name) != "версия первой копии" {
@@ -335,5 +354,129 @@ func TestT10GitSyncTemporaryRemote(t *testing.T) {
 	}
 	if require(t, a.GitSettings(firstRef)).Remote != true {
 		t.Fatal("remote authorization lost")
+	}
+
+	// Manual cancel of a fetch review leaves refs unchanged and does not create a merge plan.
+	refsBefore := testGit(t, second, "show-ref")
+	cancelFetch := require(t, b.PrepareSync(GitPlanRequest{JobRequest: jb(), Action: "fetch"}))
+	require(t, b.CancelSync(GitPlanRequest{JobRequest: jb(), PlanID: cancelFetch.ID}))
+	expectCode(t, b.ConfirmSync(GitPlanRequest{JobRequest: jb(), PlanID: cancelFetch.ID}), "GIT_PLAN_STALE")
+	if testGit(t, second, "show-ref") != refsBefore {
+		t.Fatal("cancelled fetch changed refs")
+	}
+
+	// A staged file blocks pull and merge plan creation without being altered.
+	stagedName := "staged-preserve.md"
+	writeGitFixture(t, second, stagedName, "staged content\n")
+	testGit(t, second, "add", "--", stagedName)
+	expectCode(t, b.PrepareMerge(GitPrepareMergeRequest{JobRequest: jb()}), "GIT_DIRTY")
+	if read, err := os.ReadFile(filepath.Join(second, stagedName)); err != nil || string(read) != "staged content\n" {
+		t.Fatalf("staged file changed: %v %q", err, read)
+	}
+	testGit(t, second, "reset", "-q", "--", stagedName)
+	if err := os.Remove(filepath.Join(second, stagedName)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A dirty tab blocks creating a merge plan and leaves the worktree intact.
+	localBefore := testGit(t, second, "show", "HEAD:"+name)
+	expectCode(t, b.PrepareMerge(GitPrepareMergeRequest{jb(), []string{old.FileID}}), "GIT_DIRTY")
+	if testGit(t, second, "show", "HEAD:"+name) != localBefore || testGit(t, second, "status", "--porcelain=v2") != "" {
+		t.Fatal("dirty tab rejection changed repository")
+	}
+	plan := require(t, b.PrepareMerge(GitPrepareMergeRequest{JobRequest: jb()}))
+	if plan.Blocked || plan.Truncated || len(plan.Files) != 1 || len(plan.Files[0].Blocks) != 1 {
+		t.Fatalf("unexpected merge plan: %+v", plan)
+	}
+	file := plan.Files[0]
+	if file.Path != name || file.Local.Text != "версия второй копии\n" || file.Remote.Text != "версия первой копии\n" {
+		t.Fatalf("unexpected conflict sides: %+v", file)
+	}
+	if plan.Message == "" || !strings.Contains(plan.Message, "main") {
+		t.Fatalf("plan message missing: %+v", plan)
+	}
+	expectCode(t, b.SelectMergeBlock(GitSelectMergeBlockRequest{jb(), plan.ID, "missing", file.Blocks[0].ID, "local"}), "GIT_PLAN_STALE")
+	expectCode(t, b.SelectMergeBlock(GitSelectMergeBlockRequest{jb(), uuid.NewString(), file.ID, file.Blocks[0].ID, "local"}), "GIT_PLAN_STALE")
+	expectCode(t, b.SelectMergeBlock(GitSelectMergeBlockRequest{jb(), plan.ID, file.ID, file.Blocks[0].ID, "both"}), "INVALID_OPERATION")
+	expectCode(t, b.ConfirmMerge(GitConfirmMergeRequest{JobRequest: jb(), PlanID: plan.ID, Generation: plan.Generation}), "GIT_MERGE_UNRESOLVED")
+	plan = require(t, b.SelectMergeBlock(GitSelectMergeBlockRequest{jb(), plan.ID, file.ID, file.Blocks[0].ID, "local"}))
+	if plan.Unresolved != 0 || plan.Generation == 0 {
+		t.Fatalf("block not resolved: %+v", plan)
+	}
+	expectCode(t, b.ConfirmMerge(GitConfirmMergeRequest{JobRequest: jb(), PlanID: plan.ID, Generation: plan.Generation - 1}), "GIT_PLAN_STALE")
+	expectCode(t, b.ConfirmMerge(GitConfirmMergeRequest{JobRequest: jb(), PlanID: plan.ID, Generation: plan.Generation, DirtyIDs: []string{old.FileID}}), "GIT_DIRTY")
+	headBeforeMerge := testGit(t, second, "rev-parse", "HEAD")
+	remoteBeforeMerge := testGit(t, second, "rev-parse", "origin/main")
+	merged := require(t, b.ConfirmMerge(GitConfirmMergeRequest{JobRequest: jb(), PlanID: plan.ID, Generation: plan.Generation}))
+	if merged.OID == "" || merged.Unsafe || merged.Status.Head != merged.OID || merged.Status.Ahead != 2 || merged.Status.Behind != 0 {
+		t.Fatalf("unexpected merge result: %+v", merged)
+	}
+	expectCode(t, b.ConfirmMerge(GitConfirmMergeRequest{JobRequest: jb(), PlanID: plan.ID, Generation: plan.Generation}), "GIT_PLAN_STALE")
+	parents := strings.Fields(testGit(t, second, "show", "-s", "--format=%P", merged.OID))
+	if len(parents) != 2 || parents[0] != headBeforeMerge || parents[1] != remoteBeforeMerge {
+		t.Fatalf("unexpected merge parents: %v (want %s %s)", parents, headBeforeMerge, remoteBeforeMerge)
+	}
+	if require(t, b.RefreshFile(FileRequest{secondRef, old.FileID})).Text != "версия второй копии\n" {
+		t.Fatal("merged file was not refreshed")
+	}
+	deadline = time.Now().Add(8 * time.Second)
+	for {
+		hits := b.Search(SearchRequest{SessionRef: secondRef, RequestID: uuid.NewString(), Query: "версия второй копии", Limit: 10})
+		if hits.OK && len(hits.Value.Items) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("index did not find merged version: %+v", hits)
+		}
+		time.Sleep(35 * time.Millisecond)
+	}
+
+	// Copies stay in the profile and can be restored beside an occupied name.
+	backups := require(t, b.ListMergeBackups(secondRef))
+	if len(backups) != 1 || backups[0].OperationID != merged.OperationID || len(backups[0].Entries) == 0 {
+		t.Fatalf("unexpected backups: %+v", backups)
+	}
+	var remoteEntry gitversion.MergeBackupEntry
+	for _, entry := range backups[0].Entries {
+		if entry.Side == "remote" && entry.Exists {
+			remoteEntry = entry
+		}
+	}
+	if remoteEntry.ID == "" || remoteEntry.Path != name {
+		t.Fatalf("remote backup entry missing: %+v", backups[0].Entries)
+	}
+	restored := require(t, b.RestoreMergeBackup(GitRestoreMergeBackupRequest{JobRequest: jb(), OperationID: backups[0].OperationID, EntryID: remoteEntry.ID}))
+	if restored.Path == name || restored.Path == restored.Name {
+		// Path is expected below the vault; only ensure it is a free copy name.
+	}
+	if restored.Name == name {
+		t.Fatalf("occupied name was overwritten: %+v", restored)
+	}
+	if doc := require(t, b.ReadFile(FileRequest{secondRef, restored.ID})); doc.Text != "версия первой копии\n" {
+		t.Fatalf("restored copy content mismatch: %+v", doc)
+	}
+	if testGit(t, second, "show", "HEAD:"+name) != "версия второй копии" {
+		t.Fatal("restoring a copy changed the merged file")
+	}
+
+	// Push the merge commit after a fresh review and converge both copies.
+	pushReview := require(t, b.PrepareSync(GitPlanRequest{JobRequest: jb(), Action: "push"}))
+	if len(pushReview.Commits) != 2 || !slices.Contains(pushReview.Paths, name) {
+		t.Fatalf("unexpected push review: %+v", pushReview)
+	}
+	require(t, b.ConfirmSync(GitPlanRequest{JobRequest: jb(), PlanID: pushReview.ID}))
+	finalFetch := require(t, a.PrepareSync(GitPlanRequest{JobRequest: ja(), Action: "fetch"}))
+	finalFetchResult := require(t, a.ConfirmSync(GitPlanRequest{JobRequest: ja(), PlanID: finalFetch.ID}))
+	if finalFetchResult.Relation != "behind" {
+		t.Fatalf("expected first copy behind after merge push: %+v", finalFetchResult)
+	}
+	finalPull := require(t, a.PrepareSync(GitPlanRequest{JobRequest: ja(), Action: "pull"}))
+	finalResult := require(t, a.ConfirmSync(GitPlanRequest{JobRequest: ja(), PlanID: finalPull.ID}))
+	if finalResult.Status.Head != merged.OID || testGit(t, first, "show", "HEAD:"+name) != "версия второй копии" ||
+		testGit(t, second, "show", "HEAD:"+name) != "версия второй копии" {
+		t.Fatalf("copies did not converge: %+v", finalResult)
+	}
+	if finalFetchResult.Relation == "" {
+		t.Fatal("missing relation")
 	}
 }

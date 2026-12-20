@@ -4,14 +4,19 @@ import { storeToRefs } from 'pinia'
 import { bindings, BridgeError, call, explanation, type gitversion, type vault } from '../../bridge'
 import { useGit } from './store'
 import CommitDiff from './CommitDiff.vue'
+import MergeReview from './MergeReview.vue'
 import { defaultCommitTemplate, formatCommitMessage } from './commitMessage'
+import {
+  diagnosisCategoryLabel, formatBytes, mergeSideLabel, relationLabel, transportLabel,
+} from './merge'
 
 const props = defineProps<{
   sessionId: string
   fileId: string
+  rootId: string
   dirty: { fileId: string; path: string }[]
 }>()
-const emit = defineEmits<{ close: []; refresh: []; restored: [node: vault.Node] }>()
+const emit = defineEmits<{ close: []; refresh: []; restored: [node: vault.Node]; saveAll: [] }>()
 const git = useGit()
 const { settings, status, commit, sync, autoCommit, autoCommitLabel, autoCommitJob } = storeToRefs(git)
 const dialog = useTemplateRef('dialog')
@@ -35,6 +40,17 @@ const historyFile = ref('')
 const version = ref<{ commitId: string; value: gitversion.Version }>()
 const cancelled = ref(false)
 const restoreReview = ref(false)
+const mergePlan = ref<gitversion.MergePlan>()
+const mergeRecovery = ref<gitversion.MergeRecovery>()
+const recoveryConfirm = ref<'continue' | 'cancel' | ''>('')
+const backups = ref<gitversion.MergeBackupOperation[]>([])
+const backupMissing = ref<{ operationId: string; entryId: string; path: string }>()
+const dirtyPrompt = ref(false)
+const lastRelation = ref<{ relation: string; nextAction: string }>()
+const destination = ref<gitversion.SyncDestination>()
+const diagnosis = ref<gitversion.SyncDiagnosis>()
+const diagnosisConfirm = ref(false)
+const diagnosisAction = ref<'fetch' | 'push'>('fetch')
 const staged = computed(() => status.value?.changes.filter(change => change.staged !== '.') ?? [])
 const unstaged = computed(() => status.value?.changes.filter(change => change.unstaged !== '.') ?? [])
 const selectedChanges = computed(() => unstaged.value.filter(change => selected.value.includes(change.path)))
@@ -45,7 +61,19 @@ const unsavedSelection = computed(() => props.dirty.filter(item => selectedChang
 )))
 const omittedImages = computed(() => unstaged.value.filter(change => !selected.value.includes(change.path) &&
   /\.(svg|png|jpe?g|gif|webp)$/i.test(change.path)))
-const locked = computed(() => !!pending.value || !!commit.value || !!sync.value || !!setup.value)
+const recoveryBlocking = computed(() => {
+  const state = mergeRecovery.value?.state
+  return !!state && state !== 'none' && state !== 'completed'
+})
+const locked = computed(() => !!pending.value || !!commit.value || !!sync.value || !!setup.value ||
+  !!mergePlan.value || recoveryBlocking.value)
+const contextualAction = computed<'merge' | 'pull' | 'push' | ''>(() => {
+  if (!status.value || !settings.value?.remoteEnabled) return ''
+  if (status.value.ahead > 0 && status.value.behind > 0) return 'merge'
+  if (status.value.behind > 0) return 'pull'
+  if (status.value.ahead > 0) return 'push'
+  return ''
+})
 const autoChanged = computed(() => autoEnabled.value !== !!settings.value?.autoCommit ||
   autoAll.value !== !!settings.value?.autoCommitAll ||
   autoTemplate.value !== (settings.value?.autoCommitTemplate ?? defaultTemplate))
@@ -130,8 +158,14 @@ async function run(action: (job: Job) => Promise<void>, recover = false) {
   } catch (reason) {
     if (!alive) return
     error.value = explanation(reason)
+    if (reason instanceof BridgeError && (reason.code === 'GIT_DIRTY' || reason.code === 'GIT_STAGED')) {
+      dirtyPrompt.value = true
+    }
     if (recover) {
-      try { await reload(job) } catch { /* The original error remains visible. */ }
+      try {
+        await reload(job)
+        await loadMergeState()
+      } catch { /* The original error remains visible. */ }
     }
   } finally {
     if (alive) pending.value = ''
@@ -152,6 +186,171 @@ async function reload(job: Job) {
   } else {
     status.value = undefined
   }
+}
+
+async function loadBackups() {
+  if (!alive) return
+  if (!settings.value?.trusted || !settings.value.available) {
+    backups.value = []
+    return
+  }
+  try {
+    const list = await call(() => bindings.ListMergeBackups({ sessionId: props.sessionId }))
+    if (alive) backups.value = Array.isArray(list) ? list : []
+  } catch {
+    // Backup list is informational; the Git panel remains usable.
+  }
+}
+
+async function loadMergeState() {
+  if (!alive) return
+  if (!settings.value?.trusted || !settings.value.available) {
+    mergeRecovery.value = undefined
+    backups.value = []
+    return
+  }
+  const job: Job = { sessionId: props.sessionId, jobId: crypto.randomUUID() }
+  try {
+    const recovery = await call(() => bindings.MergeRecovery(job))
+    if (!alive) return
+    if (recovery.state === 'completed') {
+      status.value = await call(() => bindings.GitStatus(job))
+      if (!alive) return
+      notice.value = 'Слияние уже завершено: ' + (recovery.resultOid ?? '').slice(0, 12)
+      mergeRecovery.value = undefined
+      emit('refresh')
+    } else {
+      mergeRecovery.value = recovery.state === 'none' ? undefined : recovery
+    }
+  } catch {
+    // Recovery state stays unavailable until the status is refreshed.
+  }
+  await loadBackups()
+}
+
+function prepareMerge() {
+  lastRelation.value = undefined
+  void run(async job => {
+    const review = await call(() => bindings.PrepareMerge({
+      ...job, dirtyIds: props.dirty.map(item => item.fileId),
+    }))
+    if (alive) mergePlan.value = review
+  }, true)
+}
+
+function cancelMergePlan() {
+  const plan = mergePlan.value
+  if (!plan) return
+  void run(async job => {
+    await call(() => bindings.CancelMerge(planRequest(job, plan.id)))
+    if (alive) mergePlan.value = undefined
+  }, true)
+}
+
+function selectMergeBlock(fileId: string, blockId: string, side: 'local' | 'remote') {
+  const plan = mergePlan.value
+  if (!plan || pending.value) return
+  const planId = plan.id
+  void run(async job => {
+    const updated = await call(() => bindings.SelectMergeBlock({
+      ...job, planId, fileId, blockId, side,
+    }))
+    if (alive && mergePlan.value?.id === planId) mergePlan.value = updated
+  }, true)
+}
+
+function confirmMerge() {
+  const plan = mergePlan.value
+  if (!plan) return
+  const planId = plan.id
+  void run(async job => {
+    const result = await call(() => bindings.ConfirmMerge({
+      ...job, planId, generation: plan.generation, dirtyIds: props.dirty.map(item => item.fileId),
+    }))
+    if (!alive || mergePlan.value?.id !== planId) return
+    mergePlan.value = undefined
+    status.value = result.status
+    notice.value = 'Локальное слияние подтверждено: ' + (result.oid ?? '').slice(0, 12) +
+      (result.operationId ? ' · копии вытесненных версий сохранены в профиле' : '')
+    emit('refresh')
+    await reload(job)
+    await loadMergeState()
+  }, true)
+}
+
+function resumeMerge(action: 'continue' | 'cancel') {
+  const recovery = mergeRecovery.value
+  if (!recovery?.operationId || pending.value) return
+  const operationId = recovery.operationId
+  recoveryConfirm.value = ''
+  void run(async job => {
+    const result = await call(() => bindings.ResumeMerge({
+      ...job, operationId, action, dirtyIds: props.dirty.map(item => item.fileId),
+    }))
+    if (!alive) return
+    mergeRecovery.value = undefined
+    status.value = result.status ?? await call(() => bindings.GitStatus(job))
+    if (!alive) return
+    notice.value = action === 'continue'
+      ? 'Слияние продолжено и подтверждено: ' + (result.oid ?? '').slice(0, 12)
+      : 'Незавершённое слияние отменено. Исходные файлы восстановлены.'
+    emit('refresh')
+    await reload(job)
+    await loadMergeState()
+  }, true)
+}
+
+function restoreBackup(operationId: string, entryId: string, path: string, dirId = '') {
+  void run(async job => {
+    try {
+      const node = await call(() => bindings.RestoreMergeBackup({ ...job, operationId, entryId, dirId }))
+      if (!alive) return
+      backupMissing.value = undefined
+      notice.value = 'Копия сохранена как ' + node.path
+      emit('restored', node)
+      await reload(job)
+      await loadBackups()
+    } catch (reason) {
+      if (alive && reason instanceof BridgeError && reason.code === 'FILE_MISSING' && !dirId) {
+        backupMissing.value = { operationId, entryId, path }
+      }
+      throw reason
+    }
+  })
+}
+
+function startDiagnosis(action: 'fetch' | 'push') {
+  diagnosis.value = undefined
+  destination.value = undefined
+  diagnosisConfirm.value = false
+  diagnosisAction.value = action
+  void run(async job => {
+    const described = await call(() => bindings.DescribeSync({ ...job, action }))
+    if (alive) destination.value = described
+  })
+}
+
+function confirmDiagnosis() {
+  const dest = destination.value
+  if (!dest || pending.value) return
+  void run(async job => {
+    const result = await call(() => bindings.DiagnoseSync({
+      ...job, action: dest.action, remote: dest.remote, target: dest.target,
+    }))
+    if (alive) {
+      diagnosis.value = result
+      diagnosisConfirm.value = false
+    }
+  }, true)
+}
+
+function saveDirtyTabs() {
+  emit('saveAll')
+}
+
+async function waitAutoCommitBatch() {
+  await git.finishAutoCommit(false)
+  if (alive) await run(reload)
 }
 
 function confirmSettings() {
@@ -277,6 +476,7 @@ function cancelCommit(action: 'keep' | 'unstage' | 'dismiss', close = false) {
 }
 
 function prepareSync(action: keyof typeof syncLabels) {
+  lastRelation.value = undefined
   void run(async job => {
     const review = await call(() => bindings.PrepareSync(planRequest(job, '', action)))
     if (alive) sync.value = review
@@ -295,7 +495,14 @@ function finishSync(confirm: boolean, close = false) {
         const result = await call(() => bindings.ConfirmSync(planRequest(job, plan.id)))
         if (alive) {
           status.value = result.status
-          notice.value = 'Синхронизация завершена.'
+          if (plan.action === 'fetch') {
+            lastRelation.value = { relation: result.relation ?? 'equal', nextAction: result.nextAction ?? 'none' }
+            notice.value = relationLabel(result.relation ?? 'equal') + '.'
+          } else {
+            notice.value = plan.action === 'push'
+              ? 'Отправка подтверждена. Для повторной проверки выполните Fetch.'
+              : 'Синхронизация завершена.'
+          }
         }
       } finally {
         if (alive) {
@@ -305,7 +512,12 @@ function finishSync(confirm: boolean, close = false) {
       }
     }
     if (close && alive) emit('close')
+    else if (alive && confirm && plan.action === 'pull') await loadMergeState()
   }, confirm)
+}
+
+function closeMergeReview() {
+  cancelMergePlan()
 }
 
 async function stop() {
@@ -319,6 +531,14 @@ async function stop() {
 
 function closePanel() {
   if (pending.value) return
+  if (mergePlan.value) {
+    const plan = mergePlan.value
+    mergePlan.value = undefined
+    const request = planRequest({ sessionId: props.sessionId, jobId: crypto.randomUUID() }, plan.id)
+    void call(() => bindings.CancelMerge(request)).catch(() => {})
+    emit('close')
+    return
+  }
   if (commit.value) cancelCommit('dismiss', true)
   else if (sync.value) finishSync(false, true)
   else emit('close')
@@ -329,7 +549,9 @@ onMounted(() => {
   dialog.value?.showModal()
   void run(async job => {
     await git.ready()
-    if (alive) await reload(job)
+    if (!alive) return
+    await reload(job)
+    if (alive) await loadMergeState()
   })
 })
 onBeforeUnmount(() => {
@@ -388,8 +610,98 @@ onBeforeUnmount(() => {
           <button v-else class="ghost" :disabled="locked" @click="setup = 'remote'">Настроить синхронизацию</button>
           <template v-if="status && settings.remoteEnabled">
             <button v-for="(label, action) in syncLabels" :key="action" class="button" :disabled="locked" @click="prepareSync(action)">{{ label }}</button>
+            <button v-if="contextualAction === 'merge'" class="button" :disabled="locked" @click="prepareMerge">Разрешить расхождение</button>
           </template>
         </div>
+
+        <section v-if="mergeRecovery && (mergeRecovery.state === 'interrupted' || mergeRecovery.state === 'unsafe')" class="git-section" aria-label="Незавершённое слияние">
+          <h3>Незавершённое слияние</h3>
+          <p :class="mergeRecovery.state === 'unsafe' ? 'message error' : 'message'" :role="mergeRecovery.state === 'unsafe' ? 'alert' : 'status'">
+            {{ mergeRecovery.message || 'Требуется сверка состояния слияния.' }}
+          </p>
+          <ul v-if="mergeRecovery.paths?.length" class="git-list">
+            <li v-for="path in mergeRecovery.paths" :key="path">{{ path }}</li>
+          </ul>
+          <p v-if="mergeRecovery.phase" class="git-help">Последняя фаза: <code>{{ mergeRecovery.phase }}</code></p>
+          <template v-if="mergeRecovery.state === 'interrupted'">
+            <div v-if="!recoveryConfirm" class="row-actions">
+              <button v-if="mergeRecovery.canContinue" class="button" :disabled="!!pending" @click="recoveryConfirm = 'continue'">Продолжить слияние</button>
+              <button v-if="mergeRecovery.canCancel" class="button" :disabled="!!pending" @click="recoveryConfirm = 'cancel'">Отменить слияние</button>
+            </div>
+            <div v-else class="git-section">
+              <p v-if="recoveryConfirm === 'continue'">Продолжить с последней проверенной фазы и создать локальный коммит слияния?</p>
+              <p v-else>Отменить незавершённое слияние и восстановить исходные файлы? Сохранённые копии останутся в профиле.</p>
+              <div class="row-actions">
+                <button class="button primary" :disabled="!!pending" @click="resumeMerge(recoveryConfirm)">
+                  {{ recoveryConfirm === 'continue' ? 'Подтвердить продолжение' : 'Подтвердить отмену' }}
+                </button>
+                <button class="ghost" :disabled="!!pending" @click="recoveryConfirm = ''">Назад</button>
+              </div>
+            </div>
+          </template>
+        </section>
+
+        <section v-if="lastRelation" class="git-section" aria-label="Результат проверки синхронизации">
+          <h3>{{ relationLabel(lastRelation.relation) }}</h3>
+          <div class="row-actions">
+            <button v-if="lastRelation.nextAction === 'pull'" class="button" :disabled="locked" @click="prepareSync('pull')">Fast-forward pull</button>
+            <button v-else-if="lastRelation.nextAction === 'push'" class="button" :disabled="locked" @click="prepareSync('push')">Просмотреть исходящие коммиты</button>
+            <button v-else-if="lastRelation.nextAction === 'merge'" class="button" :disabled="locked" @click="prepareMerge">Разрешить расхождение</button>
+            <button class="ghost" :disabled="!!pending" @click="lastRelation = undefined">Скрыть</button>
+          </div>
+        </section>
+
+        <section v-if="dirtyPrompt" class="git-section" aria-label="Сохранение перед синхронизацией">
+          <h3>Сохраните работу перед синхронизацией</h3>
+          <p>Обнаружены несохранённые вкладки или незакоммиченные файлы. Сохраните вкладки, затем выберите файлы в разделе «Рабочая папка» и подтвердите выборочный коммит.</p>
+          <div class="row-actions">
+            <button v-if="dirty.length" class="button" :disabled="locked" @click="saveDirtyTabs">Сохранить вкладки</button>
+            <button v-if="autoCommitJob" class="button" :disabled="locked" @click="waitAutoCommitBatch">Дождаться автокоммита</button>
+            <button class="ghost" :disabled="!!pending" @click="run(reload)">Проверить статус</button>
+          </div>
+        </section>
+
+        <MergeReview
+          v-if="mergePlan" :plan="mergePlan" :pending="!!pending"
+          @select="selectMergeBlock" @confirm="confirmMerge" @cancel="closeMergeReview"
+        />
+
+        <section v-if="settings.remoteEnabled" class="git-section" aria-label="Диагностика подключения">
+          <h3>Диагностика подключения</h3>
+          <p class="git-help">Проверка доступа читает указанную ветку без изменения refs и рабочих файлов.</p>
+          <div class="row-actions">
+            <button class="button" :disabled="locked" @click="startDiagnosis('fetch')">Проверить чтение</button>
+            <button class="button" :disabled="locked" @click="startDiagnosis('push')">Проверить отправку</button>
+          </div>
+          <div v-if="destination" class="git-comparison" role="region" aria-label="Подтверждение проверки доступа">
+            <p>
+              Проверить доступ действием «{{ destination.action === 'push' ? 'Push' : 'Fetch' }}» к
+              <code>{{ destination.remote }}</code> · <code>{{ destination.target }}</code>?
+            </p>
+            <p class="git-help">
+              Транспорт: {{ transportLabel(destination.transport) }} · {{ destination.safeRemote }}
+              <template v-if="destination.action === 'push' && destination.safePushRemote">
+                · отправка: {{ transportLabel(destination.pushTransport || 'unknown') }} · {{ destination.safePushRemote }}
+              </template>
+            </p>
+            <div class="row-actions">
+              <button class="button primary" :disabled="!!pending" @click="confirmDiagnosis">Подтвердить проверку</button>
+              <button class="ghost" :disabled="!!pending" @click="destination = undefined">Отмена</button>
+            </div>
+          </div>
+          <div v-if="diagnosis" class="git-comparison" role="status">
+            <p>Транспорт: {{ transportLabel(diagnosis.transport) }} · {{ diagnosis.safeRemote }}</p>
+            <p><strong>{{ diagnosisCategoryLabel(diagnosis.category) }}</strong> — {{ diagnosis.hint }}</p>
+            <p v-if="diagnosis.action === 'push' && diagnosis.pushChecked">
+              Отправка: {{ diagnosisCategoryLabel(diagnosis.pushCategory || 'unknown') }}
+              <template v-if="diagnosis.safePushRemote"> · {{ transportLabel(diagnosis.pushTransport || 'unknown') }} · {{ diagnosis.safePushRemote }}</template>
+            </p>
+            <p v-if="diagnosis.pushUncertain" class="message error" role="alert">
+              Исход отправки не определён. Выполните Fetch для сверки удалённой ветки.
+            </p>
+            <button class="button" :disabled="locked" @click="startDiagnosis(diagnosis.action === 'push' ? 'push' : 'fetch')">Повторить проверку</button>
+          </div>
+        </section>
         <form class="git-section git-form git-auto-form" aria-label="Автокоммит" @submit.prevent="saveAutoCommit">
           <h3>Автокоммит</h3>
           <label class="git-checkbox"><input v-model="autoEnabled" type="checkbox" :disabled="locked || !!autoCommitJob || autoAll"> Коммитить при сохранении</label>
@@ -494,6 +806,44 @@ onBeforeUnmount(() => {
                 :disabled="locked || !status.branch || status.busy || !!staged.length || !selectedChanges.length || !!unsavedSelection.length || !message.trim()"
               >Подготовить коммит</button>
             </form>
+          </section>
+
+          <section v-if="settings.trusted && backups.length" class="git-section" aria-label="Сохранённые копии слияний">
+            <h3>Сохранённые копии слияний <span class="git-count">{{ backups.length }}</span></h3>
+            <p class="git-help">Копии хранятся в профиле вне базы, не попадают в коммиты и синхронизацию и остаются доступными после перезапуска.</p>
+            <div v-for="operation in backups" :key="operation.operationId" class="git-comparison">
+              <p>
+                <code>{{ operation.operationId.slice(0, 8) }}</code> · {{ operation.createdAt.slice(0, 10) }} ·
+                ветка {{ operation.branch }}
+              </p>
+              <ul class="git-list">
+                <li v-for="entry in operation.entries" :key="entry.id">
+                  <span>
+                    {{ entry.path }} · {{ mergeSideLabel(entry.side) }} ·
+                    <template v-if="entry.exists">{{ formatBytes(entry.size) }}</template>
+                    <template v-else>файл удалён</template>
+                  </span>
+                  <button
+                    v-if="entry.exists" class="link-button"
+                    :aria-label="'Восстановить копию ' + entry.path"
+                    :disabled="!!pending || settings.readOnly"
+                    @click="restoreBackup(operation.operationId, entry.id, entry.path)"
+                  >Восстановить копию</button>
+                </li>
+              </ul>
+              <div v-if="backupMissing && backupMissing.operationId === operation.operationId" class="git-section">
+                <p class="message error" role="alert">
+                  Исходная папка для {{ backupMissing.path }} недоступна. Выберите существующую папку.
+                </p>
+                <div class="row-actions">
+                  <button
+                    class="button" :disabled="!!pending || settings.readOnly"
+                    @click="restoreBackup(backupMissing.operationId, backupMissing.entryId, backupMissing.path, rootId)"
+                  >Сохранить в корень базы</button>
+                  <button class="ghost" :disabled="!!pending" @click="backupMissing = undefined">Отмена</button>
+                </div>
+              </div>
+            </div>
           </section>
 
           <section class="git-section">

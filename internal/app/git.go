@@ -92,6 +92,27 @@ func runGit[T any](a *App, req JobRequest, prepare func(*active) (func(context.C
 			s.index.Reconcile()
 		}
 	}
+	if merge, ok := any(value).(gitversion.MergeResult); ok {
+		if merge.Reconciled {
+			s.gitUnsafe = merge.Unsafe
+			if s.index != nil {
+				s.index.Reconcile()
+			}
+		} else if merge.Unsafe {
+			s.gitUnsafe = true
+		}
+	}
+	if recovery, ok := any(value).(gitversion.MergeRecovery); ok {
+		if recovery.Unsafe {
+			s.gitUnsafe = true
+		}
+		if recovery.Reconciled && recovery.State == "completed" {
+			s.gitUnsafe = false
+			if s.index != nil {
+				s.index.Reconcile()
+			}
+		}
+	}
 	if status, ok := any(value).(gitversion.Snapshot); ok && s.gitUnsafe && err == nil && !status.Busy && len(status.Changes) == 0 {
 		s.gitUnsafe = false
 	}

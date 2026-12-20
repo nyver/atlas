@@ -1461,6 +1461,48 @@ invalid declaration xx
             $buttons | Where-Object { $_.Current.Name -match '00 Главная' -and $_.Current.Name -match 'строка' } | Select-Object -First 1
         } 'The index did not return the pulled text' | Out-Null
         'PASS native T10 fast-forward pull, open note refresh and SQLite search'
+
+        Click-UI 'Закрыть поиск'
+        Click-UI 'Git'
+        [IO.File]::WriteAllText((Join-Path $vaultPath '-choice [1].md'), "локальная версия native`n", $utf8)
+        Fixture-Git $vaultPath @('commit', '-am', 'Native local conflict') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $secondPath '-choice [1].md'), "удалённая версия native`n", $utf8)
+        Fixture-Git $secondPath @('commit', '-am', 'Native remote conflict') | Out-Null
+        Fixture-Git $secondPath @('push', '-q', 'origin', 'main')
+        Click-UI 'Fetch'
+        Click-UI 'Подтвердить синхронизацию'
+        Wait-For { Find-UI 'Ветки разошлись' $text } 'Fetch did not report divergence' | Out-Null
+        Click-UI 'Разрешить расхождение'
+        Wait-For { Find-UI 'Файлов: 1 · Конфликтов: 1 · Не решено: 1' $text } 'Merge review did not show the unresolved conflict' | Out-Null
+        Click-UI 'Удалённо' ([System.Windows.Automation.ControlType]::RadioButton)
+        Wait-For { Find-UI 'Файлов: 1 · Конфликтов: 1 · Не решено: 0' $text } 'Merge choice did not resolve the conflict' | Out-Null
+        Click-UI 'Проверить и подтвердить слияние'
+        Click-UI 'Подтвердить локальное слияние'
+        Wait-For { Find-UI 'Восстановить копию -choice [1].md' $button } 'The saved merge copy did not appear' | Out-Null
+        $mergedText = [IO.File]::ReadAllText((Join-Path $vaultPath '-choice [1].md'), $utf8)
+        if ($mergedText -notmatch 'удалённая версия native') { throw 'Merge result did not keep the chosen remote version' }
+        $mergeParents = @((Fixture-Git $vaultPath @('show', '-s', '--format=%P', 'HEAD')) -split '\s+')
+        if ($mergeParents.Count -lt 2) { throw 'Confirmed merge did not create a two-parent commit' }
+        Click-UI 'Восстановить копию -choice [1].md'
+        $restoredCopy = Wait-For {
+            Get-ChildItem -LiteralPath $vaultPath -Filter '-choice*' -File | Where-Object { $_.Name -match 'версия' } | Select-Object -First 1
+        } 'The restored merge copy file did not appear'
+        if ([IO.File]::ReadAllText($restoredCopy.FullName, $utf8) -notmatch 'локальная версия native') {
+            throw 'Restored merge copy did not contain the displaced local bytes'
+        }
+        Click-UI 'Push'
+        Click-UI 'Подтвердить синхронизацию'
+        Wait-For { Find-UI 'Отправка подтверждена. Для повторной проверки выполните Fetch.' $text } 'The merge push was not confirmed' | Out-Null
+        $mergedHead = Fixture-Git $vaultPath @('rev-parse', 'HEAD')
+        if ($mergedHead -ne (Fixture-Git $barePath @('rev-parse', 'refs/heads/main'))) { throw 'Push did not deliver the merge commit' }
+        Fixture-Git $secondPath @('fetch', '-q', 'origin')
+        Fixture-Git $secondPath @('merge', '--ff-only', 'origin/main') | Out-Null
+        if ((Fixture-Git $secondPath @('rev-parse', 'HEAD')) -ne $mergedHead) { throw 'The second copy did not receive the merge commit' }
+        if ([IO.File]::ReadAllText((Join-Path $secondPath '-choice [1].md'), $utf8) -notmatch 'удалённая версия native') {
+            throw 'The second copy did not receive the merged text'
+        }
+        'PASS native T11 divergence merge, saved copy restore and repeated push'
+
         [AtlasSmokeWindow]::PostMessage($mainHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
         if (-not $atlas.WaitForExit(8000)) { throw 'Atlas did not close normally' }
         return

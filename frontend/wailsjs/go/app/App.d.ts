@@ -48,6 +48,8 @@ export function CancelGit(arg1:app.JobRequest):Promise<app.Result_atlas_internal
 
 export function CancelMentions(arg1:app.MentionsStatusRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
+export function CancelMerge(arg1:app.GitPlanRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
 export function CancelOverview(arg1:app.OverviewRequest):Promise<app.Result_atlas_internal_app_Done_>;
 
 export function CancelPDF(arg1:app.JobRequest):Promise<app.Result_atlas_internal_app_Done_>;
@@ -88,6 +90,8 @@ export function ConfirmExportPlan(arg1:app.ExportPlanRequest):Promise<app.Result
 
 export function ConfirmGenerate(arg1:app.GenerateConfirmRequest):Promise<app.Result_atlas_internal_app_GenerateConfirmResponse_>;
 
+export function ConfirmMerge(arg1:app.GitConfirmMergeRequest):Promise<app.Result_atlas_internal_gitversion_MergeResult_>;
+
 export function ConfirmQuestion(arg1:app.QuestionPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
 
 export function ConfirmQuestionWithContinuity(arg1:app.ContinuityPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
@@ -111,6 +115,10 @@ export function DeleteNamedSearch(arg1:app.DeleteSearchRequest):Promise<app.Resu
 export function DeleteNode(arg1:app.DeleteNodeRequest):Promise<app.Result_atlas_internal_vault_DeleteReport_>;
 
 export function DeletePreview(arg1:app.NodeRequest):Promise<app.Result_atlas_internal_vault_DeletePreview_>;
+
+export function DescribeSync(arg1:app.GitDescribeSyncRequest):Promise<app.Result_atlas_internal_gitversion_SyncDestination_>;
+
+export function DiagnoseSync(arg1:app.GitDiagnoseSyncRequest):Promise<app.Result_atlas_internal_gitversion_SyncDiagnosis_>;
 
 export function Diagnostics(arg1:app.SessionRef):Promise<app.Result_atlas_internal_app_DiagnosticSnapshot_>;
 
@@ -168,11 +176,15 @@ export function ListDir(arg1:app.ListRequest):Promise<app.Result_atlas_internal_
 
 export function ListDrafts(arg1:app.SessionRef):Promise<app.Result_atlas_internal_vault_RecoverySnapshot_>;
 
+export function ListMergeBackups(arg1:app.SessionRef):Promise<app.Result___atlas_internal_gitversion_MergeBackupOperation_>;
+
 export function ListTemplates(arg1:app.SessionRef):Promise<app.Result___atlas_internal_vault_TemplateInfo_>;
 
 export function MentionsPage(arg1:app.MentionsPageRequest):Promise<app.Result_atlas_internal_app_MentionPageResponse_>;
 
 export function MentionsStatus(arg1:app.MentionsStatusRequest):Promise<app.Result_atlas_internal_app_MentionSnapshotView_>;
+
+export function MergeRecovery(arg1:app.JobRequest):Promise<app.Result_atlas_internal_gitversion_MergeRecovery_>;
 
 export function ModelSettings(arg1:app.SessionRef):Promise<app.Result_atlas_internal_assistant_SettingsView_>;
 
@@ -209,6 +221,8 @@ export function PrepareCapture(arg1:app.CapturePrepareRequest):Promise<app.Resul
 export function PrepareCommit(arg1:app.GitCommitRequest):Promise<app.Result_atlas_internal_gitversion_CommitReview_>;
 
 export function PrepareDiagnosticReport(arg1:app.DiagnosticRequest):Promise<app.Result_atlas_internal_app_DiagnosticReport_>;
+
+export function PrepareMerge(arg1:app.GitPrepareMergeRequest):Promise<app.Result_atlas_internal_gitversion_MergePlan_>;
 
 export function PreparePDF(arg1:app.PDFInfoRequest):Promise<app.Result_atlas_internal_app_PDFInfoResponse_>;
 
@@ -296,6 +310,10 @@ export function ResolveVisual(arg1:app.VisualRequest):Promise<app.Result_atlas_i
 
 export function RestoreDraft(arg1:app.ResolveDraftRequest):Promise<app.Result_atlas_internal_vault_DraftEntry_>;
 
+export function RestoreMergeBackup(arg1:app.GitRestoreMergeBackupRequest):Promise<app.Result_atlas_internal_vault_Node_>;
+
+export function ResumeMerge(arg1:app.GitResumeMergeRequest):Promise<app.Result_atlas_internal_gitversion_MergeResult_>;
+
 export function RetryExportPlan(arg1:app.ExportPlanRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
 
 export function RetrySaveAnswer(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_app_Done_>;
@@ -315,6 +333,8 @@ export function SaveProfile(arg1:app.ModelSettingsRequest):Promise<app.Result_at
 export function Search(arg1:app.SearchRequest):Promise<app.Result_atlas_internal_app_SearchResponse_>;
 
 export function SearchChats(arg1:app.ChatSearchRequest):Promise<app.Result_atlas_internal_assistant_ChatSearchPage_>;
+
+export function SelectMergeBlock(arg1:app.GitSelectMergeBlockRequest):Promise<app.Result_atlas_internal_gitversion_MergePlan_>;
 
 export function Send(arg1:app.QuestionPlanRequest):Promise<app.Result_atlas_internal_app_AnswerStarted_>;
 
