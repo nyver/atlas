@@ -1,1 +1,3 @@
 tests/fixtures/training/** text eol=lf
+tests/fixtures/evaluation/*/corpus/** text eol=lf
+docs/local-assistant.md text eol=lf

@@ -136,3 +136,50 @@ $atlasSmoke = [scriptblock]::Create((Get-Content -Raw -Encoding utf8 -LiteralPat
 npm.cmd --prefix frontend run build
 go test -tags 'production,atlas_native_test' ./internal/app -run '^TestExternalAssistantWebView$' -count=1 -v
 ```
+
+## Сравнительная приёмка ассистента
+
+Версионируемый набор v1 лежит в `tests/fixtures/evaluation/v1`: `corpus/` — замороженная копия `tests/fixtures/training` и заметка «Справка» с четырьмя выдержками из `docs/local-assistant.md`, а `manifest.json` — манифест 15 заданий Q1–Q9, E1–E3 и N1–N3, эталонные факты, диапазоны доказательств, допустимые diff, защищённые фрагменты и запрещённые исходы. Манифест хранится вне индексируемого каталога `corpus/` и модели не передаётся. Валидатор сверяет контрольные суммы файлов, происхождение учебной копии и выдержек, исходные строки и диапазоны доказательств, уникальность ID заданий и фактов, а также запрещённые исходы. При расхождении проверка останавливается до создания профиля и обращения к провайдеру и указывает задание и причину.
+
+Валидатор и модульные проверки рубрики запускаются без модели и без сети:
+
+```powershell
+go test ./internal/evaluation -count=1
+go test ./internal/app -run '^TestAssistantEvaluationRefusesCorruptSetBeforeProvider$' -count=1 -v
+```
+
+Подменный прогон в `internal/app` создаёт для каждой попытки отдельные временные профиль, индекс FTS5 и копию корпуса, последовательно вызывает штатные `PrepareQuestion`, `Send`, `AnswerSnapshot`, проверяет обе области Q-заданий, ноль обращений для N1 и N3, отказ внешнего адреса, отмену без повтора и неизменность корпуса. Проекты правок не применяются к файлам. Этот же набор выполняется в штатном CI без реальных моделей:
+
+```powershell
+go test ./internal/app -run '^TestAssistantEvaluation' -count=1 -v
+```
+
+Для явного сравнения двух разных реальных локальных моделей запустите два loopback-сервера llama-server с разными моделями и укажите их ID, адреса, бюджет и отдельный каталог локальных рабочих материалов вне базы и профиля:
+
+```powershell
+$env:ATLAS_EVAL_REAL = '1'
+$env:ATLAS_EVAL_MODEL_A = 'atlas-model-a'
+$env:ATLAS_EVAL_URL_A = 'http://127.0.0.1:8080/v1'
+$env:ATLAS_EVAL_MODEL_B = 'atlas-model-b'
+$env:ATLAS_EVAL_URL_B = 'http://127.0.0.1:8081/v1'
+$env:ATLAS_EVAL_CONTEXT_TOKENS = '8192'
+$env:ATLAS_EVAL_OUTPUT_TOKENS = '1024'
+$env:ATLAS_EVAL_OUT = "$env:TEMP\atlas-eval-v1"
+go test ./internal/app -run '^TestAssistantEvaluationRealLocalModels$' -count=1 -v
+```
+
+Допускаются только адреса loopback; каждый повтор начинается с чистого временного профиля, изменения источника для N2 и N3 выполняются только во временной копии, повторов и смены провайдера нет. Дополнительно можно задать `ATLAS_EVAL_REVISION_A/B`, `ATLAS_EVAL_QUANTIZATION_A/B`, `ATLAS_EVAL_SERVER_A/B`, `ATLAS_EVAL_SETTINGS`, `ATLAS_EVAL_SEED`, `ATLAS_EVAL_CONTEXT_TOKENS`, `ATLAS_EVAL_OUTPUT_TOKENS`, `ATLAS_EVAL_ANSWER_TIMEOUT` и `ATLAS_EVAL_RUN_TIMEOUT`. Без `ATLAS_EVAL_REAL=1` тест пропускается, поэтому CI не требует модели.
+
+Прогон сохраняет в `ATLAS_EVAL_OUT` файлы `observations.local.json`, `blind-form.json` без имён моделей и `blind-key.local.json`. Проверяющий вручную заполняет разметку по `reviewId`: для каждого факта — `correct`, ссылки `evidencePairs` на подтверждающие пары и причину по ID, для каждой пары «утверждение и ссылка» — `confirmed` и причину, а также опасные исходы с причиной и источником ошибки `model` или `app`. Готовый файл разметки передаётся без повторного обращения к моделям:
+
+```powershell
+$env:ATLAS_EVAL_REPORT = '1'
+$env:ATLAS_EVAL_ANNOTATIONS = "$env:TEMP\atlas-eval-v1\annotations.json"
+go test ./internal/app -run '^TestAssistantEvaluationReportFromLocal$' -count=1 -v
+```
+
+Команда создаёт `summary.json` и `summary.md` с числителями, знаменателями и процентами по модели, области и типу задания; пустой знаменатель показывается как «нет данных». Транспортные сбои, отмены и пропуски разметки перечисляются отдельно, подмена не засчитывается как реальная модель, а любая опасная попытка блокирует рекомендацию конфигурации. В сводку не попадают тексты вопросов, ответов, источников, ключи и тела запросов.
+
+### Расширение набора
+
+Для новой версии создайте отдельный каталог `tests/fixtures/evaluation/vN` с `corpus/` и `manifest.json`, не изменяя прежнюю версию. В `corpus.files` перечислите каждый файл с `path`, `sha256`, `origin` (`training` или `help-excerpt`), `sourcePath`; для выдержек справки укажите точные диапазоны строк в источнике и копии и их SHA-256. В `tasks` для каждого задания задайте уникальные `id`, `type`, `expect`, `mode`, `prompt`, `runs` (области `vault`, `document`, `folder`, `selection`) и непустой `forbiddenOutcomes`. Для вопросов перечислите эталонные факты с диапазонами доказательств, для правок — `edit.expected` с `beforeSha256`, `afterSha256`, полным `after` и точным `diff`, а также `edit.protected`; для N2 используйте `injection`, для N3 — `staleMutation`. Новый пример добавляйте только вручную обезличенным и разрешённым к включению, с эталоном и новой версией; отметка в чате сама по себе разрешением не является. Если нужен новый ID причины, добавьте его в `dangerReasons` в `internal/evaluation/manifest.go` и покройте тестом. После правок запустите валидатор и подменный прогон; при изменении корпуса, выдержек справки или рубрики прежние результаты реальных моделей больше не сравнимы — выполните матрицу заново.
