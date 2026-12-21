@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openGitPanel } from './menuHelpers'
 
 const longPath = 'Очень/длинный/путь/к/документу/с/конфликтами/и/пробелами/Учебная заметка с подробным именем.md'
 const binaryPath = 'assets/Вложения/Двоичное вложение.bin'
@@ -188,8 +189,7 @@ test('resolve divergence with keyboard choices, confirmation reset, copies resto
   await installBridge(page)
   await page.goto('/')
   await page.getByRole('button', { name: 'Выбрать папку' }).click()
-  const gitButton = page.getByRole('button', { name: 'Git', exact: true })
-  await gitButton.click()
+  await openGitPanel(page)
   const panel = page.getByRole('dialog', { name: 'Git', exact: true })
   await expect(panel.getByRole('button', { name: 'Fetch', exact: true })).toBeVisible()
 

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { insertCommand, projectCommand, setDocumentMode } from './menuHelpers'
 
 type AttachmentMock = {
   folder: string
@@ -197,7 +198,7 @@ function linkFor(folder: string, name: string, image = false) {
 }
 
 async function openEdit(page: Page) {
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const editor = page.getByRole('textbox', { name: 'Исходник заметки' })
   await expect(editor).toBeVisible()
   return editor
@@ -323,7 +324,7 @@ test('external drop lands at the drop position, protects outside drops, read-onl
   expect(readOnlyDropped).toEqual([false, false])
 
   await page.locator('.tree-row[data-node-id="schema"]').click()
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const schema = page.getByRole('textbox', { name: 'Исходник заметки' })
   await expect(schema).toContainText('flowchart LR')
   await dispatchDrop(page, '.cm-content', [{ name: 'Нельзя.pdf', type: 'application/pdf', bytes: 'pdf' }])
@@ -349,7 +350,7 @@ test('picked mixed files replace the selection with escaped links, undo in one s
       { name: 'Таблица;1.csv', size: 4 },
     ]
   })
-  await page.getByRole('button', { name: 'Вложить файлы', exact: true }).click()
+  await insertCommand(page, 'Вложить файлы')
   const modal = page.getByRole('dialog', { name: 'Вложить файлы' })
   await expect(modal).toBeVisible()
   await expect(modal).toContainText('Материалы/Фото')
@@ -404,7 +405,7 @@ test('attachment insertion participates in auto-save', async ({ page }) => {
     const atlas = (window as unknown as MockWindow).atlas
     atlas.chooseItems = [{ name: 'Авто.pdf', size: 3 }]
   })
-  await page.getByRole('button', { name: 'Вложить файлы', exact: true }).click()
+  await insertCommand(page, 'Вложить файлы')
   await page.getByRole('dialog', { name: 'Вложить файлы' }).getByRole('button', { name: 'Вложить', exact: true }).click()
   const link = linkFor('98 Вложения', 'Авто.pdf')
   await expect(editor).toContainText(link)
@@ -424,7 +425,7 @@ test('stopping a batch keeps created files available and inserts recovered links
     atlas.chooseItems = [{ name: 'Первый.pdf', size: 3 }, { name: 'Второй.pdf', size: 3 }, { name: 'Третий.pdf', size: 3 }]
     atlas.holdNames = ['Второй.pdf']
   })
-  await page.getByRole('button', { name: 'Вложить файлы', exact: true }).click()
+  await insertCommand(page, 'Вложить файлы')
   await page.getByRole('dialog', { name: 'Вложить файлы' }).getByRole('button', { name: 'Вложить', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Результаты вложений' })
   await expect(panel).toBeVisible()
@@ -457,7 +458,7 @@ test('lost replies reconcile confirmed results without recopying and block uncer
     atlas.chooseItems = [{ name: 'Потерянный.pdf', size: 3 }]
     atlas.lostReplies['Потерянный.pdf'] = { status: 'saved', confirmed: true }
   })
-  await page.getByRole('button', { name: 'Вложить файлы', exact: true }).click()
+  await insertCommand(page, 'Вложить файлы')
   await page.getByRole('dialog', { name: 'Вложить файлы' }).getByRole('button', { name: 'Вложить', exact: true }).click()
   const savedLink = linkFor('98 Вложения', 'Потерянный.pdf')
   await expect(editor).toContainText(savedLink)
@@ -473,7 +474,7 @@ test('lost replies reconcile confirmed results without recopying and block uncer
     atlas.chooseItems = [{ name: 'Неизвестный.pdf', size: 3 }]
     atlas.lostReplies['Неизвестный.pdf'] = { status: 'uncertain' }
   })
-  await page.getByRole('button', { name: 'Вложить файлы', exact: true }).click()
+  await insertCommand(page, 'Вложить файлы')
   await page.getByRole('dialog', { name: 'Вложить файлы' }).getByRole('button', { name: 'Вложить', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Результаты вложений' })
   await expect(panel).toContainText('Не подтверждено')
@@ -493,7 +494,7 @@ test('a failed item does not block successful links, while pending table edits b
     atlas.chooseItems = [{ name: 'Хороший.pdf', size: 3 }, { name: 'Плохой.pdf', size: 3 }]
     atlas.failNames = ['Плохой.pdf']
   })
-  await page.getByRole('button', { name: 'Вложить файлы', exact: true }).click()
+  await insertCommand(page, 'Вложить файлы')
   await page.getByRole('dialog', { name: 'Вложить файлы' }).getByRole('button', { name: 'Вложить', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Результаты вложений' })
   await expect(editor).toContainText(linkFor('98 Вложения', 'Хороший.pdf'))
@@ -505,15 +506,12 @@ test('a failed item does not block successful links, while pending table edits b
 
 test('a pending table cell blocks starting an attachment import', async ({ page }) => {
   await setup(page, '# Заметка\n\n| A | B |\n| --- | --- |\n| x | y |\n')
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await page.getByRole('button', { name: 'x', exact: true }).click()
   const cell = page.getByRole('textbox', { name: 'Правка ячейки 2, 1' })
   await cell.fill('Новое значение')
-  // A programmatic click keeps focus in the cell, so the pending edit is not
-  // committed by blur before the toolbar action runs.
-  await page.evaluate(() => {
-    ;(document.querySelector('button.attachment-files-button') as HTMLButtonElement | null)?.click()
-  })
+  // The pending cell survives moving focus to the document menu.
+  await insertCommand(page, 'Вложить файлы')
   await expect(page.getByRole('status').filter({ hasText: 'Подтвердите или отмените правку ячейки перед вложением.' })).toBeVisible()
   expect(await page.evaluate(() => (window as unknown as MockWindow).atlas.chooseCalls)).toBe(0)
   await expect(page.getByRole('dialog', { name: 'Вложить файлы' })).toHaveCount(0)
@@ -531,7 +529,7 @@ test('changed buffers and active tabs during import preserve input and recalcula
     atlas.chooseItems = [{ name: 'Поздний.pdf', size: 3 }]
     atlas.holdNames = ['Поздний.pdf']
   })
-  await page.getByRole('button', { name: 'Вложить файлы', exact: true }).click()
+  await insertCommand(page, 'Вложить файлы')
   await page.getByRole('dialog', { name: 'Вложить файлы' }).getByRole('button', { name: 'Вложить', exact: true }).click()
   await expect.poll(() => page.evaluate(() => (window as unknown as MockWindow).atlas.imported.length)).toBe(1)
   await editor.click()
@@ -553,7 +551,7 @@ test('changed buffers and active tabs during import preserve input and recalcula
     atlas.chooseItems = [{ name: 'Вкладка.pdf', size: 3 }]
     atlas.holdNames = ['Вкладка.pdf']
   })
-  await page.getByRole('button', { name: 'Вложить файлы', exact: true }).click()
+  await insertCommand(page, 'Вложить файлы')
   await page.getByRole('dialog', { name: 'Вложить файлы' }).getByRole('button', { name: 'Вложить', exact: true }).click()
   await expect.poll(() => page.evaluate(() => (window as unknown as MockWindow).atlas.imported.length)).toBe(2)
   await page.locator('.tree-row[data-node-id="other"]').click()
@@ -579,10 +577,10 @@ test('switching vaults while an import is pending discards old results and inser
     atlas.chooseItems = [{ name: 'Старая.pdf', size: 3 }]
     atlas.holdNames = ['Старая.pdf']
   })
-  await page.getByRole('button', { name: 'Вложить файлы', exact: true }).click()
+  await insertCommand(page, 'Вложить файлы')
   await page.getByRole('dialog', { name: 'Вложить файлы' }).getByRole('button', { name: 'Вложить', exact: true }).click()
   await expect.poll(() => page.evaluate(() => (window as unknown as MockWindow).atlas.imported.length)).toBe(1)
-  await page.getByRole('button', { name: 'Открыть папку', exact: true }).click()
+  await projectCommand(page, 'Открыть папку')
   await expect(page.getByRole('heading', { name: 'Новая база' })).toBeVisible()
   await page.evaluate(() => (window as unknown as MockWindow).atlas.releaseImports())
   await page.waitForTimeout(150)

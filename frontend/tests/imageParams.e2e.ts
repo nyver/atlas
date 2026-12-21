@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { insertCommand, setDocumentMode } from './menuHelpers'
 
 type ImageWindow = Window & {
   go: { app: { App: Record<string, (request?: Record<string, unknown>) => unknown> } }
@@ -92,7 +93,7 @@ test('image parameters affect one occurrence, render literal captions, scale in 
   await dialog.getByRole('button', { name: 'Применить' }).click()
   await expect(dialog).toHaveCount(0)
 
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const editor = page.getByRole('textbox', { name: 'Исходник заметки' })
   const source = await page.locator('.cm-content').innerText()
   const lines = source.split('\n').map(line => line.trim()).filter(Boolean)
@@ -102,7 +103,7 @@ test('image parameters affect one occurrence, render literal captions, scale in 
   expect(lines[2]).toBe('![[План.png|320]]')
   await expect(editor).toContainText('План')
 
-  await page.getByRole('button', { name: 'Рядом', exact: true }).click()
+  await setDocumentMode(page, 'Рядом')
   const splitPreview = page.locator('.preview-scroll')
   await expect(splitPreview.locator('.visual-caption')).toHaveText('Рис. 1 — "план" <b>Этаж</b>')
   await expect(splitPreview.locator('.visual-caption b')).toHaveCount(0)
@@ -139,7 +140,7 @@ test('image parameters affect one occurrence, render literal captions, scale in 
 
   await dialog.getByRole('button', { name: 'Сбросить' }).click()
   await dialog.getByRole('button', { name: 'Применить' }).click()
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const resetSource = await page.locator('.cm-content').innerText()
   expect(resetSource).toContain('![План](98%20Вложения/План.png)')
   expect(resetSource).not.toContain('atlas-image')
@@ -156,15 +157,20 @@ test('image parameters affect one occurrence, render literal captions, scale in 
 
 test('image params validate bounds, support keyboard escape and reset, preserve input on conflict and undo legacy reset', async ({ page }) => {
   await setup(page, '# Заметка\n\n![План](98%20Вложения/План.png)\n\n![[Фото.png|320]]')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const editor = page.getByRole('textbox', { name: 'Исходник заметки' })
   await editor.click()
   await page.keyboard.press('Control+Home')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
-  const button = page.getByRole('button', { name: 'Параметры изображения', exact: true })
-  await button.focus()
-  await button.press('Enter')
+  const trigger = page.locator('.document-panel .insert-menu-toggle')
+  await trigger.focus()
+  await trigger.press('Enter')
+  const insertMenu = page.getByRole('menu', { name: 'Вставка', exact: true })
+  await expect(insertMenu).toBeVisible()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
   const dialog = page.getByRole('dialog', { name: 'Параметры изображения' })
   await expect(dialog).toBeVisible()
   const width = dialog.getByLabel('Ширина, px')
@@ -176,10 +182,14 @@ test('image params validate bounds, support keyboard escape and reset, preserve 
   }
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
-  await expect(button).toBeFocused()
+  await expect(trigger).toBeFocused()
   expect(await page.locator('.cm-content').innerText()).not.toContain('atlas-image')
 
-  await button.press('Enter')
+  await trigger.press('Enter')
+  await expect(insertMenu).toBeVisible()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
   await expect(dialog).toBeVisible()
   await width.fill('500')
   await dialog.getByLabel('Подпись').fill('Новая')
@@ -202,7 +212,7 @@ test('image params validate bounds, support keyboard escape and reset, preserve 
   const wikiLine = page.locator('.cm-line', { hasText: '![[Фото.png|320]]' })
   await wikiLine.click()
   await page.keyboard.press('Home')
-  await button.click()
+  await insertCommand(page, 'Параметры изображения')
   await expect(dialog).toBeVisible()
   await expect(width).toHaveValue('320')
   await dialog.getByRole('button', { name: 'Сбросить' }).click()

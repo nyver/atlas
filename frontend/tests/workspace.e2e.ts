@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { documentCommand, insertCommand, openProjectMenu, projectCommand, setDocumentMode } from './menuHelpers'
 
 type MockWindow = Window & {
   go: { app: { App: Record<string, (request?: Record<string, unknown>) => unknown> } }
@@ -511,7 +512,7 @@ test('command palette opens by physical key on Russian layout without vault', as
 
 test('command palette works without FTS5 and keeps Ctrl+P and Ctrl+K separate', async ({ page }) => {
   await setup(page, undefined, false, [], false)
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
   await expect(source).toBeFocused()
   await page.keyboard.press('Control+Shift+P')
@@ -557,18 +558,18 @@ test('command palette runs a command in the changed target and Ctrl+P/Ctrl+K ope
 
 test('Zen closes palette first and restores panels, focus, sizes and text on second Esc', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
   await source.press('Control+End')
   await page.keyboard.insertText('До Zen')
-  await page.getByRole('button', { name: 'Сведения', exact: true }).click()
+  await documentCommand(page, 'Сведения')
   const noteLinks = page.getByRole('complementary', { name: 'Сведения о документе' })
   await expect(noteLinks).toBeVisible()
   const resizer = page.getByRole('separator', { name: 'Ширина дерева' })
   await resizer.focus()
   await resizer.press('ArrowRight')
   const widthBefore = await resizer.getAttribute('aria-valuenow')
-  await page.getByRole('button', { name: 'Область рядом', exact: true }).click()
+  await documentCommand(page, 'Область рядом')
   const areas = page.locator('.editor-area')
   await expect(areas).toHaveCount(2)
   const focusedEditor = areas.nth(1).getByRole('textbox', { name: 'Исходник заметки' })
@@ -606,7 +607,7 @@ test('tab groups move a dirty tab without losing edits, history or file path', a
   await setup(page, '# Учебная база\n\nТекст', false, [
     { id: 'second', path: 'Вторая.md', text: '# Вторая\n\nДругая' },
   ])
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
   await source.press('Control+End')
   await page.keyboard.insertText(' правка')
@@ -673,7 +674,7 @@ test('link preview shows a fragment on hover and focus, closes on Esc and ignore
 
 test('slash menu inserts a table as one undoable edit and stays out of ordinary paths', async ({ page }) => {
   await setup(page, '# Учебная база\n\nТекст')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
   await source.press('Control+End')
   await source.press('Enter')
@@ -703,7 +704,7 @@ test('slash menu inserts a table as one undoable edit and stays out of ordinary 
 
 test('multiple carets replace Unicode occurrences in one undo step', async ({ page }) => {
   await setup(page, '# Учебная база\n\nслово 😀 и слово 😀')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
   await source.press('Control+Home')
   await source.press('ArrowDown')
@@ -720,7 +721,7 @@ test('multiple carets replace Unicode occurrences in one undo step', async ({ pa
 
 test('slash menu inserts and updates the table of contents without saving first', async ({ page }) => {
   await setup(page, '# Учебная база\n\n## Раздел один\n\nТекст')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
   await source.press('Control+End')
   await source.press('Enter')
@@ -742,20 +743,21 @@ test('slash menu inserts and updates the table of contents without saving first'
   expect(await page.evaluate(() => (window as unknown as MockWindow).atlas.saves)).toEqual([])
   await page.evaluate(() => { (window as unknown as MockWindow).atlas.finished = true })
   await source.press('Control+s')
-  await expect(page.getByRole('button', { name: 'Закрыть базу' })).toBeEnabled()
   await page.waitForTimeout(50)
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  const projectMenu = await openProjectMenu(page)
+  await expect(projectMenu.getByRole('menuitem', { name: 'Закрыть базу', exact: true })).toBeEnabled()
+  await projectMenu.getByRole('menuitem', { name: 'Закрыть базу', exact: true }).click()
   await expect(page.getByRole('button', { name: /^Учебная база/ })).toBeVisible()
   await page.getByRole('button', { name: /^Учебная база/ }).click()
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect(page.getByRole('textbox', { name: 'Исходник заметки' })).toContainText('atlas:toc:start')
 })
 
 test('writing checks show findings, dictionary errors, suggestions and formatting preview', async ({ page }) => {
   await setup(page, '# Учебная база\n\n\n\nТекст с превет')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
-  await page.getByRole('button', { name: /^Проверка/ }).click()
+  await documentCommand(page, /^Проверка/)
   const dialog = page.getByRole('dialog', { name: 'Проверка текста' })
   await expect(dialog).toBeVisible()
   await expect(dialog.getByText('Лишние пустые строки между абзацами.')).toBeVisible()
@@ -765,7 +767,7 @@ test('writing checks show findings, dictionary errors, suggestions and formattin
   await expect(dialog).toBeHidden()
   await expect(source).toBeFocused()
 
-  await page.getByRole('button', { name: /^Проверка/ }).click()
+  await documentCommand(page, /^Проверка/)
   const dialog2 = page.getByRole('dialog', { name: 'Проверка текста' })
   await expect(dialog2.getByRole('button', { name: 'привет' })).toBeVisible()
   await dialog2.getByRole('button', { name: 'привет' }).click()
@@ -778,7 +780,7 @@ test('writing checks show findings, dictionary errors, suggestions and formattin
 
   // Dictionary failure does not block input or saving and can be retried.
   await page.evaluate(() => { (window as unknown as MockWindow).atlas.failSpell = true })
-  await page.getByRole('button', { name: /^Проверка/ }).click()
+  await documentCommand(page, /^Проверка/)
   let dialog3 = page.getByRole('dialog', { name: 'Проверка текста' })
   await expect(dialog3.getByText('Локальный словарь недоступен.')).toBeVisible()
   await page.evaluate(() => { (window as unknown as MockWindow).atlas.failSpell = false })
@@ -807,7 +809,7 @@ test('writing checks show findings, dictionary errors, suggestions and formattin
   await expect(dialog3).toBeHidden()
   await source.focus()
   await expect(source.locator('.cm-line')).toHaveCount(3)
-  await page.getByRole('button', { name: /^Проверка/ }).click()
+  await documentCommand(page, /^Проверка/)
   dialog3 = page.getByRole('dialog', { name: 'Проверка текста' })
   await dialog3.getByRole('button', { name: 'Просмотреть форматирование' }).click()
   await expect(dialog3.getByText('Форматировать нечего: лишних пустых строк нет.')).toBeVisible()
@@ -824,14 +826,14 @@ test('closing a vault pauses autosave until cancel or discard', async ({ page })
     const browser = window as unknown as MockWindow
     browser.atlas.finished = true
   })
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
   const modal = page.getByRole('dialog')
   const saves = () => page.evaluate(() => (window as unknown as MockWindow).atlas.saves.length)
   for (const discard of [false, true]) {
     await source.press('End')
     await page.keyboard.insertText('Правки перед закрытием')
-    await page.getByRole('button', { name: 'Закрыть базу' }).click()
+    await projectCommand(page, 'Закрыть базу')
     await expect(modal.getByRole('heading', { name: 'Несохранённые вкладки' })).toBeVisible()
     await page.clock.fastForward(3000)
     expect(await saves()).toBe(discard ? 1 : 0)
@@ -844,10 +846,10 @@ test('closing a vault pauses autosave until cancel or discard', async ({ page })
 
 test('T16 asks to close dirty buffers and previews, cancels and retries profile cleanup', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await page.getByRole('textbox', { name: 'Исходник заметки' }).press('End')
   await page.keyboard.insertText('Правки перед закрытием')
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   const modal = page.getByRole('dialog')
   await expect(modal.getByRole('heading', { name: 'Несохранённые вкладки' })).toBeVisible()
   await modal.getByRole('button', { name: 'Отбросить выбранные' }).click()
@@ -877,10 +879,10 @@ test('live preview preserves selection and undo while switching modes and tabs',
   await editor.press('Control+End')
   await page.keyboard.insertText('Правки')
   await editor.press('Shift+Home')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect(source).toBeFocused()
-  await page.getByRole('button', { name: 'Рядом', exact: true }).click()
-  await page.getByRole('button', { name: 'Чтение', exact: true }).click()
+  await setDocumentMode(page, 'Рядом')
+  await setDocumentMode(page, 'Чтение')
   await page.getByRole('button', { name: 'Другая.md', exact: true }).click()
   await expect(live).toHaveCount(0)
   await page.locator('.tabs').getByRole('button', { name: /^00 Главная\.md/ }).click()
@@ -904,7 +906,7 @@ test('baseline: Ctrl+S, autosave, draft, pending cell and undo survive mode swit
   const saves = () => page.evaluate(() => (window as unknown as MockWindow).atlas.saves.length)
   const drafts = () => page.evaluate(() => (window as unknown as MockWindow).atlas.drafts)
 
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await source.press('Control+End')
   await page.keyboard.insertText(' Ручная правка')
   await page.clock.fastForward(2100)
@@ -921,26 +923,26 @@ test('baseline: Ctrl+S, autosave, draft, pending cell and undo survive mode swit
   expect(await page.evaluate(() => (window as unknown as MockWindow).atlas.saves[1])).toContain('Ещё')
 
   // Undo history belongs to the document and remains available after switching modes.
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   const live = page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
   await live.press('Control+End')
   await page.keyboard.insertText('!')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await source.press('Control+z')
   await expect(source).not.toContainText('!')
 
   // An unfinished cell blocks leaving live preview until corrected or cancelled.
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await live.press('Control+End')
   await page.getByRole('button', { name: '1', exact: true }).click()
   const cell = page.getByRole('textbox', { name: 'Правка ячейки 2, 1' })
   await cell.fill('Первая\nВторая')
   await cell.press('Enter')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect(live).toBeVisible()
   await expect(cell).toHaveValue('Первая\nВторая')
   await cell.press('Escape')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect(source).toBeVisible()
 })
 
@@ -951,27 +953,26 @@ test('opens A, B and C in three areas with split B, preserves positions and move
   ])
   await page.evaluate(() => { (window as unknown as MockWindow).atlas.finished = true })
   const areas = page.locator('.editor-area')
-  const toolbar = page.locator('.document-toolbar')
 
-  await toolbar.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect(areas).toHaveCount(1)
   await areas.nth(0).getByRole('textbox', { name: 'Исходник заметки' }).press('End')
   await page.keyboard.insertText(' A1')
 
-  await page.getByRole('button', { name: 'Область рядом', exact: true }).click()
+  await documentCommand(page, 'Область рядом')
   await expect(areas).toHaveCount(2)
   await page.getByRole('button', { name: 'Вторая.md', exact: true }).click()
-  await toolbar.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect(areas.nth(1).getByRole('textbox', { name: 'Исходник заметки' })).toContainText('Вторая')
 
-  await page.getByRole('button', { name: 'Область рядом', exact: true }).click()
+  await documentCommand(page, 'Область рядом')
   await expect(areas).toHaveCount(3)
   await page.getByRole('button', { name: 'Третья.md', exact: true }).click()
-  await toolbar.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
 
   // B is shown side by side (source and preview) inside its own area.
   await areas.nth(1).getByRole('button', { name: /^Вторая\.md/ }).click()
-  await toolbar.getByRole('button', { name: 'Рядом', exact: true }).click()
+  await setDocumentMode(page, 'Рядом')
   await expect(areas.nth(1).getByRole('textbox', { name: 'Исходник заметки' })).toBeVisible()
   await expect(areas.nth(1).locator('.document')).toContainText('Вторая')
   await expect(areas.nth(0).getByRole('textbox', { name: 'Исходник заметки' })).toContainText('A1')
@@ -1012,7 +1013,7 @@ test('link request keeps its target area when focus moves to another area', asyn
     { id: 'c', path: 'Цель.md', text: '# Цель\n\nC' },
   ])
   const areas = page.locator('.editor-area')
-  await page.getByRole('button', { name: 'Область рядом', exact: true }).click()
+  await documentCommand(page, 'Область рядом')
   await page.getByRole('button', { name: 'Вторая.md', exact: true }).click()
   await expect(areas).toHaveCount(2)
   await expect(areas.nth(1)).toHaveClass(/focused-area/)
@@ -1031,8 +1032,8 @@ test('link request keeps its target area when focus moves to another area', asyn
 
 test('reopening a workspace restores live preview', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
+  await projectCommand(page, 'Закрыть базу')
   await page.getByRole('button', { name: 'Выбрать папку' }).click()
   await expect(page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })).toBeVisible()
 })
@@ -1040,7 +1041,7 @@ test('reopening a workspace restores live preview', async ({ page }) => {
 test('live preview reveals formatting, the table source and current YAML properties', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await setup(page, '---\nkind: pattern\naliases: [DLQ, Очередь]\n---\n# Учебная база\n\n> [!note] Задача\n> **Текст**\n\n| Ключ | Значение |\n| --- | --- |\n| a | b |\n\nВвод 🌿')
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   const editor = page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
   await editor.press('Control+End')
   await expect(page.locator('.live-heading')).toHaveText('Учебная база')
@@ -1082,7 +1083,7 @@ test('highlights code fences and keeps the new app icon local in each document m
   expect(await icon.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
   await expect(page.locator('.code-language')).toHaveText(['Java', 'Python'])
   await expect(page.locator('.code-fence .tok-keyword').first()).toHaveText('public')
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await expect(page.locator('.live-code-language')).toHaveText(['Java', 'Python'])
   await page.locator('.cm-content .tok-keyword').filter({ hasText: 'public' }).click()
   await expect(page.locator('.cm-content')).toContainText('```java')
@@ -1102,9 +1103,9 @@ test('highlights code fences and keeps the new app icon local in each document m
   await liveEditor.press('Control+End')
   await expect(page.locator('.live-code-language')).toHaveText(['JavaScript', 'Python'])
   await liveEditor.press('Control+z')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect(page.locator('.cm-content .tok-keyword').filter({ hasText: 'public' })).toBeVisible()
-  await page.getByRole('button', { name: 'Рядом', exact: true }).click()
+  await setDocumentMode(page, 'Рядом')
   await expect(page.locator('.code-language')).toHaveText(['Java', 'Python'])
   expect(await page.evaluate(() => (window as unknown as MockWindow).atlas.saves)).toEqual([])
   expect(outside).toEqual([])
@@ -1112,7 +1113,7 @@ test('highlights code fences and keeps the new app icon local in each document m
 
 test('edits cells and rows and columns, and saves the active cell with Ctrl+S', async ({ page }) => {
   await setup(page, '# Учебная база\n\n| Вход | Значение |\n| --- | :---: |\n| A · 3 | Принять 3 |\n| B · 5 | Принять 5 |\n\nКонец')
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await expect(page.getByRole('table')).toBeVisible()
   await page.getByRole('button', { name: 'A · 3', exact: true }).click()
   const edit = page.getByRole('textbox', { name: 'Правка ячейки 2, 1' })
@@ -1155,8 +1156,8 @@ test('edits cells and rows and columns, and saves the active cell with Ctrl+S', 
 
 test('creates a table and retains rejected input until corrected or cancelled', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
-  await page.getByRole('button', { name: 'Вставить таблицу', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
+  await insertCommand(page, 'Вставить таблицу')
   await expect(page.getByRole('table')).toBeVisible()
   await expect(page.getByRole('columnheader')).toHaveCount(2)
   await page.getByRole('button', { name: 'Пустая ячейка 2, 1', exact: true }).click()
@@ -1164,21 +1165,21 @@ test('creates a table and retains rejected input until corrected or cancelled', 
   await input.fill('Первая\nВторая')
   await input.press('Enter')
   await expect(page.getByRole('alert')).toContainText('Значение нельзя сохранить')
-  await page.getByRole('button', { name: 'Чтение', exact: true }).click()
+  await setDocumentMode(page, 'Чтение')
   await expect(input).toHaveValue('Первая\nВторая')
   await input.fill('Исправлено')
   await input.press('Enter')
   await expect(page.getByRole('button', { name: 'Исправлено', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Чтение', exact: true }).click()
+  await setDocumentMode(page, 'Чтение')
   await expect(page.locator('.document table')).toContainText('Исправлено')
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await expect(page.getByRole('button', { name: 'Исправлено', exact: true })).toBeVisible()
 })
 
 test('preserves pending table input across disk conflicts, drafts and failed saves', async ({ page }) => {
   const original = '# Учебная база\n\n| Вход | Значение |\n| --- | --- |\n| A | B |\n\nКонец'
   await setup(page, original)
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await page.getByRole('button', { name: 'A', exact: true }).click()
   const input = page.getByRole('textbox', { name: 'Правка ячейки 2, 1' })
   await input.fill('Новое значение')
@@ -1209,7 +1210,7 @@ test('preserves pending table input across disk conflicts, drafts and failed sav
 test('supports row and column context menus and keeps the table usable at a narrow width', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 720 })
   await setup(page, '# Учебная база\n\n| A | B | C |\n| --- | --- | --- |\n| First | 1 | x |\n| Second | 2 | y |\n\nКонец')
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await page.getByRole('button', { name: 'First', exact: true }).click({ button: 'right' })
   await expect(page.getByRole('menuitem', { name: 'Переместить строку вверх' })).toBeDisabled()
   await page.getByRole('menuitem', { name: 'Переместить строку вниз' }).click()
@@ -1229,12 +1230,12 @@ test('supports row and column context menus and keeps the table usable at a narr
   await page.getByRole('button', { name: 'Действия столбца 1' }).click()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: 'Действия столбца 1' })).toBeFocused()
-  await expect(page.getByRole('button', { name: 'Вставить таблицу' })).toBeInViewport()
+  await expect(page.getByRole('button', { name: 'Документ', exact: true })).toBeInViewport()
 })
 
 test('preserves composed input and confirms the current cell before a table command', async ({ page, context }) => {
   await setup(page, '# Учебная база\n\n| A | B |\n| --- | --- |\n| x | y |\n\nКонец')
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await page.getByRole('button', { name: 'x', exact: true }).click()
   const input = page.getByRole('textbox', { name: 'Правка ячейки 2, 1' })
   await input.press('Control+a')
@@ -1255,7 +1256,7 @@ test('preserves composed input and confirms the current cell before a table comm
 
 test('all table menu commands work through pointer and keyboard and undo in one step', async ({ page }) => {
   await setup(page, '# Учебная база\n\n| A | B | C |\n| --- | :---: | --- |\n| Первый | 1 | x |\n| Второй | 2 | y |\n| Третий | 3 | z |\n\nКонец')
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   const grid = page.locator('.live-table table')
   const snapshot = () => grid.evaluate(table => Array.from(table.querySelectorAll('tr'), row =>
     Array.from(row.querySelectorAll('th,td'), cell => [cell.querySelector('.table-cell-value')?.textContent, (cell as HTMLElement).style.textAlign])))
@@ -1293,7 +1294,7 @@ test('discards an obsolete table menu after external refresh and keeps highlight
   await setup(page, original)
   await expect(page.locator('.document .code-fence')).toContainText('<img src="https://example.test/x">')
   await expect(page.locator('.document .code-fence img')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await page.getByRole('button', { name: 'Действия строки 1' }).click()
   await expect(page.getByRole('menu')).toBeVisible()
   await page.evaluate(text => {
@@ -1313,7 +1314,7 @@ test('live preview keeps invalid YAML and untrusted markup inert', async ({ page
     return route.abort()
   })
   await setup(page, '---\nkind: [unclosed\n---\n# Учебная база\n\n![Внешняя](https://example.test/file.png)\n\n<img src="https://example.test/inline.png">\n\nВвод')
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   const editor = page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
   await expect(page.getByText('Ошибка или неподдерживаемая конструкция в заголовке YAML.')).toBeVisible()
   await expect(editor).toContainText('kind: [unclosed')
@@ -1326,7 +1327,7 @@ test('live preview keeps invalid YAML and untrusted markup inert', async ({ page
 
 test('live preview preserves composed text while formatting the surrounding lines', async ({ page, context }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   const editor = page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
   await editor.press('Control+End')
   const cdp = await context.newCDPSession(page)
@@ -1339,7 +1340,7 @@ test('live preview preserves composed text while formatting the surrounding line
 
 test('live preview distinguishes editing a link from following it', async ({ page }) => {
   await setup(page, '# Учебная база\n\n## Раздел\n\n[[Цель#Раздел|Перейти]] [[Выбор|Варианты]] [[Нет|Отсутствует]]\n\nИтог')
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   const editor = page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
   const link = page.locator('.live-document-link').getByText('Перейти', { exact: true })
   await link.click()
@@ -1363,11 +1364,11 @@ test('live preview distinguishes editing a link from following it', async ({ pag
 
 test('live preview inserts an image link as one undoable edit', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   const editor = page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
   await editor.press('Control+End')
   await page.keyboard.insertText('Подпись ')
-  await page.getByRole('button', { name: 'Вставить изображение' }).click()
+  await insertCommand(page, 'Вставить изображение')
   await page.getByRole('button', { name: 'Выбрать файл' }).click()
   const image = '![Изображение](98%20Вложения/Контур.png)'
   await expect(editor).toContainText(image)
@@ -1380,9 +1381,9 @@ test('live preview inserts an image link as one undoable edit', async ({ page })
 
 test('restoring a draft keeps the active live preview mode', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await page.evaluate(() => { (window as unknown as MockWindow).atlas.recoverDraft = true })
-  await page.getByRole('button', { name: 'Восстановление' }).click()
+  await projectCommand(page, /^Восстановление/)
   await page.getByRole('button', { name: 'Восстановить в редакторе' }).click()
   await expect(page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })).toContainText('Текст из черновика')
   await expect(page.getByText('Есть изменения', { exact: true })).toBeVisible()
@@ -1391,7 +1392,7 @@ test('restoring a draft keeps the active live preview mode', async ({ page }) =>
 test('restoring a draft checks changes made after the recovery list was loaded', async ({ page }) => {
   await setup(page)
   await page.evaluate(() => { (window as unknown as MockWindow).atlas.recoverDraft = true })
-  await page.getByRole('button', { name: 'Восстановление' }).click()
+  await projectCommand(page, /^Восстановление/)
   const restore = page.getByRole('button', { name: 'Восстановить в редакторе' })
   await expect(restore).toBeVisible()
   await page.evaluate(() => {
@@ -1408,9 +1409,9 @@ test('restoring a draft checks changes made after the recovery list was loaded',
 
 test('closing a workspace blocks edits after the confirmation check', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await page.evaluate(() => { (window as unknown as MockWindow).atlas.holdLayout = true })
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   await page.waitForFunction(() => (window as unknown as MockWindow).atlas.layoutStarted)
   await expect(page.locator('.workspace')).toHaveAttribute('inert', '')
   await page.locator('.cm-content').evaluate(element => (element as HTMLElement).focus())
@@ -1468,7 +1469,7 @@ for (const viewport of [{ width: 1024, height: 720 }, { width: 1440, height: 940
 
 test('T03 keeps newer input while the saved edit sequence is in flight', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   const source = page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
   await source.press('Control+End')
   await page.keyboard.insertText('Правка №1 🌱')
@@ -1490,7 +1491,7 @@ test('T03 keeps newer input while the saved edit sequence is in flight', async (
 
 test('T03 shows a refused write and keeps the editor buffer', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
   await source.press('Control+End')
   await page.keyboard.insertText('Черновик')
@@ -1506,7 +1507,7 @@ test('T03 shows a refused write and keeps the editor buffer', async ({ page }) =
 
 test('T04 compares an external edit with the dirty buffer', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   const source = page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
   await source.press('Control+End')
   await page.keyboard.insertText('Правки автора')
@@ -1526,7 +1527,7 @@ test('T04 compares an external edit with the dirty buffer', async ({ page }) => 
 
 test('A3 searches and opens the indexed source line with the keyboard', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await page.getByRole('button', { name: 'Поиск', exact: true }).click()
   const search = page.getByRole('textbox', { name: 'Запрос поиска' })
   await expect(search).toBeFocused()
@@ -1543,7 +1544,7 @@ test('A3 searches and opens the indexed source line with the keyboard', async ({
 
 test('A3 shows properties, backlinks and unresolved targets', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Сведения', exact: true }).click()
+  await documentCommand(page, 'Сведения')
   const panel = page.getByRole('complementary', { name: 'Сведения о документе' })
   await expect(panel.getByText('calendar', { exact: true })).toBeVisible()
   await expect(panel.getByText('Обратная ссылка', { exact: true })).toBeVisible()
@@ -1554,7 +1555,7 @@ test('A3 shows properties, backlinks and unresolved targets', async ({ page }) =
 
 test('local history compares, restores, retries incomplete history and clears profile snapshots', async ({ page }) => {
   await setup(page, '# Учебная база\n\nТекущий текст.\n')
-  await page.getByRole('button', { name: 'История', exact: true }).click()
+  await documentCommand(page, 'История')
   const dialog = page.getByRole('dialog', { name: 'Локальная история' })
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('Версий: 3 / 100')
@@ -1566,9 +1567,9 @@ test('local history compares, restores, retries incomplete history and clears pr
   await dialog.getByRole('button', { name: 'Подтвердить восстановление' }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByText('Исходная версия.')).toBeVisible()
-  await expect(page.getByRole('button', { name: /^История/ })).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Документ', exact: true })).toBeFocused()
 
-  await page.getByRole('button', { name: 'История', exact: true }).click()
+  await documentCommand(page, 'История')
   const second = page.getByRole('dialog', { name: 'Локальная история' })
   await expect(second.locator('.history-event').first()).toContainText('Восстановление')
   await second.getByRole('button', { name: 'Очистить историю' }).click()
@@ -1578,19 +1579,19 @@ test('local history compares, restores, retries incomplete history and clears pr
   await second.getByRole('button', { name: 'Закрыть локальную историю' }).click()
 
   await page.evaluate(() => { (window as unknown as { atlas: { historyIncomplete?: boolean } }).atlas.historyIncomplete = true })
-  await page.getByRole('button', { name: 'История', exact: true }).click()
+  await documentCommand(page, 'История')
   const third = page.getByRole('dialog', { name: 'Локальная история' })
   await expect(third).toContainText('Документ сохранён, но версия не попала в локальную историю.')
   await third.getByRole('button', { name: 'Повторить запись версии' }).click()
   await expect(third).not.toContainText('не попала в локальную историю')
   await page.keyboard.press('Escape')
   await expect(third).toBeHidden()
-  await expect(page.getByRole('button', { name: 'История', exact: true })).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Документ', exact: true })).toBeFocused()
 })
 
 test('extract selection previews the new note and replaces it with a link that opens the note', async ({ page }) => {
   await setup(page, '# Учебная база\n\nЛокальная заметка.\n')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
   await source.press('Control+a')
   await page.keyboard.press('Control+Shift+P')
@@ -1613,7 +1614,7 @@ test('extract selection previews the new note and replaces it with a link that o
   await expect(result).toContainText('Out/Выдержка.md')
   await result.getByRole('button', { name: 'Закрыть', exact: true }).click()
   await expect(source).toContainText('[Выдержка](Out/Выдержка.md)')
-  await page.getByRole('button', { name: 'Чтение', exact: true }).click()
+  await setDocumentMode(page, 'Чтение')
   await page.locator('.document').getByText('Выдержка', { exact: true }).click()
   await expect(page.locator('.document-path')).toHaveText('Out/Выдержка.md')
   await expect(page.getByText('Извлечённый текст.')).toBeVisible()

@@ -126,7 +126,7 @@ function historyKey(event: KeyboardEvent, row: number, column: number) {
 }
 
 function inputBlur(event: FocusEvent) {
-  if (event.relatedTarget instanceof Element && event.relatedTarget.closest('.table-context-menu')) return
+  if (event.relatedTarget instanceof Element && event.relatedTarget.closest('.table-context-menu, .action-menu, .action-menu-trigger')) return
   emit('finish', 0, false)
 }
 

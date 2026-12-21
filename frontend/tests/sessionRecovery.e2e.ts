@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { documentCommand, projectCommand, setDocumentMode } from './menuHelpers'
 
 type FileSeed = { id?: string; path: string; text: string; readOnly?: boolean }
 type LayoutSeed = {
@@ -440,7 +441,7 @@ async function reopenRecent(page: Page, name: string) {
 
 test('настраивает автосохранение, показывает единый статус вкладки и не зависит от Git', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+  await projectCommand(page, 'Настройки автосохранения')
   let dialog = page.getByRole('dialog', { name: 'Настройки автосохранения' })
   const toggle = dialog.getByRole('checkbox', { name: 'Автосохранение после паузы ввода' })
   const delay = dialog.getByLabel('Задержка, с')
@@ -451,7 +452,7 @@ test('настраивает автосохранение, показывает 
   await dialog.getByRole('button', { name: 'Сохранить настройки' }).click()
   await expect(dialog.getByText('Настройки автосохранения сохранены.')).toBeVisible()
   await dialog.getByRole('button', { name: 'Закрыть' }).click()
-  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+  await projectCommand(page, 'Настройки автосохранения')
   dialog = page.getByRole('dialog', { name: 'Настройки автосохранения' })
   await expect(dialog.getByRole('checkbox', { name: 'Автосохранение после паузы ввода' })).toBeChecked()
   await expect(dialog.getByLabel('Задержка, с')).toHaveValue('2')
@@ -462,7 +463,7 @@ test('настраивает автосохранение, показывает 
       status: 'skipped', failure: { code: 'GIT_STAGED', message: 'В индексе уже есть изменения.', retryable: false },
     }
   })
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const status = page.locator('.statusbar [role="status"][data-save-status]')
   await expect(status).toHaveText('Сохранено')
   await expect(page.locator('.tabs').getByRole('button', { name: 'Заметка.md — Сохранено' })).toBeVisible()
@@ -491,7 +492,7 @@ test('настраивает автосохранение, показывает 
 
 test('предлагает дождаться пакет автокоммита или закрыть базу без него', async ({ page }) => {
   await setup(page, { batchPending: true })
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   let dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: 'Незавершённый автокоммит' })).toBeVisible()
   await dialog.getByRole('button', { name: 'Закрыть без него' }).click()
@@ -503,7 +504,7 @@ test('предлагает дождаться пакет автокоммита 
 
   await page.evaluate(() => { (window as unknown as FixtureWindow).atlas.batchPending = true })
   await reopenRecent(page, 'Первая')
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: 'Незавершённый автокоммит' })).toBeVisible()
   await dialog.getByRole('button', { name: 'Дождаться коммита' }).click()
@@ -520,7 +521,7 @@ test('периодически пишет раскладку и после пе�
   await setup(page, {
     vaults: [{ id: 'v1', name: 'Первая', files: [{ path: 'Заметка.md', text }] }],
   })
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const editor = page.getByRole('textbox', { name: 'Исходник заметки' })
   await editor.press('Control+Home')
   for (let index = 0; index < 5; index++) await editor.press('ArrowRight')
@@ -533,7 +534,7 @@ test('периодически пишет раскладку и после пе�
   const panel = page.getByRole('complementary', { name: 'Ассистент' })
   await panel.getByLabel('Вопрос', { exact: true }).fill('Черновик перед перезапуском')
   await panel.getByRole('combobox', { name: 'Режим', exact: true }).selectOption('review')
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   await expect(page.getByRole('button', { name: 'Выбрать папку' })).toBeVisible()
   const persisted = await page.evaluate(() => {
     const state = (window as unknown as FixtureWindow).atlas
@@ -598,13 +599,13 @@ test('восстанавливает черновик вопроса после 
   await expect(panel.getByLabel('Вопрос', { exact: true })).toHaveValue('Черновик первой базы')
   await expect(panel.getByRole('combobox', { name: 'Режим', exact: true })).toHaveValue('review')
 
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   await expect(page.getByRole('button', { name: 'Выбрать папку' })).toBeVisible()
   await reopenRecent(page, 'Вторая')
   await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
   panel = page.getByRole('complementary', { name: 'Ассистент' })
   await expect(panel.getByLabel('Вопрос', { exact: true })).toHaveValue('')
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   await expect(page.getByRole('button', { name: 'Выбрать папку' })).toBeVisible()
   await reopenRecent(page, 'Первая')
   await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
@@ -613,7 +614,7 @@ test('восстанавливает черновик вопроса после 
   await panel.getByRole('combobox', { name: 'Режим', exact: true }).selectOption('question')
   await panel.getByRole('button', { name: 'Задать вопрос' }).click()
   await expect(panel.getByText('Ответ модели.')).toBeVisible()
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   await expect(page.getByRole('button', { name: 'Выбрать папку' })).toBeVisible()
   expect(await page.evaluate(() => (window as unknown as FixtureWindow).atlas.vaults[0]!.layout.assistantDraft.question)).toBe('')
   await reopenRecent(page, 'Первая')
@@ -629,11 +630,11 @@ test('named workspaces keep fields on refusal, support rename/delete and protect
       files: [{ path: 'Заметка.md', text: '# Заметка\n' }, { path: 'Вторая.md', text: '# Вторая\n' }],
     }],
   })
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
   await source.press('Control+End')
   await page.keyboard.insertText('Черновик один')
-  await page.getByRole('button', { name: 'Пространства', exact: true }).click()
+  await projectCommand(page, 'Пространства')
   let dialog = page.getByRole('dialog', { name: 'Рабочие пространства' })
   const nameInput = dialog.getByRole('textbox', { name: 'Имя пространства' })
   await nameInput.fill('Проект')
@@ -667,7 +668,7 @@ test('named workspaces keep fields on refusal, support rename/delete and protect
 
   await source.press('Control+End')
   await page.keyboard.insertText(' и вторая правка')
-  await page.getByRole('button', { name: 'Пространства', exact: true }).click()
+  await projectCommand(page, 'Пространства')
   dialog = page.getByRole('dialog', { name: 'Рабочие пространства' })
   await dialog.getByRole('button', { name: 'Открыть пространство Проект' }).click()
   const modal = page.getByRole('dialog', { name: 'Несохранённые вкладки' })
@@ -691,7 +692,7 @@ test('named workspace lists missing files and restores the full set after files 
     }],
   })
   await page.getByRole('button', { name: 'Вторая.md', exact: true }).click()
-  await page.getByRole('button', { name: 'Пространства', exact: true }).click()
+  await projectCommand(page, 'Пространства')
   let dialog = page.getByRole('dialog', { name: 'Рабочие пространства' })
   await dialog.getByRole('textbox', { name: 'Имя пространства' }).fill('Два файла')
   await dialog.getByRole('button', { name: 'Сохранить пространство' }).click()
@@ -703,7 +704,7 @@ test('named workspace lists missing files and restores the full set after files 
     const first = state.vaults[0]!
     first.files = first.files.filter(file => file.path !== 'Вторая.md')
   })
-  await page.getByRole('button', { name: 'Пространства', exact: true }).click()
+  await projectCommand(page, 'Пространства')
   dialog = page.getByRole('dialog', { name: 'Рабочие пространства' })
   await expect(dialog.getByText('Недоступные файлы: Вторая.md')).toBeVisible()
   await dialog.getByRole('button', { name: 'Открыть пространство Два файла' }).click()
@@ -716,7 +717,7 @@ test('named workspace lists missing files and restores the full set after files 
     const state = (window as unknown as FixtureWindow).atlas
     state.vaults[0]!.files.push({ id: 'f2', path: 'Вторая.md', text: '# Вторая\n', revision: 'r2', readOnly: false })
   })
-  await page.getByRole('button', { name: 'Пространства', exact: true }).click()
+  await projectCommand(page, 'Пространства')
   dialog = page.getByRole('dialog', { name: 'Рабочие пространства' })
   await expect(dialog.getByText('Недоступные файлы: Вторая.md')).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Открыть пространство Два файла' }).click()
@@ -732,7 +733,7 @@ test('restores groups and editor windows after restart and reports a failed wind
       files: [{ path: 'Заметка.md', text: '# Заметка\n' }, { path: 'Вторая.md', text: '# Вторая\n' }],
     }],
   })
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await page.getByRole('button', { name: 'Вторая.md', exact: true }).click()
   const tabs = page.locator('.area-tabs')
   await tabs.getByRole('button', { name: 'Создать группу вкладок' }).click()
@@ -741,11 +742,11 @@ test('restores groups and editor windows after restart and reports a failed wind
   await tabs.getByRole('combobox', { name: 'Группа вкладки Заметка.md' }).selectOption({ label: 'Проект' })
   await tabs.getByRole('combobox', { name: 'Группа вкладки Вторая.md' }).selectOption({ label: 'Проект' })
   await tabs.getByRole('button', { name: 'Свернуть группу Проект' }).click()
-  await page.getByRole('button', { name: 'Отдельное окно', exact: true }).click()
+  await documentCommand(page, 'Отдельное окно')
   await expect.poll(() => page.evaluate(() => (window as unknown as FixtureWindow).atlas.editorWindowCalls.length)).toBe(1)
   const firstCall = await page.evaluate(() => (window as unknown as FixtureWindow).atlas.editorWindowCalls[0])
   expect(typeof firstCall?.width).toBe('number')
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   await expect(page.getByRole('button', { name: 'Выбрать папку' })).toBeVisible()
 
   const saved = await page.evaluate(() => (window as unknown as FixtureWindow).atlas.vaults[0]!.layout)
@@ -761,7 +762,7 @@ test('restores groups and editor windows after restart and reports a failed wind
   await page.locator('.area-tabs').getByRole('button', { name: 'Развернуть группу Проект' }).click()
   await expect(page.locator('.area-tabs').getByRole('button', { name: /^Вторая\.md/ })).toBeVisible()
 
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   await expect(page.getByRole('button', { name: 'Выбрать папку' })).toBeVisible()
   await page.evaluate(() => { (window as unknown as FixtureWindow).atlas.failEditorWindow = true })
   await reopenRecent(page, 'Первая')

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { projectCommand, setDocumentMode } from './menuHelpers'
 
 type MockWindow = Window & {
   go: { app: { App: Record<string, (request?: Record<string, unknown>) => unknown> } }
@@ -101,14 +102,14 @@ async function setup(page: Page) {
 test('T24 создаёт заметку по шаблону из выделения, сохраняет ввод при отказе и не меняет источник', async ({ page }) => {
   await setup(page)
   const source = page.getByRole('textbox', { name: 'Исходник заметки' })
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect(source).toBeVisible()
   await source.click()
   await page.keyboard.press('Control+a')
   const selectedText = sourceText
 
-  const trigger = page.getByRole('button', { name: 'Создать по шаблону' })
-  await trigger.click()
+  const projectTrigger = page.getByRole('button', { name: 'Проект', exact: true })
+  await projectCommand(page, 'Создать по шаблону')
   const dialog = page.locator('dialog.template-dialog')
   await expect(dialog.getByRole('heading', { name: 'Создать по шаблону' })).toBeVisible()
   await expect(dialog.getByRole('option', { name: 'ADR — встроенный' })).toBeAttached()
@@ -143,7 +144,7 @@ test('T24 создаёт заметку по шаблону из выделен�
 
   // The source note keeps its buffer and was not saved or modified by the template.
   await page.getByRole('button', { name: '00 Главная.md — Сохранено' }).click()
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect(source).toContainText('# Источник')
   await expect(source).toContainText('owner: Анна')
   await expect(source).not.toContainText('Обновление')
@@ -153,8 +154,7 @@ test('T24 создаёт заметку по шаблону из выделен�
   await source.click()
   await source.press('End')
   await page.keyboard.insertText('Обновление')
-  await trigger.focus()
-  await trigger.click()
+  await projectCommand(page, 'Создать по шаблону')
   await expect(dialog).toBeVisible()
   await expect(dialog.getByLabel('Шаблон')).toBeAttached()
   await expect(dialog.getByLabel('Имя')).toHaveValue('')
@@ -162,5 +162,5 @@ test('T24 создаёт заметку по шаблону из выделен�
   expect(String(reopened?.sourceText)).toContain('Обновление')
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
-  await expect(trigger).toBeFocused()
+  await expect(projectTrigger).toBeFocused()
 })

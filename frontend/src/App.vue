@@ -39,7 +39,14 @@ import RefactorCommands from './features/refactor/RefactorCommands.vue'
 import RefactorDialog from './features/refactor/RefactorDialog.vue'
 import { useRefactor } from './features/refactor/store'
 import CommandPalette from './features/commands/CommandPalette.vue'
-import { APP_COMMANDS, createCommandRegistry, type CommandContext, type CommandResult } from './features/commands/catalog'
+import CommandMenu from './features/commands/CommandMenu.vue'
+import { APP_COMMANDS, createCommandRegistry, type CommandContext, type CommandResult, type PaletteCommand } from './features/commands/catalog'
+import {
+  DOCUMENT_MARKDOWN_ONLY_COMMANDS, MENU_SHORT_LABELS, MENU_TITLE_HINTS, MODE_COMMANDS, MODE_LABELS,
+  MODE_SHORT_LABELS, OVERVIEW_MENU_SECTIONS, INSERT_MENU_SECTIONS, documentMenuSections, modeCommandFromValue,
+  projectMenuSections, type ActionMenuItem, type ActionMenuSection, type MenuSectionDefinition,
+} from './features/commands/menus'
+import { createMenuController, type MenuId } from './features/commands/menuController'
 import TemplateDialog from './features/templates/TemplateDialog.vue'
 import NotesSettings from './features/settings/NotesSettings.vue'
 import AttachmentSettings from './features/settings/AttachmentSettings.vue'
@@ -101,6 +108,21 @@ function setPaneRef(areaId: string, instance: InstanceType<typeof AreaPane> | nu
   else paneRefs.value.delete(areaId)
 }
 const editor = computed(() => paneRefs.value.get(focusedAreaId.value))
+const topbarEl = useTemplateRef<HTMLElement>('topbar')
+const documentPanelEl = useTemplateRef<HTMLElement>('documentPanel')
+const projectMenu = useTemplateRef<{ focusTrigger: () => void }>('projectMenu')
+const overviewMenu = useTemplateRef<{ focusTrigger: () => void }>('overviewMenu')
+const insertMenu = useTemplateRef<{ focusTrigger: () => void }>('insertMenu')
+const documentMenu = useTemplateRef<{ focusTrigger: () => void }>('documentMenu')
+const modeMenu = useTemplateRef<{ focusTrigger: () => void }>('modeMenu')
+const topbarWidth = ref(typeof window === 'undefined' ? 1280 : window.innerWidth)
+const documentPanelWidth = ref(typeof window === 'undefined' ? 1000 : window.innerWidth)
+const topbarCompact = computed(() => topbarWidth.value < 1000)
+const docModeCompact = computed(() => documentPanelWidth.value < 900)
+const docInsertInDocument = computed(() => documentPanelWidth.value < 600)
+const docTiny = computed(() => documentPanelWidth.value < 400)
+let topbarObserver: ResizeObserver | undefined
+let documentPanelObserver: ResizeObserver | undefined
 const dialog = useTemplateRef('dialog')
 const chooseFolder = useTemplateRef('chooseFolder')
 const forgetting = ref(false)
@@ -193,7 +215,6 @@ const renderEpoch = ref(0)
 const basesCreateOpen = ref(false)
 const basesCreateError = ref('')
 const basesCreateDefinition = ref<BaseDefinition>()
-const basesInsertButton = useTemplateRef<HTMLButtonElement>('basesInsertButton')
 const basesCreateTabKey = ref('')
 function openBasesCreate() {
   const tab = current.value
@@ -229,24 +250,25 @@ function applyBasesCreate(payload: { definition: BaseDefinition; text: string })
   basesCreateOpen.value = false
   basesCreateDefinition.value = undefined
   basesCreateTabKey.value = ''
-  void nextTick(() => basesInsertButton.value?.focus())
+  focusInsertReturn()
 }
 function cancelBasesCreate() {
   basesCreateOpen.value = false
   basesCreateDefinition.value = undefined
   basesCreateTabKey.value = ''
   basesCreateError.value = ''
-  void nextTick(() => basesInsertButton.value?.focus())
+  focusInsertReturn()
+}
+function focusInsertReturn() {
+  void nextTick(() => {
+    if (current.value && isMarkdown(current.value.path) && !docInsertInDocument.value) insertMenu.value?.focusTrigger()
+    else if (current.value) documentMenu.value?.focusTrigger()
+  })
 }
 const searchMode = ref<'search' | 'names' | 'filters' | 'tag'>()
 const selectedTag = ref('')
 const noteLinksOpen = ref(false)
-const noteLinksToggle = useTemplateRef('noteLinksToggle')
 const overview = ref<'graph' | 'tags' | 'collections' | 'problems'>()
-const graphToggle = useTemplateRef('graphToggle')
-const tagToggle = useTemplateRef('tagToggle')
-const collectionsToggle = useTemplateRef('collectionsToggle')
-const problemsToggle = useTemplateRef('problemsToggle')
 const graphCenterId = ref('')
 const currentFavorite = computed(() => !!current.value && isMarkdown(current.value.path) && navigation.isFavorite(current.value.path))
 const graphCenterPath = computed(() => graphCenterId.value && current.value?.fileId === graphCenterId.value ? current.value.path : '')
@@ -361,7 +383,6 @@ const editorState = computed(() => {
   return store.state(tab)
 })
 const content = computed(() => editorState.value?.doc.toString() ?? '')
-const askSelection = computed(() => documentMode.value !== 'read' && editorState.value?.selection.main.empty === false)
 const recoveryCount = computed(() => (recovery.value?.drafts.length ?? 0) + (recovery.value?.uncertain.length ?? 0) + (recovery.value?.unreadable ?? 0))
 
 let unsubscribe: (() => void) | undefined
@@ -703,6 +724,11 @@ function showAttachmentPanel() {
   attachmentsPanelOpen.value = true
 }
 
+function closeAttachmentsPanel() {
+  attachmentsPanelOpen.value = false
+  void nextTick(() => projectMenu.value?.focusTrigger())
+}
+
 async function openAttachmentPath(path: string) {
   const ref = store.sessionRef()
   try {
@@ -858,25 +884,26 @@ async function revealAttachmentInTree(path: string) {
   tree.value?.focusPath(path)
 }
 
-function closeGraph() {
+function closeOverviewView() {
   overview.value = undefined
   graphCenterId.value = ''
-  graphToggle.value?.focus()
+  void nextTick(() => overviewMenu.value?.focusTrigger())
+}
+
+function closeGraph() {
+  closeOverviewView()
 }
 
 function closeTags() {
-  overview.value = undefined
-  tagToggle.value?.focus()
+  closeOverviewView()
 }
 
 function closeCollections() {
-  overview.value = undefined
-  collectionsToggle.value?.focus()
+  closeOverviewView()
 }
 
 function closeProblems() {
-  overview.value = undefined
-  problemsToggle.value?.focus()
+  closeOverviewView()
 }
 
 function openGraphOverview() {
@@ -947,7 +974,7 @@ function closeNoteLinks() {
     choicesAreaId.value = undefined
     wikiChoice.value = undefined
   }
-  noteLinksToggle.value?.focus()
+  void nextTick(() => documentMenu.value?.focusTrigger())
 }
 
 function currentDetails(tab = current.value) {
@@ -2156,6 +2183,19 @@ async function navigateCitation(citation: app.CitationResponse) {
   if (!editor.value?.revealRange(line, column, source.text)) await goToLine(line)
 }
 
+const contextTokenValue = computed(() => {
+  const tab = current.value
+  const selection = tab ? store.state(tab)?.selection.main : undefined
+  return [
+    active.value?.sessionId ?? '', focusedAreaId.value, activeKey.value, tab?.key ?? '',
+    tab?.fileId ?? '', tab?.editSeq ?? 0, tab?.base.revision ?? '', tab?.base.readOnly ? '1' : '0',
+    gitSettings.value?.readOnly ? '1' : '0', tab?.dirty ? '1' : '0', tab?.pendingCell ? '1' : '0',
+    tab?.saving ? '1' : '0', tab?.missing ? '1' : '0', tab?.disk ? '1' : '0',
+    tab?.uncertain ? '1' : '0', switching.value ? '1' : '0', tab?.mode ?? '', documentMode.value ?? '',
+    selection ? selection.anchor + ':' + selection.head : '',
+  ].join('|')
+})
+
 const commandContext: CommandContext = {
   get hasVault() { return !!active.value },
   get switching() { return switching.value },
@@ -2190,13 +2230,7 @@ const commandContext: CommandContext = {
     return tab ? (store.state(tab)?.selection.ranges.length ?? 1) : 1
   },
   contextToken() {
-    const tab = current.value
-    const selection = tab ? store.state(tab)?.selection.main : undefined
-    return [
-      active.value?.sessionId ?? '', focusedAreaId.value, activeKey.value, tab?.key ?? '',
-      tab?.editSeq ?? 0, tab?.base.revision ?? '', tab?.base.readOnly ? '1' : '0', tab?.mode ?? '',
-      selection ? selection.anchor + ':' + selection.head : '',
-    ].join('|')
+    return contextTokenValue.value
   },
   chooseVault: () => choose(),
   closeVault: () => closeVault(),
@@ -2270,6 +2304,224 @@ const commandContext: CommandContext = {
 }
 const commandRegistry = createCommandRegistry(APP_COMMANDS, commandContext)
 const paletteItems = computed(() => commandRegistry.items())
+const paletteById = computed(() => new Map(paletteItems.value.map(item => [item.id, item])))
+
+const MENU_NAMES: Record<MenuId, string> = {
+  project: 'Проект', overview: 'Обзор', insert: 'Вставка', document: 'Документ', mode: 'Режим документа',
+}
+
+interface MenuItemOverride {
+  title?: string
+  titleAttr?: string
+  role?: ActionMenuItem['role']
+  checked?: boolean
+}
+
+function buildMenuSections(
+  definitions: readonly MenuSectionDefinition[],
+  options: {
+    include?: (id: string) => boolean
+    override?: (id: string, item: PaletteCommand) => MenuItemOverride
+  } = {},
+): ActionMenuSection[] {
+  return definitions.map(section => ({
+    id: section.id,
+    title: section.title,
+    items: section.commands
+      .filter(id => options.include?.(id) ?? true)
+      .map(id => {
+        const item = paletteById.value.get(id)
+        const override = item ? options.override?.(id, item) ?? {} : {}
+        return {
+          id,
+          title: override.title ?? MENU_SHORT_LABELS[id] ?? item?.title ?? id,
+          shortcut: item?.shortcut,
+          titleAttr: override.titleAttr ?? MENU_TITLE_HINTS[id] ?? item?.title ?? id,
+          disabled: !item?.available,
+          reason: item && !item.available ? item.reason : undefined,
+          role: override.role,
+          checked: override.checked,
+        }
+      }),
+  }))
+}
+
+const currentMarkdown = computed(() => !!current.value && isMarkdown(current.value.path))
+const gitLabel = computed(() => gitStatus.value ? `Git · ${gitStatus.value.branch || 'Detached HEAD'}` : 'Git')
+const documentPathLabel = computed(() => {
+  const tab = current.value
+  if (!tab) return ''
+  return docTiny.value ? (tab.path.split('/').at(-1) ?? tab.path) : tab.path
+})
+const availableModes = computed(() => MODE_COMMANDS.flatMap(id => {
+  const item = paletteById.value.get(id)
+  if (!item?.available) return []
+  return [{ id, mode: id.slice('document.mode.'.length), label: MODE_LABELS[id] ?? item.title }]
+}))
+const modeMenuSectionsBuilt = computed<ActionMenuSection[]>(() => [{
+  id: 'document-modes',
+  items: MODE_COMMANDS.flatMap(id => {
+    const item = paletteById.value.get(id)
+    if (!item?.available) return []
+    const mode = id.slice('document.mode.'.length)
+    return [{
+      id, title: MODE_LABELS[id] ?? item.title, disabled: false,
+      role: 'menuitemradio' as const, checked: documentMode.value === mode,
+    }]
+  }),
+}])
+const currentModeLabel = computed(() => MODE_LABELS[modeCommandFromValue(documentMode.value)] ?? 'Чтение')
+const currentModeShortLabel = computed(() => {
+  const id = modeCommandFromValue(documentMode.value)
+  return id === 'document.mode.live' ? 'Живой' : (MODE_SHORT_LABELS[id] ?? currentModeLabel.value)
+})
+const projectMenuSectionsBuilt = computed(() => buildMenuSections(projectMenuSections(topbarCompact.value), {
+  override: id => {
+    if (id === 'explorer.toggle') return { role: 'menuitemcheckbox', checked: explorerOpen.value }
+    if (id === 'git.toggle') return { title: gitLabel.value, titleAttr: gitLabel.value }
+    if (id === 'attachments.toggle') return { role: 'menuitemcheckbox', checked: attachmentsPanelOpen.value }
+    if (id === 'recovery.toggle') {
+      return {
+        title: 'Восстановление' + (recoveryCount.value ? ' · ' + recoveryCount.value : ''),
+        role: 'menuitemcheckbox', checked: recoveryOpen.value,
+      }
+    }
+    return {}
+  },
+}))
+const overviewMenuSectionsBuilt = computed(() => buildMenuSections(OVERVIEW_MENU_SECTIONS, {
+  override: id => ({
+    role: 'menuitemradio',
+    checked: overview.value === id.slice('overview.'.length),
+  }),
+}))
+const insertMenuSectionsBuilt = computed(() => buildMenuSections(INSERT_MENU_SECTIONS))
+const documentMenuSectionsBuilt = computed(() => buildMenuSections(
+  documentMenuSections(!!currentMarkdown.value && docInsertInDocument.value),
+  {
+    include: id => currentMarkdown.value ||
+      !(DOCUMENT_MARKDOWN_ONLY_COMMANDS as readonly string[]).includes(id),
+    override: id => {
+      if (id === 'document.favoriteToggle') {
+        return {
+          title: currentFavorite.value ? 'В избранном' : 'В избранное',
+          role: 'menuitemcheckbox', checked: currentFavorite.value,
+        }
+      }
+      if (id === 'writing.open') {
+        return { title: 'Проверка' + (writingCount.value ? ' · ' + writingCount.value : '') }
+      }
+      if (id === 'zen.toggle') return { role: 'menuitemcheckbox', checked: zen.value }
+      return {}
+    },
+  },
+))
+const canSaveCurrent = computed(() => !!current.value && !current.value.base.readOnly && !gitSettings.value?.readOnly)
+const saveDisabled = computed(() => {
+  const tab = current.value
+  if (!tab) return true
+  return (!tab.dirty && !tab.pendingCell) || tab.saving || !!tab.disk || tab.missing || tab.uncertain
+})
+
+function focusMenuTrigger(menu: MenuId) {
+  void nextTick(() => {
+    if (menu === 'project') projectMenu.value?.focusTrigger()
+    else if (menu === 'overview') overviewMenu.value?.focusTrigger()
+    else if (menu === 'document') documentMenu.value?.focusTrigger()
+    else if (menu === 'insert') {
+      if (docInsertInDocument.value) documentMenu.value?.focusTrigger()
+      else insertMenu.value?.focusTrigger()
+    }
+  })
+}
+
+const menuController = createMenuController({
+  registry: commandRegistry,
+  contextToken: () => contextTokenValue.value,
+  menuName: menu => MENU_NAMES[menu],
+  beforeExecute: async () => { await nextTick() },
+  onDenied: message => { notice.value = message },
+  onClosed: (menu, reason) => {
+    if (reason === 'context' || reason === 'resize' || reason === 'escape') focusMenuTrigger(menu)
+  },
+})
+const { openMenu } = menuController
+
+function toggleMenu(menu: MenuId) {
+  menuController.toggle(menu)
+}
+
+function closeMenu(menu: MenuId) {
+  if (menuController.openMenu.value !== menu) return
+  menuController.close('programmatic')
+}
+
+function selectMenuCommand(menu: MenuId, id: string) {
+  void menuController.select(menu, id)
+}
+
+watch(contextTokenValue, () => {
+  menuController.closeIfContextChanged()
+})
+
+watch(topbarWidth, (width, previous) => {
+  if (Math.abs(width - previous) < 0.5) return
+  const menu = menuController.openMenu.value
+  if (menu !== 'project' && menu !== 'overview') return
+  menuController.close('resize')
+})
+
+watch(documentPanelWidth, (width, previous) => {
+  if (Math.abs(width - previous) < 0.5) return
+  const menu = menuController.openMenu.value
+  if (menu !== 'insert' && menu !== 'document' && menu !== 'mode') return
+  menuController.close('resize')
+})
+
+watch([workspaceLocked, captureSending, zen, hotkeyModalOpen], () => {
+  if (!menuController.openMenu.value) return
+  if (workspaceLocked.value || captureSending.value || zen.value || hotkeyModalOpen.value) {
+    menuController.close('programmatic')
+  }
+})
+
+watch(topbarEl, (element, _previous, onCleanup) => {
+  topbarObserver?.disconnect()
+  topbarObserver = undefined
+  if (!element) return
+  if (typeof ResizeObserver === 'undefined') {
+    topbarWidth.value = element.clientWidth
+    return
+  }
+  topbarObserver = new ResizeObserver(entries => {
+    const entry = entries[0]
+    if (entry) topbarWidth.value = entry.contentRect.width
+  })
+  topbarObserver.observe(element)
+  onCleanup(() => {
+    topbarObserver?.disconnect()
+    topbarObserver = undefined
+  })
+}, { immediate: true, flush: 'post' })
+
+watch(documentPanelEl, (element, _previous, onCleanup) => {
+  documentPanelObserver?.disconnect()
+  documentPanelObserver = undefined
+  if (!element) return
+  if (typeof ResizeObserver === 'undefined') {
+    documentPanelWidth.value = element.clientWidth
+    return
+  }
+  documentPanelObserver = new ResizeObserver(entries => {
+    const entry = entries[0]
+    if (entry) documentPanelWidth.value = entry.contentRect.width
+  })
+  documentPanelObserver.observe(element)
+  onCleanup(() => {
+    documentPanelObserver?.disconnect()
+    documentPanelObserver = undefined
+  })
+}, { immediate: true, flush: 'post' })
 
 function openPalette() {
   if (workspaceLocked.value || paletteOpen.value) return
@@ -2375,6 +2627,12 @@ async function toggleZen() {
 function keys(event: KeyboardEvent) {
   if (workspaceLocked.value) return
   if (event.isComposing || paletteOpen.value) return
+  if (menuController.openMenu.value && (event.key === 'Escape' || event.code === 'Escape')) {
+    event.preventDefault()
+    event.stopPropagation()
+    menuController.close('escape')
+    return
+  }
   if (modal.value || gitOpen.value || diagnosticsOpen.value || commandsOpen.value ||
     refactorOpen.value || exportOpen.value || privacySettingsOpen.value || captureOpen.value ||
     basesCreateOpen.value || assistant.review || assistant.continuity || assistant.exportPreview ||
@@ -2393,6 +2651,13 @@ function keys(event: KeyboardEvent) {
   const command = commandRegistry.matchShortcut(event)
   if (!command) return
   event.preventDefault()
+  const openMenuId = menuController.openMenu.value
+  if (openMenuId) {
+    menuController.close('programmatic')
+    focusMenuTrigger(openMenuId)
+    void nextTick().then(() => executeCommand(command.id))
+    return
+  }
   void executeCommand(command.id)
 }
 
@@ -2424,6 +2689,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   if (zen.value) applyWindowFullscreen(zenSnapshot?.wasFullscreen === true)
+  topbarObserver?.disconnect()
+  documentPanelObserver?.disconnect()
   unsubscribe?.()
   unsubscribeAnswer?.()
   unsubscribeAutoCommit?.()
@@ -2446,36 +2713,50 @@ onBeforeUnmount(() => {
     <button v-if="zen" type="button" class="ghost zen-exit-button" title="Esc" @click="executeCommand('zen.toggle')">
       Выйти из Zen <kbd>Esc</kbd>
     </button>
-    <header class="topbar" :inert="workspaceLocked || captureSending">
+    <header ref="topbarEl" class="topbar" :inert="workspaceLocked || captureSending">
       <div class="brand"><img class="brand-mark" :src="atlasIcon" alt=""> Атлас</div>
-      <span v-if="active" class="vault-name">{{ active.name }}</span>
-      <button class="ghost command-palette-toggle" title="Ctrl+Shift+P" @click="executeCommand('app.palette')">Команды</button>
-      <button v-if="active?.fts5" class="button global-search" aria-label="Поиск" title="Ctrl+K" @click="executeCommand('search.search')">Поиск <kbd>Ctrl+K</kbd></button>
+      <span v-if="active" class="vault-name" :title="active.name">{{ active.name }}</span>
+      <template v-if="active">
+        <CommandMenu
+          ref="projectMenu" menu-id="project-menu" label="Проект" menu-name="Проект"
+          :title="'Проект: ' + active.name" :header="active.name"
+          :sections="projectMenuSectionsBuilt" :open="openMenu === 'project'"
+          button-class="project-menu-toggle"
+          @toggle="toggleMenu('project')" @close="closeMenu('project')"
+          @select="id => selectMenuCommand('project', id)"
+        />
+        <CommandMenu
+          ref="overviewMenu" menu-id="overview-menu" label="Обзор" menu-name="Обзор"
+          title="Обзор базы" :header="active.name"
+          :sections="overviewMenuSectionsBuilt" :open="openMenu === 'overview'"
+          button-class="overview-menu-toggle"
+          @toggle="toggleMenu('overview')" @close="closeMenu('overview')"
+          @select="id => selectMenuCommand('overview', id)"
+        />
+        <button
+          v-if="active.fts5" class="button global-search" aria-label="Поиск" :title="topbarCompact ? undefined : 'Ctrl+K'"
+          @click="executeCommand('search.search')"
+        >Поиск <kbd v-if="!topbarCompact" class="search-shortcut">Ctrl+K</kbd></button>
+      </template>
       <div class="top-actions">
-        <button v-if="active" class="ghost" :aria-pressed="explorerOpen" @click="executeCommand('explorer.toggle')">Файлы</button>
-        <button v-if="active" class="ghost workspace-sets-toggle" @click="executeCommand('workspaceSets.open')">Пространства</button>
-        <button v-if="active" class="ghost bookmarks-toggle" @click="executeCommand('bookmarks.open')">Закладки</button>
-        <button v-if="active" class="ghost git-toggle" aria-label="Git" title="Ctrl+Shift+G" @click="executeCommand('git.toggle')">
-          Git<span v-if="gitStatus"> · {{ gitStatus.branch || 'Detached HEAD' }}</span>
+        <button class="ghost command-palette-toggle" title="Ctrl+Shift+P" @click="executeCommand('app.palette')">Команды</button>
+        <template v-if="active">
+          <button
+            v-if="!topbarCompact" class="ghost explorer-toggle" :aria-pressed="explorerOpen"
+            @click="executeCommand('explorer.toggle')"
+          >Файлы</button>
+          <button
+            v-if="!topbarCompact" class="ghost git-toggle" aria-label="Git"
+            :title="'Ctrl+Shift+G · ' + gitLabel" @click="executeCommand('git.toggle')"
+          >{{ gitLabel }}</button>
+          <button
+            ref="assistantToggle" class="ghost assistant-toggle" title="Ctrl+Shift+A"
+            :aria-expanded="assistantOpen" @click="executeCommand('assistant.toggle')"
+          >Ассистент</button>
+        </template>
+        <button v-else class="button open-vault-button" :disabled="switching || forgetting" @click="executeCommand('vault.choose')">
+          Открыть папку
         </button>
-        <button v-if="active" ref="assistantToggle" class="ghost" title="Ctrl+Shift+A" :aria-expanded="assistantOpen" @click="executeCommand('assistant.toggle')">Ассистент</button>
-        <button v-if="active" class="ghost refactor-commands-toggle" @click="executeCommand('refactor.commands')">Операции</button>
-        <button v-if="active" class="ghost template-toggle" @click="executeCommand('template.open')">Создать по шаблону</button>
-        <button v-if="active" class="ghost open-today-toggle" @click="executeCommand('daily.open')">Открыть сегодня</button>
-        <button v-if="active" class="ghost capture-toggle" @click="executeCommand('capture.open')">Быстрый захват</button>
-        <button v-if="active" class="ghost notes-settings-toggle" @click="executeCommand('notes.settings')">Заметки</button>
-        <button v-if="active" class="ghost export-note-toggle" :disabled="!canExportNote" title="Печать, PDF или автономный HTML текущей заметки" @click="executeCommand('export.note')">Экспорт</button>
-        <button v-if="active" class="ghost export-site-toggle" title="Автономный сайт из папки или всей базы" @click="executeCommand('export.site')">Сайт</button>
-        <button v-if="active" class="ghost privacy-settings-toggle" @click="executeCommand('privacy.settings')">Приватные папки</button>
-        <button v-if="active" class="ghost attachment-settings-toggle" @click="executeCommand('attachment.settings')">Настройки вложений</button>
-        <button v-if="active" class="ghost attachments-toggle" aria-label="Вложения" @click="executeCommand('attachments.toggle')">Вложения</button>
-        <button v-if="active" class="ghost" @click="executeCommand('autosave.settings')">Настройки</button>
-        <button v-if="active" class="ghost" @click="executeCommand('renderer.settings')">Рендереры</button>
-        <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="executeCommand('recovery.toggle')">
-          Восстановление<span v-if="recoveryCount"> · {{ recoveryCount }}</span>
-        </button>
-        <button v-if="active" class="ghost" :disabled="switching" @click="executeCommand('vault.close')">Закрыть базу</button>
-        <button class="button" :disabled="switching || forgetting" @click="executeCommand('vault.choose')">Открыть папку</button>
       </div>
     </header>
 
@@ -2542,20 +2823,6 @@ onBeforeUnmount(() => {
       />
 
       <main class="work-area">
-        <nav class="knowledge-nav" aria-label="Обзор базы">
-          <button ref="graphToggle" type="button" class="ghost" :aria-pressed="overview === 'graph'" @click="executeCommand('overview.graph')">
-            Граф связей
-          </button>
-          <button ref="tagToggle" type="button" class="ghost" :aria-pressed="overview === 'tags'" @click="executeCommand('overview.tags')">
-            Облако тегов
-          </button>
-          <button ref="collectionsToggle" type="button" class="ghost" :aria-pressed="overview === 'collections'" @click="executeCommand('overview.collections')">
-            Подборки
-          </button>
-          <button ref="problemsToggle" type="button" class="ghost" :aria-pressed="overview === 'problems'" @click="executeCommand('overview.problems')">
-            Проблемы ссылок
-          </button>
-        </nav>
         <section v-if="attachmentBatch" class="attachment-results" role="region" aria-label="Результаты вложений">
           <div class="section-title">
             <h2>Вложения</h2>
@@ -2609,7 +2876,7 @@ onBeforeUnmount(() => {
         />
         <AttachmentPanel
           v-else-if="attachmentsPanelOpen" :key="active.sessionId" :session-id="active.sessionId"
-          @close="attachmentsPanelOpen = false" @open-file="openAttachmentPath" @open-usage="openAttachmentUsage"
+          @close="closeAttachmentsPanel" @open-file="openAttachmentPath" @open-usage="openAttachmentUsage"
           @settings="attachmentSettingsOpen = true"
         />
         <section v-else-if="recoveryOpen" class="recovery">
@@ -2654,43 +2921,53 @@ onBeforeUnmount(() => {
         </section>
 
         <template v-else-if="current && editorState">
-          <div class="document-toolbar">
-            <span class="document-path">{{ current.path }}</span>
-            <div class="row-actions">
-              <button v-if="isMarkdown(current.path)" ref="noteLinksToggle" class="ghost" :aria-expanded="noteLinksOpen" @click="executeCommand('document.noteLinks')">Сведения</button>
-              <button v-if="isMarkdown(current.path)" type="button" class="ghost note-graph-button" @click="executeCommand('document.noteGraph')">Граф заметки</button>
+          <div ref="documentPanelEl" class="document-panel" :class="{ 'document-panel-compact': docModeCompact, 'document-panel-tiny': docTiny }">
+            <span class="document-path" :title="current.path">{{ documentPathLabel }}</span>
+            <div class="document-actions">
+              <template v-if="!docModeCompact">
+                <div class="segment" role="group" aria-label="Режим документа">
+                  <button
+                    v-for="mode in availableModes" :key="mode.id"
+                    :aria-pressed="documentMode === mode.mode"
+                    :title="mode.id === 'document.mode.edit' ? 'Ctrl+E' : undefined"
+                    @click="executeCommand(mode.id)"
+                  >{{ mode.label }}</button>
+                </div>
+              </template>
+              <CommandMenu
+                v-else ref="modeMenu" menu-id="document-mode-menu" :label="currentModeShortLabel"
+                menu-name="Режим документа" :title="'Режим документа: ' + currentModeLabel"
+                :sections="modeMenuSectionsBuilt" :open="openMenu === 'mode'"
+                button-class="mode-menu-toggle"
+                @toggle="toggleMenu('mode')" @close="closeMenu('mode')"
+                @select="id => selectMenuCommand('mode', id)"
+              />
+              <CommandMenu
+                v-if="currentMarkdown && !docInsertInDocument"
+                ref="insertMenu" menu-id="insert-menu" label="Вставка" menu-name="Вставка"
+                title="Вставка" :sections="insertMenuSectionsBuilt" :open="openMenu === 'insert'"
+                button-class="insert-menu-toggle"
+                @toggle="toggleMenu('insert')" @close="closeMenu('insert')"
+                @select="id => selectMenuCommand('insert', id)"
+              />
+              <CommandMenu
+                ref="documentMenu" menu-id="document-menu" label="Документ" menu-name="Документ"
+                title="Документ" :icon-only="docTiny" :header="current.path"
+                :sections="documentMenuSectionsBuilt" :open="openMenu === 'document'"
+                button-class="document-menu-toggle"
+                @toggle="toggleMenu('document')" @close="closeMenu('document')"
+                @select="id => selectMenuCommand('document', id)"
+              />
               <button
-                v-if="isMarkdown(current.path)" type="button" class="ghost favorite-toggle"
-                :aria-pressed="currentFavorite" @click="executeCommand('document.favoriteToggle')"
-              >{{ currentFavorite ? '★ В избранном' : '☆ В избранное' }}</button>
-              <button v-if="askSelection" class="ghost" @click="executeCommand('assistant.askSelection')">Спросить о выделении</button>
-              <div v-if="!current.base.readOnly && !gitSettings?.readOnly" class="segment" aria-label="Режим документа">
-                <button :aria-pressed="current.mode === 'read'" @click="executeCommand('document.mode.read')">Чтение</button>
-                <button :aria-pressed="current.mode === 'edit'" title="Ctrl+E" @click="executeCommand('document.mode.edit')">Правка</button>
-                <button v-if="isMarkdown(current.path)" :aria-pressed="current.mode === 'live'" @click="executeCommand('document.mode.live')">Живой предпросмотр</button>
-                <button class="split-mode" :aria-pressed="current.mode === 'split'" @click="executeCommand('document.mode.split')">Рядом</button>
-              </div>
-              <button v-else-if="current.mode !== 'read'" class="ghost" @click="executeCommand('document.mode.read')">Чтение</button>
-              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost attachment-button" @click="executeCommand('document.insertImage')">Вставить изображение</button>
-              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost attachment-files-button" @click="executeCommand('document.attachFiles')">Вложить файлы</button>
-              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost image-params-button" @click="executeCommand('document.imageParams')">Параметры изображения</button>
-              <button v-if="documentMode === 'live' && !current.base.readOnly && !gitSettings?.readOnly" type="button" class="ghost" @click="executeCommand('document.insertTable')">Вставить таблицу</button>
-              <button type="button" class="ghost open-area-beside" title="Открыть документ в соседней области" @click="executeCommand('area.openBeside')">Область рядом</button>
-              <button type="button" class="ghost open-window-button" title="Открыть документ в отдельном окне" @click="executeCommand('document.openWindow')">Отдельное окно</button>
-              <button type="button" class="ghost writing-toggle-button" @click="executeCommand('writing.open')">
-                Проверка<span v-if="writingCount"> · {{ writingCount }}</span>
+                v-if="canSaveCurrent" type="button" class="button primary document-save-button"
+                :class="{ 'document-save-icon': docTiny }" :title="docTiny ? (current.saving ? 'Сохранение…' : 'Сохранить (Ctrl+S)') : (current.saving ? 'Сохранение…' : 'Ctrl+S')"
+                :disabled="saveDisabled" @click="executeCommand('document.save')"
+              >
+                <svg v-if="docTiny" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+                  <path d="M10 3v9m0 0 3.5-3.5M10 12 6.5 8.5M4 15.5h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span :class="{ 'sr-only': docTiny }">{{ current.saving ? 'Сохранение…' : 'Сохранить' }}</span>
               </button>
-              <button type="button" class="ghost history-toggle-button" @click="executeCommand('history.open')">История</button>
-              <button type="button" class="ghost zen-toggle-button" title="F11" @click="executeCommand('zen.toggle')">Zen</button>
-              <button
-                v-if="isMarkdown(current.path) && !current.base.readOnly && !gitSettings?.readOnly"
-                ref="basesInsertButton" type="button" class="ghost bases-insert-button" @click="executeCommand('document.insertBases')"
-              >Вставить Atlas Bases</button>
-              <button
-                v-if="!current.base.readOnly && !gitSettings?.readOnly" class="button primary" title="Ctrl+S"
-                :disabled="(!current.dirty && !current.pendingCell) || current.saving || !!current.disk || current.missing || current.uncertain"
-                @click="executeCommand('document.save')"
-              >{{ current.saving ? 'Сохранение…' : 'Сохранить' }}</button>
             </div>
           </div>
           <div v-if="current.pendingCell && documentMode === 'read'" class="message" role="status">

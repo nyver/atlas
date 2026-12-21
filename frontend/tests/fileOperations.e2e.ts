@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { projectCommand } from './menuHelpers'
 
 type FixtureNode = { id: string; name: string; path: string; kind: string; readOnly: boolean }
 type FixtureEntry = { id: string; kind: string; object: string; oldPath: string; newPath: string; at: string }
@@ -513,7 +514,7 @@ test('копирование, дублирование и перетаскива
 
 test('операции через диалог: глобальная замена по regex и переименование тега', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Операции' }).click()
+  await projectCommand(page, 'Операции')
   let dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: 'Операции с базой' })).toBeVisible()
   await dialog.getByLabel('Регулярное выражение').fill('(\\w+)-(\\d+)')
@@ -526,7 +527,7 @@ test('операции через диалог: глобальная замен�
   await expect(previewDialog).toContainText('Операция применена.')
   await previewDialog.getByRole('button', { name: 'Закрыть' }).click()
 
-  await page.getByRole('button', { name: 'Операции' }).click()
+  await projectCommand(page, 'Операции')
   dialog = page.getByRole('dialog')
   await dialog.getByLabel('Операция').selectOption('rename_tag')
   await dialog.getByLabel('Старый тег').fill('old')

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { projectCommand } from './menuHelpers'
 
 type MockWindow = Window & {
   go: { app: { App: Record<string, (request?: Record<string, unknown>) => unknown> } }
@@ -204,12 +205,12 @@ test('T32 настраивает маску и шаблон, открывает 
   await setup(page)
 
   // Missing template reports the reason and creates nothing.
-  await page.getByRole('button', { name: 'Открыть сегодня' }).click()
+  await projectCommand(page, 'Открыть сегодня')
   await expect(page.getByRole('alert').filter({ hasText: 'Шаблон не найден или недоступен.' })).toBeVisible()
   await expect(page.locator('nav.tree').getByRole('button', { name: 'Дневник' })).toHaveCount(0)
 
   // Settings dialog: invalid mask keeps input and shows the reason, then saves a valid mask and template.
-  await page.getByRole('button', { name: 'Заметки', exact: true }).click()
+  await projectCommand(page, 'Настройки заметок')
   const settings = page.locator('dialog.notes-settings-dialog')
   const mask = settings.getByLabel('Маска дневной заметки')
   await expect(mask).toHaveValue('Daily/YYYY/MM/YYYY-MM-DD.md')
@@ -226,7 +227,7 @@ test('T32 настраивает маску и шаблон, открывает 
   await expect(settings).toBeHidden()
 
   // Opening today creates the note with the template and reveals it in the tree.
-  await page.getByRole('button', { name: 'Открыть сегодня' }).click()
+  await projectCommand(page, 'Открыть сегодня')
   await expect(page.getByRole('status').filter({ hasText: 'Создана дневная заметка: ' + dailyPath })).toBeVisible()
   const editor = page.getByRole('textbox', { name: 'Исходник заметки' })
   await expect(editor).toContainText('# ' + date.ymd)
@@ -241,7 +242,7 @@ test('T32 настраивает маску и шаблон, открывает 
   await editor.press('End')
   await page.keyboard.insertText('черновик')
   await expect(editor).toContainText('черновик')
-  await page.getByRole('button', { name: 'Открыть сегодня' }).click()
+  await projectCommand(page, 'Открыть сегодня')
   await expect(page.getByRole('status').filter({ hasText: 'Открыта дневная заметка: ' + dailyPath })).toBeVisible()
   await expect(dailyTab).toHaveCount(1)
   await expect(editor).toContainText('черновик')
@@ -251,27 +252,27 @@ test('T32 настраивает маску и шаблон, открывает 
   expect((await page.evaluate(() => (window as unknown as MockWindow).atlasDaily.saves)).length).toBe(0)
 
   // Switching profiles isolates settings; returning restores the profile's mask and template.
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   const modal = page.getByRole('dialog').filter({ hasText: 'Несохранённые вкладки' })
   await expect(modal.getByRole('heading', { name: 'Несохранённые вкладки' })).toBeVisible()
   await modal.getByRole('button', { name: 'Отбросить выбранные' }).click()
   await expect(page.getByRole('heading', { name: 'Локальная база знаний' })).toBeVisible()
   await page.locator('.recent-item').filter({ hasText: 'Вторая база' }).click()
   await expect(page.getByRole('heading', { name: 'Вторая' })).toBeVisible()
-  await page.getByRole('button', { name: 'Открыть сегодня' }).click()
+  await projectCommand(page, 'Открыть сегодня')
   const secondPath = `Daily/${date.yyyy}/${date.mm}/${date.ymd}.md`
   await expect(page.getByRole('status').filter({ hasText: 'Создана дневная заметка: ' + secondPath })).toBeVisible()
   await expect(page.locator('nav.tree').getByRole('button', { name: 'Daily' })).toBeVisible()
   await expect(page.locator('nav.tree').getByRole('button', { name: 'Дневник' })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   await expect(page.getByRole('heading', { name: 'Локальная база знаний' })).toBeVisible()
   await page.locator('.recent-item').filter({ hasText: 'Первая база' }).click()
   await expect(page.getByRole('heading', { name: 'Первая' })).toBeVisible()
-  await page.getByRole('button', { name: 'Заметки', exact: true }).click()
+  await projectCommand(page, 'Настройки заметок')
   const returnedSettings = page.locator('dialog.notes-settings-dialog')
   await expect(returnedSettings.getByLabel('Маска дневной заметки')).toHaveValue('Дневник/YYYY-MM-DD.md')
   await expect(returnedSettings.getByLabel('Шаблон дневной заметки')).toHaveValue('Day.md')
   await returnedSettings.getByRole('button', { name: 'Закрыть' }).click()
-  await page.getByRole('button', { name: 'Открыть сегодня' }).click()
+  await projectCommand(page, 'Открыть сегодня')
   await expect(page.getByRole('status').filter({ hasText: 'Открыта дневная заметка: ' + dailyPath })).toBeVisible()
 })

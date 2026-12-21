@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { projectCommand } from './menuHelpers'
 
 type PendingCall = { pending: boolean; sessionId?: string; seq?: number }
 
@@ -170,7 +171,7 @@ test('T52 событие и снимок горячего вызова, повт
   await expect(dialog).toHaveCount(0)
 
   // A call arriving while a modal dialog is open waits until that dialog closes.
-  await page.getByRole('button', { name: 'Заметки', exact: true }).click()
+  await projectCommand(page, 'Настройки заметок')
   const settings = page.locator('dialog.notes-settings-dialog')
   await expect(settings).toBeVisible()
   await page.evaluate(id => (window as unknown as MockWindow).atlasHotkey.publish(id, 4), session1)
@@ -184,7 +185,7 @@ test('T52 событие и снимок горячего вызова, повт
   await expect(dialog).toBeHidden()
 
   // Session change ignores late events for the previous session.
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   await expect(page.getByRole('heading', { name: 'Локальная база знаний' })).toBeVisible()
   await page.evaluate(id => (window as unknown as MockWindow).atlasHotkey.publish(id, 8), session1)
   await expect(dialog).toHaveCount(0)
@@ -203,7 +204,7 @@ test('T52 событие и снимок горячего вызова, повт
   await expect(dialog).toBeHidden()
 
   // Disabling the hotkey ignores deferred and late calls.
-  await page.getByRole('button', { name: 'Заметки', exact: true }).click()
+  await projectCommand(page, 'Настройки заметок')
   const settings2 = page.locator('dialog.notes-settings-dialog')
   await settings2.getByLabel('Глобальное сочетание').fill('')
   await settings2.getByRole('button', { name: 'Сохранить настройки' }).click()

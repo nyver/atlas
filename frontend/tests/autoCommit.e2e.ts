@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { projectCommand, setDocumentMode } from './menuHelpers'
 
 type Fixture = {
   go: { app: { App: Record<string, (request?: Record<string, unknown>) => unknown> } }
@@ -90,7 +91,7 @@ async function activate(page: Page) {
   await panel.getByRole('checkbox', { name: 'Коммитить при сохранении' }).check()
   await panel.getByRole('button', { name: 'Сохранить настройки автокоммита' }).click()
   await panel.getByRole('button', { name: 'Закрыть Git' }).click()
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
 }
 
 test('configures and validates a per-profile auto-commit template', async ({ page }) => {
@@ -206,7 +207,7 @@ test('lets a tab close and cancels the pending Git attempt before closing the ba
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(page.getByText('Автокоммит Проект.md выполняется…')).toBeVisible()
   await page.getByRole('button', { name: 'Закрыть Проект.md' }).click()
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: 'Выполняется автокоммит' })).toBeVisible()
   await dialog.getByRole('button', { name: 'Остановить автокоммит' }).click()
@@ -220,7 +221,7 @@ test('lets a tab close and cancels the pending Git attempt before closing the ba
 test('runs one auto-commit for a confirmed table save including an active cell', async ({ page }) => {
   await setup(page, '# Проект\n\n| A | B |\n| --- | --- |\n| x | y |\n\nКонец')
   await activate(page)
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   await page.getByRole('button', { name: 'x', exact: true }).click()
   const cell = page.getByRole('textbox', { name: 'Правка ячейки 2, 1' })
   await cell.fill('Снимок')

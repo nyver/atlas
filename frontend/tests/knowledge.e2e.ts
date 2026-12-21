@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { documentCommand, overviewCommand, projectCommand, setDocumentMode } from './menuHelpers'
 
 type Mock = {
   graph: string
@@ -115,7 +116,7 @@ async function setup(page: Page, fts5 = true) {
   }, fts5)
   await page.goto('/')
   await page.getByRole('button', { name: 'Выбрать папку' }).click()
-  await expect(page.getByRole('button', { name: 'Граф связей' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Проект', exact: true })).toBeVisible()
 }
 
 async function graphMode(page: Page, mode: string) {
@@ -125,9 +126,9 @@ async function graphMode(page: Page, mode: string) {
 }
 
 test('graph shows directed links, filters its scope and opens an exact path by keyboard', async ({ page }) => {
-  const graphToggle = page.getByRole('button', { name: 'Граф связей' })
+  const overviewTrigger = page.getByRole('button', { name: 'Обзор', exact: true })
   await setup(page)
-  await graphToggle.click()
+  await overviewCommand(page, 'Граф связей')
   const graph = page.getByRole('region', { name: 'Граф связей' })
   await expect(graph.getByText('Показана часть графа.', { exact: false })).toBeVisible()
   await expect(graph.getByRole('button', { name: /Первая\/Запись\.md.*0 вход.*1 исход/ })).toBeVisible()
@@ -139,31 +140,33 @@ test('graph shows directed links, filters its scope and opens an exact path by k
   await expect(graph.getByRole('button', { name: /Первая\/Запись/ })).toBeVisible()
   await graph.locator('canvas').click()
   await expect(page.locator('.document-path')).toHaveText('Первая/Запись.md')
-  await graphToggle.click()
+  await overviewCommand(page, 'Граф связей')
   await graph.getByRole('button', { name: 'Закрыть граф' }).click()
-  await expect(graphToggle).toBeFocused()
-  await graphToggle.press('Enter')
-  await graph.getByRole('button', { name: /Вторая\/Запись/ }).press('Enter')
+  await expect(overviewTrigger).toBeFocused()
+  await overviewTrigger.press('Enter')
+  await page.getByRole('menuitemradio', { name: 'Граф связей', exact: true }).press('Enter')
+  const reopened = page.getByRole('region', { name: 'Граф связей' })
+  await expect(reopened).toBeVisible()
+  await reopened.getByRole('button', { name: /Вторая\/Запись/ }).press('Enter')
   await expect(page.locator('.document-path')).toHaveText('Вторая/Запись.md')
 })
 
 test('graph retries failures and discards a late answer from the previous workspace', async ({ page }) => {
   await setup(page)
-  const toggle = page.getByRole('button', { name: 'Граф связей' })
   await graphMode(page, 'failure')
-  await toggle.click()
+  await overviewCommand(page, 'Граф связей')
   await expect(page.getByRole('alert')).toContainText('Индекс недоступен.')
   await graphMode(page, 'empty')
   await page.getByRole('button', { name: 'Повторить' }).click()
   await expect(page.getByText('В этой области нет индексированных документов.')).toBeVisible()
   await page.getByRole('button', { name: 'Закрыть граф' }).click()
   await graphMode(page, 'hold')
-  await toggle.click()
+  await overviewCommand(page, 'Граф связей')
   await expect(page.getByText('Загрузка графа…')).toBeVisible()
-  await page.getByRole('button', { name: 'Открыть папку' }).click()
+  await projectCommand(page, 'Открыть папку')
   await expect(page.getByRole('region', { name: 'Граф связей' })).toHaveCount(0)
   await graphMode(page, 'empty')
-  await toggle.click()
+  await overviewCommand(page, 'Граф связей')
   await expect(page.getByText('В этой области нет индексированных документов.')).toBeVisible()
   await expect.poll(() => page.evaluate(() => (window as unknown as { knowledge: Mock }).knowledge.calls.some(
     call => call.method === 'CancelOverview' && call.args.sessionId === 'session1',
@@ -172,12 +175,13 @@ test('graph retries failures and discards a late answer from the previous worksp
 
 test('overview and note details explain an unavailable index', async ({ page }) => {
   await setup(page, false)
-  await page.getByRole('button', { name: 'Граф связей' }).click()
+  await overviewCommand(page, 'Граф связей')
   await expect(page.getByRole('region', { name: 'Граф связей' }).getByRole('alert')).toContainText('Индекс недоступен.')
-  await page.getByRole('button', { name: 'Облако тегов' }).click()
+  await overviewCommand(page, 'Облако тегов')
   await expect(page.getByRole('region', { name: 'Облако тегов' }).getByRole('alert')).toContainText('Индекс недоступен.')
   await page.getByRole('button', { name: 'Закрыть облако' }).click()
-  await page.getByRole('button', { name: 'Сведения', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Обзор', exact: true })).toBeFocused()
+  await documentCommand(page, 'Сведения')
   const panel = page.getByRole('complementary', { name: 'Сведения о документе' })
   await expect(panel.getByRole('alert')).toContainText('Индекс недоступен.')
   await panel.getByRole('button', { name: 'Повторить' }).click()
@@ -186,7 +190,7 @@ test('overview and note details explain an unavailable index', async ({ page }) 
 
 test('tag cloud shows document frequency, paginates and opens exact-tag search from both views', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Облако тегов' }).click()
+  await overviewCommand(page, 'Облако тегов')
   const cloud = page.getByRole('region', { name: 'Облако тегов' })
   const tag = cloud.getByRole('button', { name: '#kafka 2', exact: true })
   const subtag = cloud.getByRole('button', { name: '#kafka/client 1', exact: true })
@@ -209,7 +213,7 @@ test('tag cloud shows document frequency, paginates and opens exact-tag search f
   })
   await expect(cloud.getByText('В базе нет тегов.')).toBeVisible({ timeout: 8000 })
   await cloud.getByRole('button', { name: 'Закрыть облако' }).click()
-  await page.getByRole('button', { name: 'Сведения', exact: true }).click()
+  await documentCommand(page, 'Сведения')
   const panel = page.getByRole('complementary', { name: 'Сведения о документе' })
   await panel.getByRole('button', { name: 'kafka', exact: true }).click()
   await expect(dialog.getByText('#kafka', { exact: true })).toBeVisible()
@@ -221,7 +225,7 @@ test('tag cloud shows document frequency, paginates and opens exact-tag search f
 
 test('document details follow both link directions, preserve draft and navigate distinct outline lines', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Сведения', exact: true }).click()
+  await documentCommand(page, 'Сведения')
   const panel = page.getByRole('complementary', { name: 'Сведения о документе' })
   const heading = panel.getByRole('button', { name: 'Раздел', exact: true })
   await expect(heading).toHaveCount(2)
@@ -247,11 +251,14 @@ test('document details follow both link directions, preserve draft and navigate 
   await panel.getByRole('button', { name: 'Цель', exact: true }).click()
   await expect(page.locator('.document-path')).toHaveText('Вторая/Запись.md')
   await page.locator('.tabs button[title="Первая/Запись.md"]').click()
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await page.getByRole('textbox', { name: 'Исходник заметки' }).press('Control+End')
   await page.keyboard.insertText('## Новый\n')
   await expect(panel.getByText('Сведения относятся к сохранённой версии.', { exact: false })).toBeVisible()
   await expect(heading.first()).toBeDisabled()
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(panel.getByRole('button', { name: 'Новый', exact: true })).toBeVisible({ timeout: 8000 })
+  await panel.getByRole('button', { name: 'Закрыть сведения' }).click()
+  await expect(panel).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Документ', exact: true })).toBeFocused()
 })

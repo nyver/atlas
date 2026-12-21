@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { projectCommand, setDocumentMode } from './menuHelpers'
 
 type MockWindow = Window & {
   go: { app: { App: Record<string, (request?: Record<string, unknown>) => unknown> } }
@@ -217,7 +218,7 @@ test('PDF opens from the tree, pages by keyboard, retries a diagnostic and retur
 
 test('attachments panel recovers from missed events and switches both result filters', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Вложения', exact: true }).click()
+  await projectCommand(page, 'Вложения')
   const panel = page.getByRole('region', { name: 'Вложения' })
   await expect(panel).toBeVisible()
   await expect(panel.getByRole('tab', { name: 'Файлы' })).toBeVisible()
@@ -237,7 +238,7 @@ test('attachments panel recovers from missed events and switches both result fil
 
 test('dropping mixed files confirms, imports sequentially, inserts one undoable batch and recovers results', async ({ page }) => {
   await setup(page)
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const editor = page.getByRole('textbox', { name: 'Исходник заметки' })
   await editor.click()
   await page.keyboard.press('Control+End')
@@ -297,7 +298,7 @@ test('PDF opens from a note link and the panel, retries after a revision change 
   await expect(dialog).toHaveCount(0)
 
   await page.evaluate(() => { (window as unknown as MockWindow).atlas.panelPdf = true })
-  await page.getByRole('button', { name: 'Вложения', exact: true }).click()
+  await projectCommand(page, 'Вложения')
   const panel = page.getByRole('region', { name: 'Вложения' })
   await expect(panel.getByRole('button', { name: 'Документ.pdf', exact: true })).toBeVisible({ timeout: 8000 })
   await panel.getByRole('button', { name: 'Документ.pdf', exact: true }).click()
@@ -330,7 +331,7 @@ test('attachments panel reports stale pages, shows unsaved sources, handles stal
       extraUsage: true, stalePage: true, partialScan: true, indexedFail: true,
     })
   })
-  await page.getByRole('button', { name: 'Вложения', exact: true }).click()
+  await projectCommand(page, 'Вложения')
   const panel = page.getByRole('region', { name: 'Вложения' })
   await expect(panel).toBeVisible()
   await expect(panel).toContainText('Снимок устарел. Запустите проверку снова.')

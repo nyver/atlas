@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { projectCommand } from './menuHelpers'
 
 type MockWindow = Window & {
   go: { app: { App: Record<string, (request?: Record<string, unknown>) => unknown> } }
@@ -251,15 +252,15 @@ test('T45 форма захвата, клавиатура, разовая сме
   const dailyPath = `Daily/${date.yyyy}/${date.mm}/${date.ymd}.md`
   await setup(page)
 
-  await page.getByRole('button', { name: 'Заметки', exact: true }).click()
+  await projectCommand(page, 'Настройки заметок')
   const settings = page.locator('dialog.notes-settings-dialog')
   await settings.getByLabel('Назначение захвата').selectOption('today')
   await settings.getByRole('button', { name: 'Сохранить настройки' }).click()
   await expect(settings.getByRole('status').filter({ hasText: 'Настройки заметок сохранены.' })).toBeVisible()
   await settings.getByRole('button', { name: 'Закрыть' }).click()
 
-  const trigger = page.getByRole('button', { name: 'Быстрый захват' })
-  await trigger.click()
+  const projectTrigger = page.getByRole('button', { name: 'Проект', exact: true })
+  await projectCommand(page, 'Быстрый захват')
   const dialog = page.locator('dialog.capture-dialog')
   const textarea = dialog.getByLabel('Текст захвата')
   const destination = dialog.getByLabel('Назначение')
@@ -282,7 +283,7 @@ test('T45 форма захвата, клавиатура, разовая сме
   await expect(page.locator('nav.tree').getByRole('button', { name: 'Daily' })).toBeVisible()
 
   // A one-off destination is not persisted.
-  await trigger.click()
+  await projectCommand(page, 'Быстрый захват')
   await expect(destination).toHaveValue('today')
   await destination.selectOption('inbox')
   await textarea.fill('мысль в inbox')
@@ -290,20 +291,20 @@ test('T45 форма захвата, клавиатура, разовая сме
   await expect(dialog).toBeHidden()
   await expect(page.getByRole('status').filter({ hasText: 'Захват сохранён: Inbox/' })).toBeVisible()
   await expect(page.locator('nav.tree').getByRole('button', { name: 'Inbox' })).toBeVisible()
-  await trigger.click()
+  await projectCommand(page, 'Быстрый захват')
   await expect(destination).toHaveValue('today')
   await expect(textarea).toHaveValue('')
 
-  // Escape cancels without writing and returns focus to the caller.
+  // Escape cancels without writing and returns focus to the visible menu button.
   await textarea.fill('отмена')
   const callsBeforeCancel = await page.evaluate(() => (window as unknown as MockWindow).atlasCapture.calls.length)
   await textarea.press('Escape')
   await expect(dialog).toBeHidden()
-  await expect(trigger).toBeFocused()
+  await expect(projectTrigger).toBeFocused()
   expect(await page.evaluate(() => (window as unknown as MockWindow).atlasCapture.calls.length)).toBe(callsBeforeCancel)
 
   // Failure keeps the input and allows retry.
-  await trigger.click()
+  await projectCommand(page, 'Быстрый захват')
   await textarea.fill('важный текст')
   await page.evaluate(() => { (window as unknown as MockWindow).atlasCapture.failNext = true })
   await textarea.press('Control+Enter')
@@ -315,7 +316,7 @@ test('T45 форма захвата, клавиатура, разовая сме
   await expect(page.getByRole('status').filter({ hasText: 'Захват сохранён: ' + dailyPath })).toBeVisible()
 
   // Mixed line endings prompt for explicit normalization.
-  await trigger.click()
+  await projectCommand(page, 'Быстрый захват')
   await textarea.fill('смешанный файл')
   await page.evaluate(() => { (window as unknown as MockWindow).atlasCapture.normalizeNext = true })
   await textarea.press('Control+Enter')
@@ -329,7 +330,7 @@ test('T45 форма захвата, клавиатура, разовая сме
   expect(lastCall).toMatchObject({ destination: 'today', text: 'смешанный файл', normalizeEol: 'CRLF' })
 
   // Lost response after write is reconciled through GetOperation without a second write.
-  await trigger.click()
+  await projectCommand(page, 'Быстрый захват')
   await textarea.fill('потерянный ответ')
   const beforeLost = await page.evaluate(() => (window as unknown as MockWindow).atlasCapture.calls.length)
   await page.evaluate(() => { (window as unknown as MockWindow).atlasCapture.loseNext = true })
@@ -344,12 +345,11 @@ test('T46 согласование с вкладками, автосохране
   const dailyPath = `Daily/${date.yyyy}/${date.mm}/${date.ymd}.md`
   await setup(page)
 
-  await page.getByRole('button', { name: 'Открыть сегодня' }).click()
+  await projectCommand(page, 'Открыть сегодня')
   await expect(page.getByRole('status').filter({ hasText: 'Создана дневная заметка: ' + dailyPath })).toBeVisible()
   const editor = page.getByRole('textbox', { name: 'Исходник заметки' })
   await expect(editor).toContainText('')
-  const trigger = page.getByRole('button', { name: 'Быстрый захват' })
-  await trigger.click()
+  await projectCommand(page, 'Быстрый захват')
   const dialog = page.locator('dialog.capture-dialog')
   const textarea = dialog.getByLabel('Текст захвата')
   const destination = dialog.getByLabel('Назначение')
@@ -365,7 +365,7 @@ test('T46 согласование с вкладками, автосохране
   await editor.click()
   await editor.press('End')
   await page.keyboard.type('-автоправка')
-  await trigger.click()
+  await projectCommand(page, 'Быстрый захват')
   await destination.selectOption('today')
   await textarea.fill('после автосохранения')
   await textarea.press('Control+Enter')
@@ -379,7 +379,7 @@ test('T46 согласование с вкладками, автосохране
   await expect(editor).toContainText('после автосохранения')
 
   // Pending unresolved result keeps the input, shows the path and does not duplicate text.
-  await trigger.click()
+  await projectCommand(page, 'Быстрый захват')
   await destination.selectOption('today')
   await textarea.fill('неизвестный исход')
   await page.evaluate(() => { (window as unknown as MockWindow).atlasCapture.uncertainNext = true })
@@ -395,10 +395,10 @@ test('T46 согласование с вкладками, автосохране
   // Closing the vault with an unresolved draft asks to return or explicitly discard it.
   await dialog.getByRole('button', { name: 'Отмена' }).click()
   await expect(dialog).toBeHidden()
-  await trigger.click()
+  await projectCommand(page, 'Быстрый захват')
   await textarea.fill('несохранённый текст захвата')
   await destination.selectOption('inbox')
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   const modal = page.getByRole('dialog').filter({ hasText: 'Несохранённый захват' })
   await expect(modal.getByRole('heading', { name: 'Несохранённый захват' })).toBeVisible()
   await modal.getByRole('button', { name: 'Вернуться к вводу' }).click()
@@ -406,7 +406,7 @@ test('T46 согласование с вкладками, автосохране
   await expect(dialog).toBeVisible()
   await expect(textarea).toHaveValue('несохранённый текст захвата')
   await expect(textarea).toBeFocused()
-  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await projectCommand(page, 'Закрыть базу')
   await expect(modal.getByRole('heading', { name: 'Несохранённый захват' })).toBeVisible()
   await modal.getByRole('button', { name: 'Отбросить текст' }).click()
   await expect(page.getByRole('heading', { name: 'Локальная база знаний' })).toBeVisible()

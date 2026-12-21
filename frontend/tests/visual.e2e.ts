@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { projectCommand, setDocumentMode } from './menuHelpers'
 
 type VisualWindow = Window & {
   go: { app: { App: Record<string, (request?: Record<string, unknown>) => unknown> } }
@@ -97,7 +98,7 @@ test('T08 debounces edits and keeps dirty text when an obsolete preview finishes
   await expect(code).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByText('flowchart LR', { exact: false })).toBeVisible()
   await page.getByRole('button', { name: 'Схема', exact: true }).click()
-  await page.getByRole('button', { name: 'Рядом', exact: true }).click()
+  await setDocumentMode(page, 'Рядом')
   const editor = page.getByRole('textbox', { name: 'Исходник заметки' })
   await editor.press('Control+End')
   await page.keyboard.insertText('Задержка')
@@ -114,22 +115,22 @@ test('T08 debounces edits and keeps dirty text when an obsolete preview finishes
   expect(await page.evaluate(() => (window as unknown as VisualWindow).visual.stopped.length)).toBeGreaterThan(0)
   await page.getByRole('button', { name: 'Строка 3' }).click()
   await expect(editor).toBeFocused()
-  const settings = page.getByRole('button', { name: 'Рендереры', exact: true })
-  await settings.focus()
-  await page.keyboard.press('Enter')
+  const projectTrigger = page.getByRole('button', { name: 'Проект', exact: true })
+  await projectTrigger.focus()
+  await projectCommand(page, 'Рендереры')
   await expect(page.getByRole('dialog', { name: 'Настройки рендереров' })).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(settings).toBeFocused()
+  await expect(projectTrigger).toBeFocused()
 })
 
 test('T08 drops a pending preview on profile switch', async ({ page }) => {
   await open(page)
   await page.getByRole('button', { name: 'Поток.mmd', exact: true }).click()
-  await page.getByRole('button', { name: 'Рядом', exact: true }).click()
+  await setDocumentMode(page, 'Рядом')
   await page.getByRole('textbox', { name: 'Исходник заметки' }).press('Control+End')
   await page.keyboard.insertText('Задержка')
   await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.jobs.some(job => job.includes('Задержка')))).toBe(true)
-  await page.getByRole('button', { name: 'Открыть папку', exact: true }).click()
+  await projectCommand(page, 'Открыть папку')
   await page.getByRole('button', { name: 'Отбросить выбранные' }).click()
   await expect(page.getByRole('heading', { name: 'Визуализация' })).toBeVisible()
   await page.evaluate(() => { (window as unknown as VisualWindow).visual.release = true })
@@ -143,7 +144,7 @@ const sequence = [
 ].join('\n')
 
 async function liveEditor(page: Page) {
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   return page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
 }
 
@@ -171,14 +172,14 @@ test('live Mermaid reuses the saved and dirty render path, preserves undo and sa
   await expect(editor).not.toContainText('Заказы')
   await editor.press('Control+y')
   await expect(editor).toContainText('Заказы')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect(page.getByRole('textbox', { name: 'Исходник заметки' })).toContainText('Заказы')
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.saves))
     .toEqual([sequence.replace('Учёт', 'Заказы')])
-  await page.getByRole('button', { name: 'Закрыть базу', exact: true }).click()
+  await projectCommand(page, 'Закрыть базу')
   await page.getByRole('button', { name: 'Выбрать папку' }).click()
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect(page.getByRole('textbox', { name: 'Исходник заметки' })).toContainText('Заказы')
 })
 
@@ -214,7 +215,7 @@ test('live PlantUML opens renderer settings and refreshes after changing mode', 
   await open(page, '# Визуализация\n\n```plantuml\nAlice -> Bob: Комплект\n```\n\nКонец')
   const editor = await liveEditor(page)
   await expect(editor.getByRole('img', { name: 'PlantUML' })).toBeVisible()
-  await page.getByRole('button', { name: 'Рендереры' }).click()
+  await projectCommand(page, 'Рендереры')
   const dialog = page.getByRole('dialog', { name: 'Настройки рендереров' })
   await expect(dialog.getByText('PlantUML 1.2026.10')).toBeVisible()
   await dialog.getByRole('radio', { name: 'Внешние инструменты' }).check()
@@ -232,7 +233,7 @@ test('standalone PlantUML and wiki attachment use current source', async ({ page
   await expect(page.getByRole('img', { name: 'Схема.puml', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Схема.puml', exact: true }).click()
   await expect(page.getByRole('img', { name: 'Схема.puml', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Рядом', exact: true }).click()
+  await setDocumentMode(page, 'Рядом')
   const editor = page.getByRole('textbox', { name: 'Исходник заметки' })
   await editor.press('Control+End')
   await page.keyboard.insertText('Bob -> Alice: Ответ')
@@ -267,7 +268,7 @@ test('live Mermaid supports keyboard entry from both directions and source selec
   await page.keyboard.press('Enter')
   await expect(editor).toBeFocused()
   await expect(editor).toContainText('sequenceDiagram')
-  await page.getByRole('button', { name: 'Рендереры' }).focus()
+  await page.getByRole('button', { name: 'Проект', exact: true }).focus()
   await expect(editor).toContainText('```mermaid')
   await editor.press('Control+Home')
   await editor.press('ArrowDown')
@@ -391,7 +392,7 @@ test(`live ${label} cancels obsolete requests on reveal, delete and mode switch`
   await editor.press('Control+End')
   await expect.poll(pending).not.toBe(first)
   const second = await pending()
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped)).toContain(second)
   await liveEditor(page)
   await expect.poll(pending).not.toBe(second)
@@ -424,7 +425,7 @@ test(`live ${label} keeps unchanged widgets and cancels pending work on tab and 
     request => request.fileId === 'note').length)).toBe(3)
   const next = await page.evaluate(() => (window as unknown as VisualWindow).visual.requests.filter(
     request => request.fileId === 'note').at(-1)?.jobId)
-  await page.getByRole('button', { name: 'Открыть папку', exact: true }).click()
+  await projectCommand(page, 'Открыть папку')
   await expect.poll(() => page.evaluate(() => (window as unknown as VisualWindow).visual.stopped)).toContain(next)
   await page.evaluate(() => { (window as unknown as VisualWindow).visual.release = true })
   await expect(page.getByRole('heading', { name: 'Визуализация' })).toBeVisible()

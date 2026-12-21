@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { projectCommand, setDocumentMode } from './menuHelpers'
 
 interface AssistantMock {
   failure: boolean
@@ -337,7 +338,7 @@ test('A6 keeps the question after refusal and drops the previous vault stream', 
   await page.evaluate(() => { (window as unknown as MockWindow).mock.failure = false })
   await question.press('Enter')
   await expect(panel.getByRole('button', { name: 'Остановить' })).toBeVisible()
-  await page.getByRole('button', { name: 'Открыть папку', exact: true }).click()
+  await projectCommand(page, 'Открыть папку')
   await expect(panel).toHaveCount(0)
   await page.evaluate(() => (window as unknown as MockWindow).mock.publish('answer.delta', 'session1', 1, 'Чужой ответ'))
   await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
@@ -426,7 +427,7 @@ test('A7 cancellation and refinement require a fresh exact confirmation', async 
 test('A7 cancels a stale selection and ignores a late refined preview', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 940 })
   await setup(page, true)
-  await page.getByRole('button', { name: 'Правка' }).click()
+  await setDocumentMode(page, 'Правка')
   await page.locator('.cm-content').click()
   await page.keyboard.press('Control+a')
   await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
@@ -721,7 +722,7 @@ test('copies partial and stopped answers and retries clipboard errors without st
   })
   await panel.getByRole('button', { name: 'Копировать диаграмму' }).click()
   await expect.poll(() => page.evaluate(() => !!(window as unknown as MockWindow).mock.finishClipboard)).toBe(true)
-  await page.getByRole('button', { name: 'Открыть папку', exact: true }).click()
+  await projectCommand(page, 'Открыть папку')
   await expect(panel).toHaveCount(0)
   await page.evaluate(() => (window as unknown as MockWindow).mock.finishClipboard?.())
   await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
@@ -961,7 +962,7 @@ test('pastes separately copied Markdown from the clipboard into the live editor'
     mock.text = text
     mock.publish('answer.done', 'session1', 1, '')
   }, [secondTable, diagram, plantuml].join('\n\n'))
-  await page.getByRole('button', { name: 'Живой предпросмотр', exact: true }).click()
+  await setDocumentMode(page, 'Живой предпросмотр')
   const editor = page.getByRole('textbox', { name: 'Живой предпросмотр заметки' })
   await editor.press('Control+End')
   await editor.press('Enter')
@@ -997,7 +998,7 @@ test('pastes separately copied Markdown from the clipboard into the live editor'
   await expect(editor.getByRole('button', { name: 'Учёт', exact: false })).toBeVisible()
   await editor.getByRole('img', { name: 'Mermaid', exact: true }).click()
   await expect(editor).toContainText('flowchart LR')
-  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await setDocumentMode(page, 'Правка')
   const sourceEditor = page.getByRole('textbox', { name: 'Исходник заметки' })
   const text = (await sourceEditor.locator('.cm-line').allTextContents()).join('\n')
   for (const source of [secondTable, diagram, plantuml]) expect(text).toContain(source)

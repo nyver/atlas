@@ -118,8 +118,8 @@ export interface CommandResult {
 export interface CommandRegistry {
   items(): PaletteCommand[]
   matchShortcut(event: KeyboardEvent): CommandDefinition | undefined
-  check(id: string, token?: string): CommandResult
-  execute(id: string, token?: string): Promise<CommandResult>
+  check(id: string, token?: string, staleMessage?: string): CommandResult
+  execute(id: string, token?: string, staleMessage?: string): Promise<CommandResult>
 }
 
 function locked(context: CommandContext): string | undefined {
@@ -700,9 +700,9 @@ export function createCommandRegistry(
       byShortcut.set(definition.shortcut, definition)
     }
   }
-  const check = (id: string, token?: string): CommandResult => {
+  const check = (id: string, token?: string, staleMessage?: string): CommandResult => {
     if (token !== undefined && context.contextToken() !== token) {
-      return { ok: false, message: 'Контекст изменился. Откройте палитру команд заново.' }
+      return { ok: false, message: staleMessage ?? 'Контекст изменился. Откройте палитру команд заново.' }
     }
     const definition = byId.get(id)
     if (!definition) return { ok: false, message: 'Команда не найдена.' }
@@ -727,8 +727,8 @@ export function createCommandRegistry(
       return shortcut ? byShortcut.get(shortcut) : undefined
     },
     check,
-    async execute(id, token) {
-      const result = check(id, token)
+    async execute(id, token, staleMessage) {
+      const result = check(id, token, staleMessage)
       if (!result.ok) return result
       try {
         await byId.get(id)!.run(context)
