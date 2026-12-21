@@ -11,6 +11,7 @@ import (
 
 	"atlas/internal/assistant"
 	"atlas/internal/bases"
+	"atlas/internal/editorwindow"
 	export "atlas/internal/export"
 	"atlas/internal/gitversion"
 	"atlas/internal/index"
@@ -18,15 +19,17 @@ import (
 	"atlas/internal/render"
 	"atlas/internal/search"
 	"atlas/internal/session"
+	"atlas/internal/spell"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 	"golang.org/x/sys/windows"
 )
 
 var (
-	errClosed  = errors.New("session closed")
-	errDialog  = errors.New("dialog unavailable")
-	errChanged = errors.New("indexed result changed")
+	errClosed         = errors.New("session closed")
+	errDialog         = errors.New("dialog unavailable")
+	errChanged        = errors.New("indexed result changed")
+	errSpellCancelled = errors.New("spell check cancelled")
 )
 
 type Dialogs interface {
@@ -58,6 +61,8 @@ type App struct {
 	forget                 *forgetApproval
 	removeProfileSecrets   func(string) error
 	configureExport        func(*export.Options)
+	startEditorWindow      func(context.Context, string, editorwindow.Hello) (editorWindowProcess, error)
+	publishEditorWindow    func(EditorWindowEvent)
 	version, sqliteVersion string
 }
 
@@ -96,6 +101,10 @@ type active struct {
 	publishAttachmentScan func(AttachmentScanEvent)
 	exports               *export.Service
 	basesOps              map[string]basesOperation
+	editorMu              sync.Mutex
+	editorWindows         map[string]*editorWindowEntry
+	publishEditorWindow   func(EditorWindowEvent)
+	spell                 *spell.Service
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
@@ -116,6 +125,12 @@ func SetAttachmentScanPublisher(a *App, publish func(AttachmentScanEvent)) {
 	a.publishAttachment = publish
 }
 
+func SetEditorWindowPublisher(a *App, publish func(EditorWindowEvent)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.publishEditorWindow = publish
+}
+
 func Shutdown(a *App) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -126,6 +141,16 @@ func Shutdown(a *App) {
 }
 
 func (s *active) stop() {
+	s.editorMu.Lock()
+	windows := make([]*editorWindowEntry, 0, len(s.editorWindows))
+	for id, entry := range s.editorWindows {
+		windows = append(windows, entry)
+		delete(s.editorWindows, id)
+	}
+	s.editorMu.Unlock()
+	for _, entry := range windows {
+		entry.process.Stop()
+	}
 	if s.exports != nil {
 		s.exports.Close()
 	}
@@ -170,7 +195,10 @@ func New(ctx context.Context, home string, dialogs Dialogs, fts5 bool) *App {
 	return &App{ctx: ctx, profiles: session.Profiles{Home: home}, dialogs: dialogs, fts5: fts5,
 		newHotkeys:           func(onPress func()) hotkeyRegistrar { return platform.StartHotkey(onPress) },
 		writeNotesSettings:   vault.WriteNotesSettings,
-		removeProfileSecrets: func(id string) error { return assistant.NewProfiles("", id).ForgetSecrets() }}
+		removeProfileSecrets: func(id string) error { return assistant.NewProfiles("", id).ForgetSecrets() },
+		startEditorWindow: func(ctx context.Context, exe string, hello editorwindow.Hello) (editorWindowProcess, error) {
+			return editorwindow.Start(ctx, exe, hello)
+		}}
 }
 
 type Failure struct {
@@ -345,6 +373,14 @@ func failureFor(err error) Failure {
 		return Failure{"INDEX_CORRUPT", "Требуется перестройка индекса.", true}
 	case errors.Is(err, index.ErrSchema):
 		return Failure{"INDEX_SCHEMA", "Индекс создан более новой версией приложения.", false}
+	case errors.Is(err, editorwindow.ErrForeignID), errors.Is(err, editorwindow.ErrBadProtocol):
+		return Failure{"EDITOR_WINDOW_INVALID", "Команда относится к другому окну редактора.", false}
+	case errors.Is(err, editorwindow.ErrQueueFull):
+		return Failure{"EDITOR_WINDOW_BUSY", "Окно редактора не успевает обработать сообщения. Повторите действие.", true}
+	case errors.Is(err, editorwindow.ErrClosed):
+		return Failure{"EDITOR_WINDOW_CLOSED", "Окно редактора закрыто.", true}
+	case errors.Is(err, editorwindow.ErrLimit):
+		return Failure{"LIMIT", "Превышен допустимый размер сообщения окна редактора.", false}
 	case errors.Is(err, errChanged):
 		return Failure{"SOURCE_CHANGED", "Файл изменился. Обновите выдачу или откройте ссылку повторно.", true}
 	case errors.Is(err, errClosed), errors.Is(err, context.Canceled):
@@ -367,6 +403,42 @@ func failureFor(err error) Failure {
 		return Failure{"SEARCH_NAME_TAKEN", "Поиск с таким именем уже сохранён.", false}
 	case errors.Is(err, vault.ErrNavigationMissing):
 		return Failure{"SEARCH_NOT_FOUND", "Сохранённый поиск не найден. Обновите список.", true}
+	case errors.Is(err, errSpellCancelled):
+		return Failure{"SPELL_CANCELLED", "Проверка орфографии устарела. Достаточно проверки нового текста.", true}
+	case errors.Is(err, spell.ErrDictionary):
+		return Failure{"SPELL_UNAVAILABLE", "Локальный словарь недоступен. Проверка орфографии отключена; ввод и сохранение продолжают работать.", false}
+	case errors.Is(err, spell.ErrLanguage):
+		return Failure{"SPELL_LANGUAGE", "Язык проверки орфографии не поддерживается.", false}
+	case errors.Is(err, vault.ErrDictionaryProfile):
+		return Failure{"DICTIONARY_DAMAGED", "Словарь профиля повреждён или имеет неизвестную версию. Проверка орфографии не использует его.", false}
+	case errors.Is(err, vault.ErrDictionaryWord):
+		return Failure{"DICTIONARY_WORD", "Укажите одно слово из букв, дефиса или апострофа длиной до 100 символов.", false}
+	case errors.Is(err, vault.ErrDictionaryMissing):
+		return Failure{"DICTIONARY_MISSING", "Слово отсутствует в словаре профиля. Обновите список.", true}
+	case errors.Is(err, vault.ErrDictionaryStale):
+		return Failure{"DICTIONARY_STALE", "Словарь профиля изменился. Обновите список и повторите.", true}
+	case errors.Is(err, vault.ErrHistoryDamaged):
+		return Failure{"HISTORY_DAMAGED", "Локальная история профиля повреждена или имеет неизвестную версию. Файлы заметок не затронуты; доступна очистка истории.", false}
+	case errors.Is(err, vault.ErrHistorySnapshot):
+		return Failure{"HISTORY_SNAPSHOT", "Выбранный снимок отсутствует или повреждён. Выберите другую версию.", true}
+	case errors.Is(err, vault.ErrHistoryStale):
+		return Failure{"HISTORY_STALE", "Текст или файл изменились после сравнения. Обновите сравнение и повторите восстановление.", true}
+	case errors.Is(err, vault.ErrHistoryProfile):
+		return Failure{"HISTORY_PROFILE", "Профиль истории недоступен. Повторите после проверки расположения профиля.", true}
+	case errors.Is(err, vault.ErrBookmark):
+		return Failure{"BOOKMARK_INVALID", "Закладка недоступна: укажите строку или заголовок существующей заметки.", false}
+	case errors.Is(err, vault.ErrBookmarkStale):
+		return Failure{"BOOKMARK_STALE", "Список закладок изменился. Обновите список и повторите.", true}
+	case errors.Is(err, vault.ErrBookmarkMissing):
+		return Failure{"BOOKMARK_MISSING", "Закладка не найдена. Обновите список.", true}
+	case errors.Is(err, vault.ErrWorkspaceName):
+		return Failure{"WORKSPACE_NAME", "Укажите непустое имя пространства до 80 символов.", false}
+	case errors.Is(err, vault.ErrWorkspaceTaken):
+		return Failure{"WORKSPACE_EXISTS", "Пространство с таким именем уже сохранено.", false}
+	case errors.Is(err, vault.ErrWorkspaceStale):
+		return Failure{"WORKSPACE_STALE", "Пространство изменилось. Обновите список и повторите действие.", true}
+	case errors.Is(err, vault.ErrWorkspaceAbsent):
+		return Failure{"WORKSPACE_MISSING", "Сохранённое пространство не найдено. Обновите список.", true}
 	case errors.Is(err, vault.ErrConfig):
 		return Failure{"PROFILE_CONFIG", "Настройки профиля повреждены или имеют неизвестную версию.", false}
 	case errors.Is(err, vault.ErrDailyMask):
@@ -441,6 +513,10 @@ func failureFor(err error) Failure {
 		return Failure{"INVALID_PROPERTY", "Проверьте имя и значение свойства.", false}
 	case errors.Is(err, vault.ErrLinkTarget):
 		return Failure{"INVALID_LINK_TARGET", "Укажите допустимую новую цель ссылки.", false}
+	case errors.Is(err, vault.ErrSelection):
+		return Failure{"SELECTION_INVALID", "Выберите один непустой диапазон текста для извлечения.", false}
+	case errors.Is(err, vault.ErrYAML):
+		return Failure{"YAML_SELECTION", "Нельзя извлечь или разорвать YAML-свойства заметки.", false}
 	case errors.Is(err, vault.ErrRefactorBusy):
 		return Failure{"REFACTOR_BUSY", "Дождитесь завершения текущего рефакторинга.", true}
 	case errors.Is(err, vault.ErrRefactorPlan):
@@ -534,13 +610,15 @@ func (a *App) activate(w *vault.Workspace, profile session.Recent, err error) Re
 	a.current = &active{id: uuid.NewString(), ctx: ctx, cancel: cancel, vault: w, picked: make(map[string]pickedAttachment),
 		git: gitversion.New(w, rasterizeGitSVG), renders: render.NewQueue(ctx), previews: render.NewCache(w.DataDir),
 		publishAutoCommit: a.publishAutoCommit, publishAttachmentScan: a.publishAttachment,
-		autoCommitBatchWindow: autoCommitBatchWindow}
+		publishEditorWindow: a.publishEditorWindow, autoCommitBatchWindow: autoCommitBatchWindow}
 	exportOptions := export.Options{Root: w.RootPath, RootIdentity: w.RootIdentity, ProfileDir: w.DataDir,
 		Renderer: export.NewDefaultRenderer(w.RootPath, w.DataDir), ToPDF: defaultExportPDF, ShowPrint: defaultExportPrint}
 	if a.configureExport != nil {
 		a.configureExport(&exportOptions)
 	}
 	a.current.exports = export.NewService(ctx, exportOptions)
+	spellService, _ := spell.NewService(ctx)
+	a.current.spell = spellService
 	a.startHotkey(a.current)
 	log := &diagnosticLog{profile: w.DataDir, limit: 5 << 20}
 	a.current.log = log

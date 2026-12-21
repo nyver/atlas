@@ -8,6 +8,12 @@ type LayoutSeed = {
   assistantWidth?: number
   missing?: string[]
   assistantDraft?: { question: string; mode: string }
+  areas?: unknown[]
+  views?: unknown[]
+  groups?: unknown[]
+  windows?: unknown[]
+  focusedAreaId?: string
+  activeViewId?: string
 }
 type DraftSeed = { id: string; path: string; text: string; editSeq: number; baseRevision: string }
 type VaultSeed = {
@@ -34,6 +40,12 @@ interface MockLayout {
   assistantWidth: number
   missing: string[]
   assistantDraft: { question: string; mode: string }
+  areas?: unknown[]
+  views?: unknown[]
+  groups?: unknown[]
+  windows?: unknown[]
+  focusedAreaId?: string
+  activeViewId?: string
 }
 interface MockVault {
   id: string
@@ -57,6 +69,9 @@ interface MockState {
   batchPending: boolean
   gitOutcome?: unknown
   external?: { vaultId: string; fileId: string; text: string; revision: string }
+  failWorkspaceSave?: boolean
+  failEditorWindow?: boolean
+  editorWindowCalls: Record<string, unknown>[]
 }
 interface FixtureWindow {
   atlas: MockState
@@ -77,6 +92,7 @@ async function setup(page: Page, options: SetupOptions = {}) {
       return {
         id: seed.id, name: seed.name, files,
         layout: {
+          ...(layout ?? {}),
           tabs: (layout?.tabs ?? []).map(tab => ({
             fileId: tab.fileId, mode: tab.mode, editorScroll: tab.editorScroll, previewScroll: tab.previewScroll,
             cursor: tab.cursor ?? 0, selectionAnchor: tab.selectionAnchor ?? tab.cursor ?? 0,
@@ -92,7 +108,146 @@ async function setup(page: Page, options: SetupOptions = {}) {
     const state: MockState = bridge.atlas = {
       vaults, activeVault: options.initialVault, sessions: {}, counter: 0, currentSession: '',
       files: {}, layoutWrites: 0, saves: [], closed: 0, flushCalls: 0, batchPending: !!options.batchPending,
-      gitOutcome: options.gitOutcome,
+      gitOutcome: options.gitOutcome, editorWindowCalls: [],
+    }
+    const listeners: Record<string, ((...args: unknown[]) => void)[]> = {}
+    const runtime = {
+      EventsOnMultiple: (name: string, callback: (...args: unknown[]) => void) => {
+        ;(listeners[name] ??= []).push(callback)
+        return () => {
+          listeners[name] = (listeners[name] ?? []).filter(item => item !== callback)
+        }
+      },
+      EventsOn: (name: string, callback: (...args: unknown[]) => void) =>
+        runtime.EventsOnMultiple(name, callback),
+      EventsOff: (name: string) => { delete listeners[name] },
+      EventsOffAll: () => { for (const key of Object.keys(listeners)) delete listeners[key] },
+      EventsEmit: (name: string, ...args: unknown[]) => {
+        for (const callback of listeners[name] ?? []) callback(...args)
+      },
+      ScreenGetAll: async () => [{
+        isCurrent: true, isPrimary: true, width: 1280, height: 720,
+        size: { width: 1280, height: 720 }, physicalSize: { width: 1280, height: 720 },
+      }],
+    }
+    ;(bridge as unknown as { runtime: unknown }).runtime = runtime
+    const namedWorkspaces: Record<string, Record<string, { name: string; revision: string; layout: unknown; paths: Record<string, string> }>> = {}
+    let workspaceCounter = 0
+    const workspaceFailure = (code: string, message: string, retryable = false) => ({
+      ok: false, error: { code, message, retryable },
+    })
+    const resolveNamedLayout = (entry: { layout: unknown; paths: Record<string, string> }, current: MockVault) => {
+      const layout = JSON.parse(JSON.stringify(entry.layout)) as {
+        tabs?: { fileId: string }[]
+        views?: { id: string; fileId: string; groupId?: string }[]
+        areas?: { id: string; viewKeys: string[]; activeKey: string }[]
+        groups?: { id: string; areaId: string }[]
+        windows?: { fileId?: string }[]
+        activeViewId?: string
+        focusedAreaId?: string
+        activeId?: string
+        missing?: string[]
+      }
+      const available = new Map(current.files.map(file => [file.id, file]))
+      const missing: string[] = []
+      const present = (fileId: string) => {
+        if (available.has(fileId)) return true
+        const path = entry.paths[fileId] ?? fileId
+        if (!missing.includes(path)) missing.push(path)
+        return false
+      }
+      layout.tabs = (layout.tabs ?? []).filter(tab => present(tab.fileId))
+      if (layout.views) {
+        layout.views = layout.views.filter(view => present(view.fileId))
+        const keys = new Set(layout.views.map(view => view.id))
+        layout.areas = (layout.areas ?? []).map(area => ({
+          ...area, viewKeys: area.viewKeys.filter(key => keys.has(key)),
+        })).filter(area => area.viewKeys.length > 0)
+        if (layout.areas.length && !layout.areas.some(area => area.activeKey && keys.has(area.activeKey))) {
+          layout.areas[0]!.activeKey = layout.areas[0]!.viewKeys[0] ?? ''
+        }
+        const areaIds = new Set(layout.areas.map(area => area.id))
+        layout.groups = (layout.groups ?? []).filter(group => areaIds.has(group.areaId))
+        const groups = new Set(layout.groups.map(group => group.id))
+        for (const view of layout.views) {
+          if (view.groupId && !groups.has(view.groupId)) view.groupId = ''
+        }
+        if (layout.activeViewId && !keys.has(layout.activeViewId)) layout.activeViewId = layout.views[0]?.id ?? ''
+        if (layout.focusedAreaId && !areaIds.has(layout.focusedAreaId)) layout.focusedAreaId = layout.areas[0]?.id ?? ''
+      }
+      const files = new Set(current.files.map(file => file.id))
+      layout.windows = (layout.windows ?? []).filter(window => files.has(window.fileId ?? ''))
+      if (!files.has(layout.activeId ?? '')) layout.activeId = layout.tabs[0]?.fileId ?? ''
+      layout.missing = missing
+      return layout
+    }
+    const resolveNamedEntry = (entry: { name: string; revision: string; layout: unknown; paths: Record<string, string> }) => ({
+      name: entry.name, revision: entry.revision,
+      layout: resolveNamedLayout(entry, vault()),
+    })
+    const saveNamed = (request?: Record<string, unknown>) => {
+      const current = vault()
+      const store = namedWorkspaces[current.id] ??= {}
+      const name = String(request?.name ?? '').trim()
+      if (!name || name.length > 80) return workspaceFailure('WORKSPACE_NAME', 'Укажите непустое имя пространства до 80 символов.')
+      const key = name.toLowerCase()
+      const expected = String(request?.expectedRevision ?? '')
+      const existingKey = Object.keys(store).find(candidate => candidate === key)
+      if (!expected && existingKey) return workspaceFailure('WORKSPACE_EXISTS', 'Пространство с таким именем уже сохранено.')
+      if (expected && !existingKey) return workspaceFailure('WORKSPACE_MISSING', 'Сохранённое пространство не найдено.')
+      if (expected && store[existingKey!]!.revision !== expected) {
+        return workspaceFailure('WORKSPACE_STALE', 'Пространство изменилось. Обновите список и повторите действие.', true)
+      }
+      if (state.failWorkspaceSave) {
+        return workspaceFailure('IO_ERROR', 'Не удалось записать пространство.', true)
+      }
+      const layout = request?.layout as MockLayout
+      const paths: Record<string, string> = {}
+      for (const file of current.files) paths[file.id] = file.path
+      const stored = {
+        name, layout: JSON.parse(JSON.stringify(layout)),
+        paths, revision: `rev-${++workspaceCounter}`,
+      }
+      if (existingKey) delete store[existingKey]
+      store[key] = stored
+      const result = resolveNamedEntry(stored)
+      return ok(result)
+    }
+    const listNamed = () => ok(Object.values(namedWorkspaces[vault().id] ?? {})
+      .map(resolveNamedEntry).sort((a, b) => a.name.localeCompare(b.name, 'ru')))
+    const openNamed = (name: string) => {
+      const entry = namedWorkspaces[vault().id]?.[name.trim().toLowerCase()]
+      if (!entry) return workspaceFailure('WORKSPACE_MISSING', 'Сохранённое пространство не найдено.', true)
+      return ok(resolveNamedEntry(entry))
+    }
+    const renameNamed = (request?: Record<string, unknown>) => {
+      const store = namedWorkspaces[vault().id] ??= {}
+      const oldKey = String(request?.name ?? '').trim().toLowerCase()
+      const entry = store[oldKey]
+      if (!entry) return workspaceFailure('WORKSPACE_MISSING', 'Сохранённое пространство не найдено.', true)
+      if (entry.revision !== String(request?.expectedRevision ?? '')) {
+        return workspaceFailure('WORKSPACE_STALE', 'Пространство изменилось. Обновите список и повторите действие.', true)
+      }
+      const newName = String(request?.newName ?? '').trim()
+      if (!newName || newName.length > 80) return workspaceFailure('WORKSPACE_NAME', 'Укажите непустое имя пространства до 80 символов.')
+      const newKey = newName.toLowerCase()
+      if (newKey !== oldKey && store[newKey]) return workspaceFailure('WORKSPACE_EXISTS', 'Пространство с таким именем уже сохранено.')
+      delete store[oldKey]
+      entry.name = newName
+      entry.revision = `rev-${++workspaceCounter}`
+      store[newKey] = entry
+      return ok(resolveNamedEntry(entry))
+    }
+    const deleteNamed = (request?: Record<string, unknown>) => {
+      const store = namedWorkspaces[vault().id] ??= {}
+      const key = String(request?.name ?? '').trim().toLowerCase()
+      const entry = store[key]
+      if (!entry) return workspaceFailure('WORKSPACE_MISSING', 'Сохранённое пространство не найдено.', true)
+      if (entry.revision !== String(request?.expectedRevision ?? '')) {
+        return workspaceFailure('WORKSPACE_STALE', 'Пространство изменилось. Обновите список и повторите действие.', true)
+      }
+      delete store[key]
+      return ok({})
     }
     const vault = () => {
       const id = state.sessions[state.currentSession] ?? state.activeVault
@@ -183,11 +338,47 @@ async function setup(page: Page, options: SetupOptions = {}) {
         const current = vault()
         const layout = JSON.parse(JSON.stringify(request?.layout ?? {}))
         current.layout = {
+          ...current.layout,
           tabs: layout.tabs ?? [], activeId: layout.activeId ?? '', sidebarWidth: layout.sidebarWidth ?? 280,
           assistantWidth: layout.assistantWidth ?? 360, missing: [], assistantDraft: layout.assistantDraft ?? { question: '', mode: 'question' },
+          areas: layout.areas, views: layout.views, groups: layout.groups, windows: layout.windows,
+          focusedAreaId: layout.focusedAreaId, activeViewId: layout.activeViewId,
         }
         return ok({})
       },
+      OpenEditorWindow: request => {
+        state.editorWindowCalls.push({ ...(request ?? {}) })
+        if (state.failEditorWindow) {
+          return { ok: false, error: { code: 'EDITOR_WINDOW_UNAVAILABLE', message: 'Окно редактора недоступно.', retryable: true } }
+        }
+        const file = vault().files.find(item => item.id === request?.fileId)
+        return ok({
+          windowId: 'window-' + state.editorWindowCalls.length,
+          documentId: 'document-' + request?.fileId,
+          sessionId: state.currentSession,
+          fileId: request?.fileId, path: file?.path ?? '', title: file?.path ?? '',
+          revision: request?.revision, editSeq: request?.editSeq ?? 0, readOnly: false,
+        })
+      },
+      CloseEditorWindow: () => ok({}),
+      ReplyEditorWindow: () => ok({}),
+      PushEditorWindowState: () => ok({}),
+      RequestEditorWindowInput: request => {
+        runtime.EventsEmit('editorwindow.inputstate', {
+          topic: 'editorwindow.inputstate', sessionId: state.currentSession,
+          windowId: request?.windowId, documentId: request?.documentId, actionId: request?.actionId,
+          inputState: {
+            windowId: request?.windowId, documentId: request?.documentId,
+            actionId: request?.actionId, revision: 'r1', editSeq: 0, dirty: false, conflict: false,
+          },
+        })
+        return ok({})
+      },
+      NamedWorkspaces: () => listNamed(),
+      SaveNamedWorkspace: request => saveNamed(request),
+      OpenNamedWorkspace: request => openNamed(String(request?.name ?? '')),
+      RenameNamedWorkspace: request => renameNamed(request),
+      DeleteNamedWorkspace: request => deleteNamed(request),
       ListDrafts: () => {
         const current = vault()
         return ok({
@@ -429,4 +620,152 @@ test('восстанавливает черновик вопроса после 
   await page.getByRole('button', { name: 'Ассистент', exact: true }).click()
   panel = page.getByRole('complementary', { name: 'Ассистент' })
   await expect(panel.getByLabel('Вопрос', { exact: true })).toHaveValue('')
+})
+
+test('named workspaces keep fields on refusal, support rename/delete and protect dirty edits', async ({ page }) => {
+  await setup(page, {
+    vaults: [{
+      id: 'v1', name: 'Первая',
+      files: [{ path: 'Заметка.md', text: '# Заметка\n' }, { path: 'Вторая.md', text: '# Вторая\n' }],
+    }],
+  })
+  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  const source = page.getByRole('textbox', { name: 'Исходник заметки' })
+  await source.press('Control+End')
+  await page.keyboard.insertText('Черновик один')
+  await page.getByRole('button', { name: 'Пространства', exact: true }).click()
+  let dialog = page.getByRole('dialog', { name: 'Рабочие пространства' })
+  const nameInput = dialog.getByRole('textbox', { name: 'Имя пространства' })
+  await nameInput.fill('Проект')
+  await dialog.getByRole('button', { name: 'Сохранить пространство' }).click()
+  await expect(dialog.getByText('Пространство сохранено.')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Открыть пространство Проект' })).toBeVisible()
+
+  await nameInput.fill('проект')
+  await dialog.getByRole('button', { name: 'Сохранить пространство' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('уже сохранено')
+  await expect(nameInput).toHaveValue('проект')
+
+  await page.evaluate(() => { (window as unknown as FixtureWindow).atlas.failWorkspaceSave = true })
+  await nameInput.fill('Новое')
+  await dialog.getByRole('button', { name: 'Сохранить пространство' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Не удалось записать пространство')
+  await expect(nameInput).toHaveValue('Новое')
+  await page.evaluate(() => { (window as unknown as FixtureWindow).atlas.failWorkspaceSave = false })
+  await dialog.getByRole('button', { name: 'Сохранить пространство' }).click()
+  await expect(dialog.getByRole('button', { name: 'Открыть пространство Новое' })).toBeVisible()
+
+  await dialog.getByRole('button', { name: 'Переименовать пространство Новое' }).click()
+  await dialog.getByRole('textbox', { name: 'Новое имя пространства' }).fill('Переименовано')
+  await dialog.getByRole('button', { name: 'Сохранить имя' }).click()
+  await expect(dialog.getByRole('button', { name: 'Открыть пространство Переименовано' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Удалить пространство Переименовано' }).click()
+  await expect(dialog.getByRole('button', { name: 'Открыть пространство Переименовано' })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Открыть пространство Проект' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Закрыть рабочие пространства' }).click()
+  await expect(dialog).toBeHidden()
+
+  await source.press('Control+End')
+  await page.keyboard.insertText(' и вторая правка')
+  await page.getByRole('button', { name: 'Пространства', exact: true }).click()
+  dialog = page.getByRole('dialog', { name: 'Рабочие пространства' })
+  await dialog.getByRole('button', { name: 'Открыть пространство Проект' }).click()
+  const modal = page.getByRole('dialog', { name: 'Несохранённые вкладки' })
+  await expect(modal).toBeVisible()
+  await modal.getByRole('button', { name: 'Отмена' }).click()
+  await expect(modal).toBeHidden()
+  await expect(source).toContainText('и вторая правка')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Открыть пространство Проект' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Открыть пространство Проект' }).click()
+  await modal.getByRole('button', { name: 'Сохранить' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(source).toContainText('и вторая правка')
+})
+
+test('named workspace lists missing files and restores the full set after files return', async ({ page }) => {
+  await setup(page, {
+    vaults: [{
+      id: 'v1', name: 'Первая',
+      files: [{ path: 'Заметка.md', text: '# Заметка\n' }, { path: 'Вторая.md', text: '# Вторая\n' }],
+    }],
+  })
+  await page.getByRole('button', { name: 'Вторая.md', exact: true }).click()
+  await page.getByRole('button', { name: 'Пространства', exact: true }).click()
+  let dialog = page.getByRole('dialog', { name: 'Рабочие пространства' })
+  await dialog.getByRole('textbox', { name: 'Имя пространства' }).fill('Два файла')
+  await dialog.getByRole('button', { name: 'Сохранить пространство' }).click()
+  await expect(dialog.getByRole('button', { name: 'Открыть пространство Два файла' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Закрыть рабочие пространства' }).click()
+
+  await page.evaluate(() => {
+    const state = (window as unknown as FixtureWindow).atlas
+    const first = state.vaults[0]!
+    first.files = first.files.filter(file => file.path !== 'Вторая.md')
+  })
+  await page.getByRole('button', { name: 'Пространства', exact: true }).click()
+  dialog = page.getByRole('dialog', { name: 'Рабочие пространства' })
+  await expect(dialog.getByText('Недоступные файлы: Вторая.md')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Открыть пространство Два файла' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.locator('.tabs')).toContainText('Заметка.md')
+  await expect(page.locator('.tabs')).not.toContainText('Вторая.md')
+  await expect(page.getByText('Недоступные вкладки: Вторая.md')).toBeVisible()
+
+  await page.evaluate(() => {
+    const state = (window as unknown as FixtureWindow).atlas
+    state.vaults[0]!.files.push({ id: 'f2', path: 'Вторая.md', text: '# Вторая\n', revision: 'r2', readOnly: false })
+  })
+  await page.getByRole('button', { name: 'Пространства', exact: true }).click()
+  dialog = page.getByRole('dialog', { name: 'Рабочие пространства' })
+  await expect(dialog.getByText('Недоступные файлы: Вторая.md')).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Открыть пространство Два файла' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.locator('.tabs')).toContainText('Вторая.md')
+  await expect(page.locator('.tabs')).toContainText('Заметка.md')
+})
+
+test('restores groups and editor windows after restart and reports a failed window launch', async ({ page }) => {
+  await setup(page, {
+    vaults: [{
+      id: 'v1', name: 'Первая',
+      files: [{ path: 'Заметка.md', text: '# Заметка\n' }, { path: 'Вторая.md', text: '# Вторая\n' }],
+    }],
+  })
+  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  await page.getByRole('button', { name: 'Вторая.md', exact: true }).click()
+  const tabs = page.locator('.area-tabs')
+  await tabs.getByRole('button', { name: 'Создать группу вкладок' }).click()
+  await page.getByRole('textbox', { name: 'Имя группы вкладок' }).fill('Проект')
+  await page.getByRole('button', { name: 'Создать', exact: true }).click()
+  await tabs.getByRole('combobox', { name: 'Группа вкладки Заметка.md' }).selectOption({ label: 'Проект' })
+  await tabs.getByRole('combobox', { name: 'Группа вкладки Вторая.md' }).selectOption({ label: 'Проект' })
+  await tabs.getByRole('button', { name: 'Свернуть группу Проект' }).click()
+  await page.getByRole('button', { name: 'Отдельное окно', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as FixtureWindow).atlas.editorWindowCalls.length)).toBe(1)
+  const firstCall = await page.evaluate(() => (window as unknown as FixtureWindow).atlas.editorWindowCalls[0])
+  expect(typeof firstCall?.width).toBe('number')
+  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await expect(page.getByRole('button', { name: 'Выбрать папку' })).toBeVisible()
+
+  const saved = await page.evaluate(() => (window as unknown as FixtureWindow).atlas.vaults[0]!.layout)
+  expect(saved.groups?.length).toBe(1)
+  expect(saved.windows?.length).toBe(1)
+
+  await reopenRecent(page, 'Первая')
+  await expect(page.locator('.area-tabs').getByRole('button', { name: 'Развернуть группу Проект' })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as unknown as FixtureWindow).atlas.editorWindowCalls.length)).toBe(2)
+  const restored = await page.evaluate(() => (window as unknown as FixtureWindow).atlas.editorWindowCalls[1])
+  expect(restored?.x).toBe((saved.windows?.[0] as { x?: number } | undefined)?.x)
+  expect(restored?.width).toBe((saved.windows?.[0] as { width?: number } | undefined)?.width)
+  await page.locator('.area-tabs').getByRole('button', { name: 'Развернуть группу Проект' }).click()
+  await expect(page.locator('.area-tabs').getByRole('button', { name: /^Вторая\.md/ })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Закрыть базу' }).click()
+  await expect(page.getByRole('button', { name: 'Выбрать папку' })).toBeVisible()
+  await page.evaluate(() => { (window as unknown as FixtureWindow).atlas.failEditorWindow = true })
+  await reopenRecent(page, 'Первая')
+  await expect(page.getByText(/Не удалось восстановить отдельное окно/)).toBeVisible()
+  await expect(page.getByText(/Документ остаётся в главном окне/)).toBeVisible()
+  await expect(page.locator('.tabs')).toContainText('Заметка.md')
 })

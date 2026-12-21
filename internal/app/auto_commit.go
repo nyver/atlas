@@ -142,7 +142,11 @@ func (a *App) SaveFile(req SaveRequest) Result[SaveReceipt] {
 			}
 		}
 		delete(s.autoCommits, req.OperationID)
-		receipt, err := s.vault.Save(s.ctx, req.SaveInput)
+		source := "manual"
+		if req.Auto {
+			source = "auto"
+		}
+		receipt, err := s.vault.SaveSource(s.ctx, req.SaveInput, source)
 		savedAt := time.Now()
 		if err == nil {
 			s.invalidateAttachmentScanLocked()

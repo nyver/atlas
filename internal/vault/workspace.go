@@ -78,9 +78,17 @@ type Workspace struct {
 	beforePublish                                    func(string) error
 	afterPublish                                     func(string) error
 	savePhase                                        func(string)
+	writeLayoutFile                                  func(string, any) error
 	clock                                            func() time.Time
 	refactorMu                                       sync.Mutex
 	navMu                                            sync.Mutex
+	workspaceMu                                      sync.Mutex
+	bookmarkMu                                       sync.Mutex
+	dictionaryMu                                     sync.Mutex
+	historyMu                                        sync.Mutex
+	historyFail                                      func(string) error
+	historyFailed                                    map[string]historyPending
+	reconciledHistory                                bool
 	// Incoming supplies indexed backlinks of a moved path for link rewriting.
 	// Nil disables rewriting (for example when the index is unavailable).
 	Incoming func(relative string) ([]IncomingLink, error)

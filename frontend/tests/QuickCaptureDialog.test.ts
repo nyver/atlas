@@ -36,7 +36,7 @@ function deferred<T>() {
 
 function tabFor(store: ReturnType<typeof useWorkspace>, overrides: Partial<Tab> = {}): Tab {
   const tab: Tab = {
-    key: 'tab-1', path: 'Daily/2026-12-20.md', fileId: 'target',
+    key: 'tab-1', docKey: 'document:test:target', path: 'Daily/2026-12-20.md', fileId: 'target',
     base: {
       fileId: 'target', path: 'Daily/2026-12-20.md', text: 'база\n', revision: 'r1',
       bom: false, eol: 'LF', finalNewline: true, readOnly: false,

@@ -12,6 +12,7 @@ import (
 
 	"atlas/internal/app"
 	"atlas/internal/assistant"
+	"atlas/internal/editorwindow"
 	"atlas/internal/index"
 	"atlas/internal/render"
 	"github.com/wailsapp/wails/v2"
@@ -99,6 +100,63 @@ func (d *dialogs) ChooseExportDirectory() (string, error) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == editorwindow.Mode {
+		bridge, err := editorwindow.ConnectChild()
+		if err != nil {
+			_, _ = os.Stderr.WriteString("editor window: " + err.Error() + "\n")
+			os.Exit(1)
+		}
+		base, err := os.UserCacheDir()
+		if err != nil {
+			return
+		}
+		appAssets, err := fs.Sub(assets, "frontend/dist")
+		if err != nil {
+			return
+		}
+		info := bridge.Info()
+		width, height := info.Width, info.Height
+		if width < 480 {
+			width = 960
+		}
+		if height < 360 {
+			height = 760
+		}
+		facade := editorwindow.NewFacade(bridge)
+		_, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		err = wails.Run(&options.App{
+			Title: "Атлас — " + info.Title, Width: width, Height: height, MinWidth: 480, MinHeight: 360,
+			AssetServer: &assetserver.Options{Assets: workspaceAssets{appAssets}},
+			Bind:        []interface{}{facade},
+			Windows:     &winoptions.Options{WebviewUserDataPath: filepath.Join(base, "Atlas", "editor-windows", info.WindowID)},
+			OnStartup: func(wailsContext context.Context) {
+				editorwindow.SetPublisher(facade, func(topic string, payload any) {
+					runtime.EventsEmit(wailsContext, topic, payload)
+				})
+				runtime.WindowSetPosition(wailsContext, info.X, info.Y)
+				if info.Maximized {
+					runtime.WindowMaximise(wailsContext)
+				}
+				if bridge.Closed() {
+					runtime.Quit(wailsContext)
+				}
+			},
+			OnBeforeClose: func(context.Context) bool {
+				bridge.Close()
+				return false
+			},
+			OnShutdown: func(context.Context) {
+				bridge.Close()
+				cancel()
+			},
+		})
+		if err != nil {
+			_, _ = os.Stderr.WriteString("editor window: " + err.Error() + "\n")
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == render.BrowserMode {
 		worker, err := fs.Sub(assets, "frontend/dist/render")
 		if err != nil || render.RunBrowserWorker(worker) != nil {
@@ -136,7 +194,7 @@ func main() {
 	_ = wails.Run(&options.App{
 		Title: "Атлас", Width: 1440, Height: 940, MinWidth: 720, MinHeight: 540,
 		AssetServer: &assetserver.Options{Assets: workspaceAssets{appAssets}},
-		Bind:        []interface{}{facade},
+		Bind:        append([]interface{}{facade}, extraBindings()...),
 		Windows:     &winoptions.Options{WebviewUserDataPath: filepath.Join(home, "webview")},
 		// Keep external WebView drops enabled so the frontend can read DOM
 		// File objects for attachments. The window-level dragover/drop guard
@@ -161,6 +219,9 @@ func main() {
 				runtime.WindowUnminimise(wailsContext)
 				runtime.WindowShow(wailsContext)
 				runtime.EventsEmit(wailsContext, "capture.hotkey", event)
+			})
+			app.SetEditorWindowPublisher(facade, func(event app.EditorWindowEvent) {
+				runtime.EventsEmit(wailsContext, event.Topic, event)
 			})
 		},
 		OnBeforeClose: func(wailsContext context.Context) bool {

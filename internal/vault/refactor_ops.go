@@ -52,6 +52,7 @@ type BrokenLinkFix struct {
 // RefactorRequest is the typed operation envelope used by the bridge.
 type RefactorRequest struct {
 	Operation   string          `json:"operation"`
+	PlanID      string          `json:"planId,omitempty"`
 	Pattern     string          `json:"pattern,omitempty"`
 	Replacement string          `json:"replacement,omitempty"`
 	OldTag      string          `json:"oldTag,omitempty"`
@@ -68,26 +69,43 @@ type RefactorRequest struct {
 	NodeID      string          `json:"nodeId,omitempty"`
 	TargetDirID string          `json:"targetDirId,omitempty"`
 	Name        string          `json:"name,omitempty"`
+	Start       int             `json:"start,omitempty"`
+	End         int             `json:"end,omitempty"`
+	Sources     []MergeSource   `json:"sources,omitempty"`
 }
 
 func (w *Workspace) PreviewRefactor(ctx context.Context, request RefactorRequest) (*RefactorPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	assignID := func(plan *RefactorPlan, err error) (*RefactorPlan, error) {
+		if plan != nil && request.PlanID != "" && validID(request.PlanID) {
+			plan.ID = request.PlanID
+		}
+		return plan, err
+	}
 	switch request.Operation {
 	case "replace":
-		return w.PreviewReplace(ctx, ReplaceInput{Pattern: request.Pattern, Replacement: request.Replacement})
+		return assignID(w.PreviewReplace(ctx, ReplaceInput{Pattern: request.Pattern, Replacement: request.Replacement}))
 	case "rename_tag":
-		return w.PreviewRenameTag(ctx, RenameTagInput{OldTag: request.OldTag, NewTag: request.NewTag})
+		return assignID(w.PreviewRenameTag(ctx, RenameTagInput{OldTag: request.OldTag, NewTag: request.NewTag}))
 	case "rename_heading":
-		return w.PreviewRenameHeading(ctx, RenameHeadingInput{Path: request.Path, HeadingLine: request.HeadingLine,
-			OldHeading: request.OldHeading, NewHeading: request.NewHeading})
+		return assignID(w.PreviewRenameHeading(ctx, RenameHeadingInput{Path: request.Path, HeadingLine: request.HeadingLine,
+			OldHeading: request.OldHeading, NewHeading: request.NewHeading}))
 	case "set_property", "remove_property":
-		return w.PreviewProperty(ctx, PropertyInput{Paths: request.Paths, Property: request.Property,
-			Value: request.Value, Remove: request.Remove || request.Operation == "remove_property"})
+		return assignID(w.PreviewProperty(ctx, PropertyInput{Paths: request.Paths, Property: request.Property,
+			Value: request.Value, Remove: request.Remove || request.Operation == "remove_property"}))
 	case "fix_links":
-		return w.PreviewFixBrokenLinks(ctx, request.Fixes)
+		return assignID(w.PreviewFixBrokenLinks(ctx, request.Fixes))
 	case "rename":
-		return w.PreviewRenameLinks(ctx, RenameInput{NodeID: request.NodeID, Name: request.Name, OperationID: uuid.NewString()})
+		return assignID(w.PreviewRenameLinks(ctx, RenameInput{NodeID: request.NodeID, Name: request.Name, OperationID: uuid.NewString()}))
 	case "move":
-		return w.PreviewMoveLinks(ctx, MoveInput{NodeID: request.NodeID, TargetDirID: request.TargetDirID, OperationID: uuid.NewString()})
+		return assignID(w.PreviewMoveLinks(ctx, MoveInput{NodeID: request.NodeID, TargetDirID: request.TargetDirID, OperationID: uuid.NewString()}))
+	case "extract":
+		return assignID(w.PreviewExtract(ctx, ExtractInput{SourceNodeID: request.NodeID, SourcePath: request.Path,
+			Start: request.Start, End: request.End, TargetDirID: request.TargetDirID, Name: request.Name}))
+	case "merge":
+		return assignID(w.PreviewMerge(ctx, MergeInput{Sources: request.Sources, TargetDirID: request.TargetDirID, Name: request.Name}))
 	default:
 		return nil, fmt.Errorf("%w: unknown operation", ErrRefactorPlan)
 	}

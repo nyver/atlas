@@ -3,7 +3,7 @@ import type { app, index, session } from '../../wailsjs/go/models'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 
 export { bindings }
-export type { app, assistant, bases, gitversion, index, session, vault } from '../../wailsjs/go/models'
+export type { app, assistant, bases, document, editorwindow, gitversion, index, session, spell, vault } from '../../wailsjs/go/models'
 
 export class BridgeError extends Error {
   constructor(readonly code: string, message: string, readonly retryable = false) {
@@ -166,6 +166,124 @@ export function onCaptureHotkey(callback: (event: CaptureHotkeyEvent) => void): 
       typeof value.seq !== 'number' || !Number.isSafeInteger(value.seq) || value.seq <= 0) return
     callback({ sessionId: value.sessionId, seq: value.seq })
   })
+}
+
+export interface EditorWindowEvent {
+  topic: 'editorwindow.change' | 'editorwindow.snapshot' | 'editorwindow.history' | 'editorwindow.save' |
+    'editorwindow.inputstate' | 'editorwindow.geometry' | 'editorwindow.closed'
+  sessionId: string
+  windowId: string
+  documentId: string
+  fileId?: string
+  path?: string
+  actionId?: string
+  direction?: string
+  change?: { windowId: string; documentId: string; actionId: string; editSeq: number; changes: { from: number; to: number; text: string }[] }
+  snapshotRequest?: { windowId: string; documentId: string; actionId?: string; afterSeq: number }
+  history?: { windowId: string; documentId: string; actionId: string; direction: string }
+  saveRequest?: { windowId: string; documentId: string; actionId: string }
+  inputState?: {
+    windowId: string; documentId: string; actionId: string; revision?: string
+    editSeq: number; dirty?: boolean; conflict?: boolean; error?: string
+  }
+  geometry?: {
+    windowId: string; documentId: string; x: number; y: number; width: number; height: number; maximized?: boolean
+  }
+  error?: string
+}
+
+const editorWindowTopics: EditorWindowEvent['topic'][] = [
+  'editorwindow.change', 'editorwindow.snapshot', 'editorwindow.history', 'editorwindow.save',
+  'editorwindow.inputstate', 'editorwindow.geometry', 'editorwindow.closed',
+]
+
+function optionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === 'string'
+}
+
+export function onEditorWindow(callback: (event: EditorWindowEvent) => void): () => void {
+  if (!('runtime' in window)) return () => {}
+  const subscriptions = editorWindowTopics.map(topic =>
+    EventsOn(topic, (value: unknown) => {
+      if (!record(value) || value.topic !== topic || typeof value.sessionId !== 'string' ||
+        typeof value.windowId !== 'string' || typeof value.documentId !== 'string' ||
+        !optionalString(value.fileId) || !optionalString(value.path) || !optionalString(value.actionId) ||
+        !optionalString(value.error)) return
+      const event: EditorWindowEvent = {
+        topic, sessionId: value.sessionId, windowId: value.windowId, documentId: value.documentId,
+        fileId: value.fileId, path: value.path, actionId: value.actionId, error: value.error,
+      }
+      if (topic === 'editorwindow.change') {
+        if (!record(value.change) || value.change.windowId !== value.windowId ||
+          value.change.documentId !== value.documentId || typeof value.change.actionId !== 'string' ||
+          typeof value.change.editSeq !== 'number' || !Number.isSafeInteger(value.change.editSeq) ||
+          value.change.editSeq < 0 || !Array.isArray(value.change.changes)) return
+        const changes: { from: number; to: number; text: string }[] = []
+        for (const span of value.change.changes) {
+          if (!record(span) || typeof span.from !== 'number' || typeof span.to !== 'number' ||
+            !Number.isSafeInteger(span.from) || !Number.isSafeInteger(span.to) || span.from < 0 ||
+            span.to < span.from || typeof span.text !== 'string') return
+          changes.push({ from: span.from, to: span.to, text: span.text })
+        }
+        event.change = {
+          windowId: value.change.windowId, documentId: value.change.documentId,
+          actionId: value.change.actionId, editSeq: value.change.editSeq, changes,
+        }
+      } else if (topic === 'editorwindow.snapshot') {
+        if (!record(value.snapshotRequest) || value.snapshotRequest.windowId !== value.windowId ||
+          value.snapshotRequest.documentId !== value.documentId ||
+          !optionalString(value.snapshotRequest.actionId) ||
+          typeof value.snapshotRequest.afterSeq !== 'number' || !Number.isSafeInteger(value.snapshotRequest.afterSeq)) return
+        event.snapshotRequest = {
+          windowId: value.snapshotRequest.windowId, documentId: value.snapshotRequest.documentId,
+          actionId: value.snapshotRequest.actionId, afterSeq: value.snapshotRequest.afterSeq,
+        }
+      } else if (topic === 'editorwindow.history') {
+        if (!record(value.history) || value.history.windowId !== value.windowId ||
+          value.history.documentId !== value.documentId || typeof value.history.actionId !== 'string' ||
+          (value.history.direction !== 'undo' && value.history.direction !== 'redo')) return
+        event.direction = value.history.direction
+        event.history = {
+          windowId: value.history.windowId, documentId: value.history.documentId,
+          actionId: value.history.actionId, direction: value.history.direction,
+        }
+      } else if (topic === 'editorwindow.save') {
+        if (!record(value.saveRequest) || value.saveRequest.windowId !== value.windowId ||
+          value.saveRequest.documentId !== value.documentId || typeof value.saveRequest.actionId !== 'string') return
+        event.saveRequest = {
+          windowId: value.saveRequest.windowId, documentId: value.saveRequest.documentId,
+          actionId: value.saveRequest.actionId,
+        }
+      } else if (topic === 'editorwindow.geometry') {
+        const geometry = value.geometry
+        if (!record(geometry) || geometry.windowId !== value.windowId || geometry.documentId !== value.documentId ||
+          !['x', 'y', 'width', 'height'].every(key =>
+            typeof geometry[key] === 'number' && Number.isSafeInteger(geometry[key]) && Math.abs(geometry[key]) <= 32768) ||
+          (geometry.maximized !== undefined && typeof geometry.maximized !== 'boolean')) return
+        event.geometry = {
+          windowId: geometry.windowId, documentId: geometry.documentId,
+          x: geometry.x as number, y: geometry.y as number,
+          width: geometry.width as number, height: geometry.height as number,
+          maximized: geometry.maximized === true,
+        }
+      } else if (topic === 'editorwindow.inputstate') {
+        const state = value.inputState
+        if (!record(state) || state.windowId !== value.windowId || state.documentId !== value.documentId ||
+          typeof state.actionId !== 'string' || state.actionId.length === 0 ||
+          typeof state.editSeq !== 'number' || !Number.isSafeInteger(state.editSeq) || state.editSeq < 0 ||
+          !optionalString(state.revision) || !optionalString(state.error) ||
+          (state.dirty !== undefined && typeof state.dirty !== 'boolean') ||
+          (state.conflict !== undefined && typeof state.conflict !== 'boolean')) return
+        event.inputState = {
+          windowId: state.windowId, documentId: state.documentId, actionId: state.actionId,
+          revision: state.revision, editSeq: state.editSeq,
+          dirty: state.dirty === true, conflict: state.conflict === true, error: state.error,
+        }
+      }
+      callback(event)
+    }),
+  )
+  return () => subscriptions.forEach(unsubscribe => unsubscribe())
 }
 
 export interface AnswerEvent {

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { undo } from '@codemirror/commands'
+import type { EditorView } from '@codemirror/view'
 import { bindings } from '../src/bridge'
 import { app, vault } from '../wailsjs/go/models'
 import { useWorkspace, type Tab } from '../src/features/workspace/store'
@@ -136,8 +138,167 @@ describe('Автосохранение вкладок', () => {
     expect(mocked.SaveFile).not.toHaveBeenCalled()
   })
 
+  it('явное сохранение записывает документ один раз и отменяет ожидающий черновик', async () => {
+    const store = useWorkspace()
+    const tab = await openTab('Заметка.md')
+    await edit(store, tab, ' правка')
+    expect(await store.save(tab)).toBe(true)
+    expect(mocked.SaveFile).toHaveBeenCalledTimes(1)
+    expect(mocked.SaveFile).toHaveBeenLastCalledWith(expect.objectContaining({ auto: false, text: 'текст правка' }))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mocked.SaveFile).toHaveBeenCalledTimes(1)
+    expect(mocked.PutDraft).not.toHaveBeenCalled()
+  })
+
+  it('черновик записывается после паузы ввода', async () => {
+    const store = useWorkspace()
+    const tab = await openTab('Заметка.md')
+    await edit(store, tab, ' черновик')
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(mocked.PutDraft).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocked.PutDraft).toHaveBeenCalledWith(expect.objectContaining({ text: 'текст черновик', editSeq: tab.editSeq }))
+  })
+
+  it('незавершённая ячейка блокирует явное и автоматическое сохранение', async () => {
+    const store = useWorkspace()
+    const tab = await openTab('Заметка.md')
+    await edit(store, tab, ' правка')
+    tab.pendingCell = {
+      table: { from: 0, to: 0, source: '', rows: [], alignment: [] },
+      row: 0, column: 0, value: 'не подтверждено', composing: false,
+    }
+    expect(await store.save(tab)).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mocked.SaveFile).not.toHaveBeenCalled()
+    expect(tab.dirty).toBe(true)
+  })
+
   afterEach(() => {
     vi.useRealTimers()
+  })
+})
+
+describe('Общий документ и несколько представлений', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+    const store = useWorkspace()
+    store.active = session()
+    store.applyAutoSaveSettings({ enabled: true, delaySeconds: 2 })
+    mocked.SaveFile.mockImplementation(async (request: { editSeq: number; text: string }) => ({
+      value: { fileId: 'f1', revision: 'sha256:' + 'b'.repeat(64), editSeq: request.editSeq, indexState: 'pendingRescan' },
+    }))
+    mocked.PutDraft.mockResolvedValue({ value: {} })
+    mocked.RefreshFile.mockResolvedValue({
+      value: { ...doc('f1', 'Заметка.md', 'внешний текст'), revision: 'sha256:' + 'c'.repeat(64) },
+    })
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  function insert(store: ReturnType<typeof useWorkspace>, tab: Tab, position: number, text: string) {
+    const current = store.state(tab)!
+    const transaction = current.update({
+      changes: { from: position, insert: text },
+      selection: { anchor: position + text.length },
+    })
+    store.updateEditor(tab, transaction.state, true, [transaction.changes])
+  }
+
+  function moveSelection(store: ReturnType<typeof useWorkspace>, tab: Tab, head: number, anchor = head) {
+    const current = store.state(tab)!
+    store.updateEditor(tab, current.update({ selection: { anchor, head } }).state, false)
+  }
+
+  it('делит текст, историю, конфликт и один таймер при независимых выделениях', async () => {
+    const store = useWorkspace()
+    const first = await openTab('Заметка.md')
+    const second = store.openView(first)!
+    expect(second.key).not.toBe(first.key)
+    expect(second.docKey).toBe(first.docKey)
+    expect(store.tabs).toHaveLength(2)
+
+    moveSelection(store, first, 2)
+    moveSelection(store, second, 4, 1)
+    expect(store.state(first)!.selection.main.head).toBe(2)
+    expect(store.state(second)!.selection.main.head).toBe(4)
+    expect(store.state(second)!.selection.main.anchor).toBe(1)
+
+    insert(store, first, 5, ' А')
+    expect(store.text(first)).toBe('текст А')
+    expect(store.text(second)).toBe('текст А')
+    expect(store.state(second)!.selection.main.head).toBe(4)
+    expect(store.state(first)!.selection.main.head).toBe(7)
+
+    // History is shared: undo issued from the second view reverts the edit made in the first.
+    const adapter = {
+      get state() { return store.state(second)! },
+      dispatch(transaction: {
+        state: NonNullable<ReturnType<typeof store.state>>
+        docChanged: boolean
+        changes: { mapPos(position: number, assoc?: number): number }
+      }) {
+        store.updateEditor(second, transaction.state, transaction.docChanged,
+          transaction.docChanged ? [transaction.changes] : undefined)
+      },
+    }
+    expect(undo(adapter as unknown as EditorView)).toBe(true)
+    expect(store.text(first)).toBe('текст')
+    expect(store.text(second)).toBe('текст')
+
+    // One draft timer and one autosave timer per document, even with two views.
+    insert(store, second, 5, ' Б')
+    insert(store, first, 7, ' В')
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(mocked.PutDraft).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocked.PutDraft).toHaveBeenCalledTimes(1)
+    expect(mocked.PutDraft).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'текст Б В' }))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mocked.SaveFile).toHaveBeenCalledTimes(1)
+
+    // A disk conflict belongs to the document and is visible from both views.
+    insert(store, first, 0, 'X')
+    await store.checkDisk()
+    expect(first.disk?.text).toBe('внешний текст')
+    expect(second.disk?.text).toBe('внешний текст')
+    expect(store.tabStatus(first)).toBe('external')
+    expect(store.tabStatus(second)).toBe('external')
+  })
+
+  it('сохраняет целевую область при завершении запроса после смены фокуса', async () => {
+    const store = useWorkspace()
+    const first = await openTab('Заметка.md', 'f1')
+    const secondArea = store.openAreaWithView(first)!
+    expect(store.focusedAreaId).toBe(secondArea.id)
+    store.focusArea('main')
+    expect(store.current?.key).toBe(first.key)
+
+    mocked.ReadFile.mockResolvedValueOnce({ value: doc('f2', 'Вторая.md', 'вторая') })
+    const opened = await store.openFileInArea('f2', secondArea.id)
+    expect(opened).toBeDefined()
+    expect(opened!.areaId).toBe(secondArea.id)
+    expect(store.areas.find(area => area.id === secondArea.id)?.activeKey).toBe(opened!.key)
+    expect(store.focusedAreaId).toBe('main')
+    expect(store.current?.key).toBe(first.key)
+    expect(store.tabs.find(tab => tab.key === opened!.key)?.path).toBe('Вторая.md')
+    expect(store.documentOf(opened!)).not.toBe(store.documentOf(first))
+  })
+
+  it('блокирует запись при незавершённой ячейке в другом представлении', async () => {
+    const store = useWorkspace()
+    const first = await openTab('Заметка.md')
+    const second = store.openView(first)!
+    insert(store, first, 0, 'X')
+    second.pendingCell = {
+      table: { from: 0, to: 0, source: '', rows: [], alignment: [] },
+      row: 0, column: 0, value: 'ввод', composing: false,
+    }
+    expect(await store.save(first)).toBe(false)
+    expect(mocked.SaveFile).not.toHaveBeenCalled()
+    second.pendingCell = undefined
+    expect(await store.save(first)).toBe(true)
   })
 })
 

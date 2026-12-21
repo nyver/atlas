@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "engine": "atlas-spell",
+  "engineVersion": "1.0.0",
+  "dictionaries": [
+    {
+      "language": "ru",
+      "name": "Atlas Russian Core",
+      "version": "2026.12.1",
+      "license": "MIT (Atlas project word list)",
+      "file": "ru.txt",
+      "sha256": "52fb8be6408b89f1e3942da2ecd1dfa8fdb6271938241fccad1cabf763419d40",
+      "words": 872,
+      "normalization": "Unicode NFC, lowercase, ё to е"
+    },
+    {
+      "language": "en",
+      "name": "Atlas English Core",
+      "version": "2026.12.1",
+      "license": "MIT (Atlas project word list)",
+      "file": "en.txt",
+      "sha256": "8f151c4ff3922eb42700ccb396e0e954d3d7db29e38bd50ae01afc8b30548359",
+      "words": 626,
+      "normalization": "Unicode NFC, lowercase"
+    }
+  ]
+}

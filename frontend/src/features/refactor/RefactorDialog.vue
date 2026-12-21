@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useRefactor, type RefactorFileView } from './store'
+import { useWorkspace } from '../workspace/store'
 import CommitDiff from '../git/CommitDiff.vue'
 
 const props = withDefaults(defineProps<{
@@ -19,6 +20,7 @@ const emit = defineEmits<{
 }>()
 
 const refactor = useRefactor()
+const workspace = useWorkspace()
 const dialog = useTemplateRef<HTMLDialogElement>('dialog')
 const fileList = useTemplateRef<HTMLUListElement>('fileList')
 const selectedPath = ref('')
@@ -26,14 +28,48 @@ const excluded = ref(new Set<string>())
 const returnFocus = ref<HTMLElement>()
 let mounted = false
 
-const files = computed<RefactorFileView[]>(() => refactor.plan?.files ?? [])
+const planIssues = computed(() => refactor.plan?.issues ?? [])
+const createdFile = computed<RefactorFileView | undefined>(() => {
+  const create = refactor.plan?.create
+  if (!create) return undefined
+  return {
+    path: create.path, revision: create.revision ?? '', state: create.state,
+    reason: create.reason, editCount: 1,
+  }
+})
+const files = computed<RefactorFileView[]>(() => {
+  const list = [...(refactor.plan?.files ?? [])]
+  if (createdFile.value) list.unshift(createdFile.value)
+  return list
+})
+const operation = computed(() => refactor.plan?.operation ?? '')
+const indivisible = computed(() => operation.value === 'extract' || operation.value === 'merge')
 const selectedFile = computed(() => files.value.find(file => file.path === selectedPath.value))
-const unavailableBlocking = computed(() => files.value.filter(file => file.state !== 'ready' && !excluded.value.has(file.path)))
+const unavailableBlocking = computed(() => files.value.filter(file => file.state !== 'ready' && !isExcluded(file.path)))
 const canConfirm = computed(() => {
   if (props.working || refactor.status === 'applying' || unavailableBlocking.value.length > 0) return false
+  if (planIssues.value.length > 0) return false
+  if (createdFile.value && createdFile.value.state !== 'ready') return false
   if (props.delegate && files.value.length === 0) return true
-  return files.value.some(file => file.state === 'ready' && !excluded.value.has(file.path))
+  if (indivisible.value) {
+    if (createdFile.value) return createdFile.value.state === 'ready'
+    return files.value.some(file => file.state === 'ready')
+  }
+  return files.value.some(file => file.state === 'ready' && !isExcluded(file.path) && !isCreate(file.path))
 })
+
+function isCreate(path: string): boolean {
+  return !!refactor.plan?.create && refactor.plan.create.path === path
+}
+
+function isExcluded(path: string): boolean {
+  if (isCreate(path) || indivisible.value) return false
+  return excluded.value.has(path)
+}
+
+function canExclude(path: string): boolean {
+  return !isCreate(path) && !indivisible.value
+}
 const busy = computed(() => props.working || refactor.status === 'applying')
 const conflictReport = computed(() => refactor.status === 'conflict' ? refactor.report : undefined)
 const resultReport = computed(() => refactor.status === 'result' ? refactor.report : undefined)
@@ -57,6 +93,9 @@ const reasonLabels: Record<string, string> = {
   conflict: 'файл изменился', ambiguous: 'неоднозначная ссылка', unsupported: 'формат не поддерживается',
   oversized: 'файл слишком велик', normalize: 'смешаны окончания строк', excluded: 'исключён',
   unchanged: 'без изменений', before_resume: 'пропущен до продолжения',
+  invalid_selection: 'некорректное выделение', yaml_selection: 'выделение затрагивает YAML',
+  incomplete_link: 'выделение разрывает ссылку', unresolved_link: 'цель ссылки не найдена',
+  target_conflict: 'назначение уже занято', write_error: 'ошибка записи', cancelled: 'отменено',
 }
 
 function reasonLabel(reason?: string) {
@@ -70,14 +109,23 @@ function reportStateLabel(report: { state?: string }) {
 }
 
 function excludedPaths(): string[] {
-  return files.value.filter(file => excluded.value.has(file.path)).map(file => file.path)
+  if (indivisible.value) return []
+  return files.value.filter(file => canExclude(file.path) && excluded.value.has(file.path)).map(file => file.path)
 }
 
 function toggleExcluded(path: string) {
+  if (!canExclude(path)) return
   const next = new Set(excluded.value)
   if (next.has(path)) next.delete(path)
   else next.add(path)
   excluded.value = next
+}
+
+async function syncWorkspace() {
+  const report = refactor.report
+  if (!report) return
+  const paths = [...(report.applied ?? []), ...(report.rolledBack ?? []), report.created ?? ''].filter(Boolean)
+  if (paths.length) await workspace.refreshAfterRefactor(paths)
 }
 
 async function selectFile(path: string) {
@@ -126,17 +174,20 @@ async function confirm() {
     emit('confirm', excludedPaths())
     return
   }
-  await refactor.apply(props.sessionId, excludedPaths())
+  const ok = await refactor.apply(props.sessionId, excludedPaths())
+  if (ok) await syncWorkspace()
 }
 
 async function rollback() {
   if (busy.value) return
-  await refactor.rollback(props.sessionId)
+  const ok = await refactor.rollback(props.sessionId)
+  if (ok) await syncWorkspace()
 }
 
 async function resume() {
   if (busy.value) return
-  await refactor.resume(props.sessionId, resumePath.value, excludedPaths())
+  const ok = await refactor.resume(props.sessionId, resumePath.value, excludedPaths())
+  if (ok) await syncWorkspace()
 }
 
 function focusFirst() {
@@ -209,6 +260,11 @@ watch(() => props.open, async open => {
         Файлов: {{ refactor.plan.fileCount }} · Правок: {{ refactor.plan.editCount }}
         <template v-if="refactor.plan.unavailableCount"> · Недоступно: {{ refactor.plan.unavailableCount }}</template>
       </p>
+      <ul v-if="planIssues.length" class="refactor-issues message error" role="alert">
+        <li v-for="(issue, index) in planIssues" :key="index">
+          {{ issue.sourcePath }}:{{ issue.line }} · {{ issue.raw }} — {{ issue.message }}
+        </li>
+      </ul>
 
       <template v-if="conflictReport">
         <div class="refactor-conflict" role="alert">
@@ -253,7 +309,7 @@ watch(() => props.open, async open => {
         <div v-else class="refactor-layout">
           <ul ref="fileList" class="refactor-files" role="listbox" aria-label="Файлы плана">
             <li v-for="(file, index) in files" :key="file.path" class="refactor-file">
-              <label class="refactor-exclude">
+              <label v-if="canExclude(file.path)" class="refactor-exclude">
                 <input
                   type="checkbox" :checked="excluded.has(file.path)" :disabled="busy"
                   :aria-label="'Исключить ' + file.path"
@@ -267,7 +323,7 @@ watch(() => props.open, async open => {
               >
                 <span class="refactor-file-path">{{ file.path }}</span>
                 <span class="refactor-file-meta" :class="'state-' + file.state">
-                  {{ stateLabels[file.state] ?? file.state }}<template v-if="file.reason"> · {{ reasonLabel(file.reason) }}</template>
+                  {{ isCreate(file.path) ? 'Новый файл · ' : '' }}{{ stateLabels[file.state] ?? file.state }}<template v-if="file.reason"> · {{ reasonLabel(file.reason) }}</template>
                   · правок: {{ file.editCount }}
                 </span>
               </button>

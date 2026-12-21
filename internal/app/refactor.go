@@ -22,14 +22,25 @@ type RefactorFileView struct {
 	EditCount int    `json:"editCount"`
 }
 
+type RefactorCreateView struct {
+	Path     string `json:"path"`
+	Content  string `json:"content"`
+	Revision string `json:"revision,omitempty"`
+	State    string `json:"state"`
+	Reason   string `json:"reason,omitempty"`
+}
+
 type RefactorPlanView struct {
-	PlanID           string             `json:"planId"`
-	Operation        string             `json:"operation"`
-	Files            []RefactorFileView `json:"files"`
-	FileCount        int                `json:"fileCount"`
-	ReadyCount       int                `json:"readyCount"`
-	UnavailableCount int                `json:"unavailableCount"`
-	EditCount        int                `json:"editCount"`
+	PlanID           string                `json:"planId"`
+	Operation        string                `json:"operation"`
+	Files            []RefactorFileView    `json:"files"`
+	Create           *RefactorCreateView   `json:"create,omitempty"`
+	Issues           []vault.RefactorIssue `json:"issues,omitempty"`
+	TargetDir        string                `json:"targetDir,omitempty"`
+	FileCount        int                   `json:"fileCount"`
+	ReadyCount       int                   `json:"readyCount"`
+	UnavailableCount int                   `json:"unavailableCount"`
+	EditCount        int                   `json:"editCount"`
 }
 
 type RefactorFix struct {
@@ -43,23 +54,26 @@ type RefactorFix struct {
 
 type RefactorPreviewRequest struct {
 	SessionRef
-	Operation   string        `json:"operation"`
-	Pattern     string        `json:"pattern,omitempty"`
-	Replacement string        `json:"replacement,omitempty"`
-	OldTag      string        `json:"oldTag,omitempty"`
-	NewTag      string        `json:"newTag,omitempty"`
-	Path        string        `json:"path,omitempty"`
-	HeadingLine int           `json:"headingLine,omitempty"`
-	OldHeading  string        `json:"oldHeading,omitempty"`
-	NewHeading  string        `json:"newHeading,omitempty"`
-	Paths       []string      `json:"paths,omitempty"`
-	Property    string        `json:"property,omitempty"`
-	Value       string        `json:"value,omitempty"`
-	Remove      bool          `json:"remove,omitempty"`
-	Fixes       []RefactorFix `json:"fixes,omitempty"`
-	NodeID      string        `json:"nodeId,omitempty"`
-	TargetDirID string        `json:"targetDirId,omitempty"`
-	Name        string        `json:"name,omitempty"`
+	Operation   string              `json:"operation"`
+	Pattern     string              `json:"pattern,omitempty"`
+	Replacement string              `json:"replacement,omitempty"`
+	OldTag      string              `json:"oldTag,omitempty"`
+	NewTag      string              `json:"newTag,omitempty"`
+	Path        string              `json:"path,omitempty"`
+	HeadingLine int                 `json:"headingLine,omitempty"`
+	OldHeading  string              `json:"oldHeading,omitempty"`
+	NewHeading  string              `json:"newHeading,omitempty"`
+	Paths       []string            `json:"paths,omitempty"`
+	Property    string              `json:"property,omitempty"`
+	Value       string              `json:"value,omitempty"`
+	Remove      bool                `json:"remove,omitempty"`
+	Fixes       []RefactorFix       `json:"fixes,omitempty"`
+	NodeID      string              `json:"nodeId,omitempty"`
+	TargetDirID string              `json:"targetDirId,omitempty"`
+	Name        string              `json:"name,omitempty"`
+	Start       int                 `json:"start,omitempty"`
+	End         int                 `json:"end,omitempty"`
+	Sources     []vault.MergeSource `json:"sources,omitempty"`
 }
 
 type RefactorDiffRequest struct {
@@ -96,13 +110,28 @@ func (a *App) ensureRefactorPlans(s *active) map[string]*refactorPlanEntry {
 }
 
 func refactorPlanView(planID string, plan *vault.RefactorPlan) RefactorPlanView {
-	view := RefactorPlanView{PlanID: planID, Operation: plan.Operation, Files: make([]RefactorFileView, 0, len(plan.Files))}
+	view := RefactorPlanView{PlanID: planID, Operation: plan.Operation, Files: make([]RefactorFileView, 0, len(plan.Files)),
+		Issues: plan.Issues, TargetDir: plan.TargetDir}
+	if view.Issues == nil {
+		view.Issues = []vault.RefactorIssue{}
+	}
 	for _, file := range plan.Files {
 		view.Files = append(view.Files, RefactorFileView{Path: file.Path, Revision: file.Revision,
 			State: file.State, Reason: file.Reason, EditCount: file.EditCount})
 		view.FileCount++
 		view.EditCount += file.EditCount
 		if file.State == vault.RefactorReady {
+			view.ReadyCount++
+		} else {
+			view.UnavailableCount++
+		}
+	}
+	if plan.Create != nil {
+		view.Create = &RefactorCreateView{Path: plan.Create.Path, Content: plan.Create.Content,
+			Revision: plan.Create.Revision, State: plan.Create.State, Reason: plan.Create.Reason}
+		view.FileCount++
+		view.EditCount++
+		if plan.Create.State == vault.RefactorReady {
 			view.ReadyCount++
 		} else {
 			view.UnavailableCount++
@@ -117,6 +146,8 @@ func (a *App) RefactorPreview(req RefactorPreviewRequest) Result[RefactorPlanVie
 		if len(plans) >= 64 {
 			return RefactorPlanView{}, vault.ErrRefactorPlan
 		}
+		// The long-running plan identifier exists before any filesystem scan.
+		planID := uuid.NewString()
 		planCtx, cancel := context.WithCancel(s.ctx)
 		fixes := make([]vault.BrokenLinkFix, 0, len(req.Fixes))
 		for _, fix := range req.Fixes {
@@ -124,17 +155,17 @@ func (a *App) RefactorPreview(req RefactorPreviewRequest) Result[RefactorPlanVie
 				Wiki: fix.Wiki, Relation: fix.Relation, NewTarget: fix.NewTarget})
 		}
 		plan, err := s.vault.PreviewRefactor(planCtx, vault.RefactorRequest{
-			Operation: req.Operation, Pattern: req.Pattern, Replacement: req.Replacement,
+			Operation: req.Operation, PlanID: planID, Pattern: req.Pattern, Replacement: req.Replacement,
 			OldTag: req.OldTag, NewTag: req.NewTag, Path: req.Path, HeadingLine: req.HeadingLine,
 			OldHeading: req.OldHeading, NewHeading: req.NewHeading, Paths: req.Paths,
 			Property: req.Property, Value: req.Value, Remove: req.Remove, Fixes: fixes,
 			NodeID: req.NodeID, TargetDirID: req.TargetDirID, Name: req.Name,
+			Start: req.Start, End: req.End, Sources: req.Sources,
 		})
 		if err != nil {
 			cancel()
 			return RefactorPlanView{}, err
 		}
-		planID := uuid.NewString()
 		plan.ID = planID
 		plans[planID] = &refactorPlanEntry{plan: plan, ctx: planCtx, cancel: cancel, sessionID: s.id}
 		return refactorPlanView(planID, plan), nil

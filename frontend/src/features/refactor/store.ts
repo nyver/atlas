@@ -12,14 +12,39 @@ export interface RefactorFileView {
   editCount: number
 }
 
+export interface RefactorCreateView {
+  path: string
+  content: string
+  revision?: string
+  state: string
+  reason?: string
+}
+
+export interface RefactorIssueView {
+  sourcePath: string
+  line: number
+  raw: string
+  message: string
+  reason: string
+}
+
 export interface RefactorPlanView {
   planId: string
   operation: string
   files: RefactorFileView[]
+  create?: RefactorCreateView
+  issues?: RefactorIssueView[]
+  targetDir?: string
   fileCount: number
   readyCount: number
   unavailableCount: number
   editCount: number
+}
+
+export interface RefactorSourceInput {
+  nodeId?: string
+  path?: string
+  revision?: string
 }
 
 export interface RefactorFixInput {
@@ -49,6 +74,9 @@ export interface RefactorPreviewInput {
   nodeId?: string
   targetDirId?: string
   name?: string
+  start?: number
+  end?: number
+  sources?: RefactorSourceInput[]
 }
 
 export interface RefactorDiffView {
@@ -71,6 +99,7 @@ export interface RefactorReportView {
   operation: string
   state: string
   applied: string[]
+  created?: string
   skipped: RefactorSkippedView[]
   failed?: RefactorSkippedView
   rolledBack: string[]
@@ -103,7 +132,25 @@ function asPlanView(value: unknown): RefactorPlanView | undefined {
   }
   if (!['fileCount', 'readyCount', 'unavailableCount', 'editCount'].every(key =>
     typeof value[key] === 'number' && Number.isSafeInteger(value[key]))) return
-  return { ...(value as unknown as RefactorPlanView), files }
+  const view = { ...(value as unknown as RefactorPlanView), files }
+  if (view.create !== undefined) {
+    const create = value.create
+    if (!record(create) || typeof create.path !== 'string' || typeof create.content !== 'string' ||
+      typeof create.state !== 'string') return
+    if (create.reason !== undefined && typeof create.reason !== 'string') return
+    view.create = create as unknown as RefactorCreateView
+  }
+  if (view.issues !== undefined) {
+    if (!Array.isArray(value.issues)) return
+    const issues: RefactorIssueView[] = []
+    for (const item of value.issues) {
+      if (!record(item) || typeof item.sourcePath !== 'string' || typeof item.line !== 'number' ||
+        typeof item.raw !== 'string' || typeof item.message !== 'string' || typeof item.reason !== 'string') return
+      issues.push(item as unknown as RefactorIssueView)
+    }
+    view.issues = issues
+  }
+  return view
 }
 
 function asDiffPage(value: unknown): RefactorDiffView | undefined {

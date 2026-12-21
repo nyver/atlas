@@ -38,6 +38,16 @@ const (
 	ReasonExcluded     = "excluded"
 	ReasonUnchanged    = "unchanged"
 	ReasonBeforeResume = "before_resume"
+	ReasonSelection    = "invalid_selection"
+	ReasonYAML         = "yaml_selection"
+	ReasonIncomplete   = "incomplete_link"
+	ReasonUnresolved   = "unresolved_link"
+	ReasonTarget       = "target_conflict"
+)
+
+var (
+	ErrSelection = errors.New("invalid selection")
+	ErrYAML      = errors.New("selection intersects front matter")
 )
 
 // RefactorEdit replaces one normalized-text range. Old must match the bytes
@@ -58,17 +68,47 @@ type RefactorFile struct {
 	Edits     []RefactorEdit `json:"edits,omitempty"`
 }
 
-type RefactorPlan struct {
-	ID        string         `json:"id"`
-	Operation string         `json:"operation"`
-	Files     []RefactorFile `json:"files"`
+type RefactorCreate struct {
+	Path     string `json:"path"`
+	Content  string `json:"content,omitempty"`
+	Revision string `json:"revision,omitempty"`
+	State    string `json:"state"`
+	Reason   string `json:"reason,omitempty"`
+}
 
-	replan       func(path string, raw []byte, doc Document) ([]RefactorEdit, error)
-	applied      map[string]appliedRefactorFile
-	completed    bool
-	recorded     bool
-	keepPartial  bool
-	failedReason string
+type RefactorIssue struct {
+	SourcePath string `json:"sourcePath"`
+	Line       int    `json:"line"`
+	Raw        string `json:"raw"`
+	Message    string `json:"message"`
+	Reason     string `json:"reason"`
+}
+
+type RefactorDependency struct {
+	Path     string `json:"path"`
+	Kind     string `json:"kind"`
+	Revision string `json:"revision"`
+}
+
+type RefactorPlan struct {
+	ID           string               `json:"id"`
+	Operation    string               `json:"operation"`
+	Files        []RefactorFile       `json:"files"`
+	Create       *RefactorCreate      `json:"create,omitempty"`
+	Issues       []RefactorIssue      `json:"issues,omitempty"`
+	Dependencies []RefactorDependency `json:"dependencies,omitempty"`
+	TargetDirID  string               `json:"targetDirId,omitempty"`
+	TargetDir    string               `json:"targetDir,omitempty"`
+
+	replan         func(path string, raw []byte, doc Document) ([]RefactorEdit, error)
+	applied        map[string]appliedRefactorFile
+	appliedCreate  bool
+	createInfo     platform.Info
+	targetIdentity string
+	completed      bool
+	recorded       bool
+	keepPartial    bool
+	failedReason   string
 }
 
 type appliedRefactorFile struct {
@@ -90,6 +130,7 @@ type RefactorReport struct {
 	Operation  string          `json:"operation"`
 	State      string          `json:"state"`
 	Applied    []string        `json:"applied"`
+	Created    string          `json:"created,omitempty"`
 	Skipped    []SkippedSource `json:"skipped"`
 	Failed     *SkippedSource  `json:"failed,omitempty"`
 	RolledBack []string        `json:"rolledBack"`
@@ -342,6 +383,12 @@ func (w *Workspace) ApplyPlan(ctx context.Context, plan *RefactorPlan, opts Refa
 	if plan.completed {
 		return report, nil
 	}
+	if planHasBlockingIssue(plan) {
+		return report, ErrRefactorPlan
+	}
+	if plan.Create != nil && len(opts.Exclude) > 0 {
+		return report, ErrRefactorPlan
+	}
 	excluded := excludedSet(opts.Exclude)
 	previous := make(map[string]struct{}, len(plan.applied))
 	for key := range plan.applied {
@@ -349,6 +396,66 @@ func (w *Workspace) ApplyPlan(ctx context.Context, plan *RefactorPlan, opts Refa
 	}
 	var failure *SkippedSource
 	var failureErr error
+	if plan.Create != nil {
+		if err := ctx.Err(); err != nil {
+			return report, err
+		}
+		if err := w.verifyReadOnlyDependencies(ctx, plan); err != nil {
+			report.Failed = &SkippedSource{Path: plan.Create.Path, Reason: ReasonConflict}
+			report.State = "rolled_back"
+			return report, err
+		}
+		dirNode, dir, info, err := w.verifyPlanDependencies(ctx, plan)
+		_ = dirNode
+		if dir != nil {
+			dir.Close()
+		}
+		if err != nil || info.ID != plan.targetIdentity {
+			report.Failed = &SkippedSource{Path: plan.Create.Path, Reason: reasonForReadError(err)}
+			report.State = "rolled_back"
+			if err == nil {
+				err = ErrStaleNode
+			}
+			return report, err
+		}
+		if err := w.createRecoveryRecord(plan); err != nil {
+			report.Failed = &SkippedSource{Path: plan.Create.Path, Reason: "write_error"}
+			report.State = "rolled_back"
+			return report, err
+		}
+		failure, failureErr = w.applyCreateStep(ctx, plan, &report)
+		if failureErr != nil {
+			if opts.KeepPartial {
+				report.Failed = failure
+				report.State = "partial"
+				plan.failedReason = failure.Reason
+				return report, nil
+			}
+			rolled, rollbackErr := w.rollbackPlanFiles(ctx, plan, &report)
+			report.RolledBack = append(report.RolledBack, rolled...)
+			if createRollbackErr := w.rollbackCreated(ctx, plan); createRollbackErr != nil {
+				rollbackErr = errors.Join(rollbackErr, createRollbackErr)
+			} else if plan.Create != nil && !plan.appliedCreate {
+				report.RolledBack = append(report.RolledBack, plan.Create.Path)
+			}
+			report.State = "rolled_back"
+			if rollbackErr != nil {
+				return report, errors.Join(fmt.Errorf("%w: %s: %w", ErrRefactorFailed, failure.Path, failureErr), rollbackErr)
+			}
+			w.removeRefactorRecovery(plan.ID)
+			return report, fmt.Errorf("%w: %s: %w", ErrRefactorFailed, failure.Path, failureErr)
+		}
+		if failure != nil && plan.appliedCreate && opts.KeepPartial {
+			// The create step reached disk but its confirmation was interrupted.
+			w.updateRefactorRecovery(plan)
+			report.Failed = failure
+			report.State = "partial"
+			return report, nil
+		}
+		if failure == nil {
+			w.updateRefactorRecovery(plan)
+		}
+	}
 	for index := range plan.Files {
 		file := &plan.Files[index]
 		key := strings.ToLower(file.Path)
@@ -391,6 +498,9 @@ func (w *Workspace) ApplyPlan(ctx context.Context, plan *RefactorPlan, opts Refa
 		if applied != nil {
 			plan.applied[key] = *applied
 			report.Applied = append(report.Applied, file.Path)
+			if plan.Create != nil {
+				w.updateRefactorRecovery(plan)
+			}
 		} else {
 			report.Skipped = append(report.Skipped, SkippedSource{Path: file.Path, Reason: ReasonUnchanged})
 		}
@@ -404,10 +514,16 @@ func (w *Workspace) ApplyPlan(ctx context.Context, plan *RefactorPlan, opts Refa
 		}
 		rolled, rollbackErr := w.rollbackPlanFiles(ctx, plan, &report)
 		report.RolledBack = append(report.RolledBack, rolled...)
+		if createErr := w.rollbackCreated(ctx, plan); createErr != nil {
+			rollbackErr = errors.Join(rollbackErr, createErr)
+		} else if plan.Create != nil && !plan.appliedCreate {
+			report.RolledBack = append(report.RolledBack, plan.Create.Path)
+		}
 		report.State = "rolled_back"
 		if rollbackErr != nil {
 			return report, errors.Join(fmt.Errorf("%w: %s: %w", ErrRefactorFailed, failure.Path, failureErr), rollbackErr)
 		}
+		w.removeRefactorRecovery(plan.ID)
 		return report, fmt.Errorf("%w: %s: %w", ErrRefactorFailed, failure.Path, failureErr)
 	}
 	if err := w.finishRefactorPlan(plan, opts, &report); err != nil {
@@ -476,7 +592,8 @@ func (w *Workspace) rollbackOne(applied appliedRefactorFile) error {
 }
 
 func (w *Workspace) finishRefactorPlan(plan *RefactorPlan, opts RefactorOptions, report *RefactorReport) error {
-	if opts.Record && !plan.recorded && len(plan.applied) > 0 {
+	hasCreate := plan.Create != nil && plan.appliedCreate
+	if opts.Record && !plan.recorded && (len(plan.applied) > 0 || hasCreate) {
 		files := make([]string, 0, len(plan.applied))
 		for _, file := range plan.Files {
 			if _, ok := plan.applied[strings.ToLower(file.Path)]; ok {
@@ -493,10 +610,18 @@ func (w *Workspace) finishRefactorPlan(plan *RefactorPlan, opts RefactorOptions,
 		if opts.Operation != "" {
 			operation = opts.Operation
 		}
-		entry := newJournalEntry("refactor", fmt.Sprintf("%d файлов", len(files)), "", "", "note")
+		count := len(files)
+		if hasCreate {
+			count++
+		}
+		entry := newJournalEntry("refactor", fmt.Sprintf("%d файлов", count), "", "", "note")
 		entry.Operation = operation
-		entry.FileCount = len(files)
+		entry.FileCount = count
 		entry.Files = files
+		if hasCreate {
+			entry.CreatedPath = plan.Create.Path
+			entry.CreatedRevision = plan.Create.Revision
+		}
 		entry.BeforeRevisions = make(map[string]string, len(files))
 		entry.before = make(map[string][]byte, len(files))
 		entry.afterRevisions = make(map[string]string, len(files))
@@ -512,6 +637,9 @@ func (w *Workspace) finishRefactorPlan(plan *RefactorPlan, opts RefactorOptions,
 	}
 	plan.completed = true
 	report.State = "applied"
+	if plan.Create != nil {
+		w.removeRefactorRecovery(plan.ID)
+	}
 	return nil
 }
 
@@ -533,10 +661,15 @@ func (w *Workspace) ResumePlan(ctx context.Context, plan *RefactorPlan, fromPath
 	fromIndex := 0
 	if fromPath != "" {
 		fromIndex = -1
-		for index, file := range plan.Files {
-			if strings.EqualFold(file.Path, fromPath) {
-				fromIndex = index
-				break
+		if plan.Create != nil && strings.EqualFold(plan.Create.Path, fromPath) {
+			fromIndex = 0
+		}
+		if fromIndex < 0 {
+			for index, file := range plan.Files {
+				if strings.EqualFold(file.Path, fromPath) {
+					fromIndex = index
+					break
+				}
 			}
 		}
 		if fromIndex < 0 {
@@ -548,7 +681,70 @@ func (w *Workspace) ResumePlan(ctx context.Context, plan *RefactorPlan, fromPath
 	for _, applied := range plan.applied {
 		report.Applied = append(report.Applied, applied.path)
 	}
+	if plan.Create != nil && plan.appliedCreate {
+		if _, err := w.lookup(plan.Create.Path); err != nil {
+			report.Failed = &SkippedSource{Path: plan.Create.Path, Reason: ReasonMissing}
+			report.State = "partial"
+			return report, ErrRefactorFailed
+		}
+		dir, dirErr := w.directory(path.Dir(plan.Create.Path))
+		if dirErr != nil {
+			report.Failed = &SkippedSource{Path: plan.Create.Path, Reason: reasonForReadError(dirErr)}
+			report.State = "partial"
+			return report, ErrRefactorFailed
+		}
+		raw, meta, readErr := boundedRead(dir, path.Base(plan.Create.Path), MaxText)
+		dir.Close()
+		if readErr != nil || (plan.createInfo.ID != "" && meta.ID != plan.createInfo.ID) ||
+			revision(raw) != plan.Create.Revision {
+			report.Failed = &SkippedSource{Path: plan.Create.Path, Reason: ReasonConflict}
+			report.State = "partial"
+			return report, ErrConflict
+		}
+		report.Created = plan.Create.Path
+		if !slices.Contains(report.Applied, plan.Create.Path) {
+			report.Applied = append(report.Applied, plan.Create.Path)
+		}
+	}
 	slices.Sort(report.Applied)
+	if plan.Create != nil {
+		if err := w.verifyReadOnlyDependencies(ctx, plan); err != nil {
+			report.Failed = &SkippedSource{Path: plan.Create.Path, Reason: ReasonConflict}
+			if opts.KeepPartial {
+				report.State = "partial"
+				return report, nil
+			}
+			rolled, rollbackErr := w.rollbackPlanFiles(ctx, plan, &report)
+			report.RolledBack = append(report.RolledBack, rolled...)
+			createErr := w.rollbackCreated(ctx, plan)
+			report.State = "rolled_back"
+			return report, errors.Join(err, rollbackErr, createErr)
+		}
+		if !plan.appliedCreate {
+			if failure, err := w.applyCreateStep(ctx, plan, &report); err != nil {
+				report.Failed = failure
+				if opts.KeepPartial {
+					report.State = "partial"
+					return report, nil
+				}
+				rolled, rollbackErr := w.rollbackPlanFiles(ctx, plan, &report)
+				report.RolledBack = append(report.RolledBack, rolled...)
+				createErr := w.rollbackCreated(ctx, plan)
+				report.State = "rolled_back"
+				return report, errors.Join(err, rollbackErr, createErr)
+			} else if failure != nil {
+				report.Failed = failure
+				report.State = "partial"
+				return report, nil
+			}
+			report.Created = plan.Create.Path
+			if !slices.Contains(report.Applied, plan.Create.Path) {
+				report.Applied = append(report.Applied, plan.Create.Path)
+			}
+			slices.Sort(report.Applied)
+			w.updateRefactorRecovery(plan)
+		}
+	}
 	excluded := excludedSet(opts.Exclude)
 	previous := make(map[string]struct{}, len(plan.applied))
 	for key := range plan.applied {
@@ -598,6 +794,9 @@ func (w *Workspace) ResumePlan(ctx context.Context, plan *RefactorPlan, fromPath
 		if applied != nil {
 			plan.applied[key] = *applied
 			report.Applied = append(report.Applied, file.Path)
+			if plan.Create != nil {
+				w.updateRefactorRecovery(plan)
+			}
 		}
 	}
 	slices.Sort(report.Applied)
@@ -674,8 +873,17 @@ func (w *Workspace) RollbackPlan(ctx context.Context, plan *RefactorPlan) (Refac
 	defer w.refactorMu.Unlock()
 	report := RefactorReport{PlanID: plan.ID, Operation: plan.Operation, State: "rolled_back",
 		Applied: []string{}, Skipped: []SkippedSource{}, RolledBack: []string{}}
+	hadCreate := plan.appliedCreate
 	rolled, err := w.rollbackPlanFiles(ctx, plan, &report)
 	report.RolledBack = rolled
+	if createErr := w.rollbackCreated(ctx, plan); createErr != nil {
+		err = errors.Join(err, createErr)
+	} else if hadCreate && plan.Create != nil {
+		report.RolledBack = append(report.RolledBack, plan.Create.Path)
+	}
+	if err == nil && plan.Create != nil {
+		w.removeRefactorRecovery(plan.ID)
+	}
 	return report, err
 }
 
@@ -691,6 +899,12 @@ func (w *Workspace) WaitRefactorIdle(_ *RefactorPlan) {
 func (w *Workspace) PlanFileDiff(plan *RefactorPlan, relative string) (string, error) {
 	if plan == nil {
 		return "", ErrRefactorPlan
+	}
+	if plan.Create != nil && strings.EqualFold(plan.Create.Path, relative) {
+		if plan.Create.State != RefactorReady {
+			return "", nil
+		}
+		return unifiedDiff(plan.Create.Path, "", plan.Create.Content), nil
 	}
 	file := findPlanFile(plan, relative)
 	if file == nil {

@@ -6,6 +6,7 @@ import VisualPreview from './VisualPreview.vue'
 import VisualEmbed from './VisualEmbed.vue'
 import AtlasQueryBlock from '../bases/AtlasQueryBlock.vue'
 import type { BaseRow } from '../bases/format'
+import { useLinkPreview } from '../navigation/linkPreview'
 
 const props = defineProps<{
   text: string; sessionId: string; fileId: string; scroll: number; source: boolean; tabKey: string
@@ -23,6 +24,49 @@ type Attachment = {
 type Block = { element: HTMLElement; key: number; position: number }
 
 const root = useTemplateRef('root')
+const linkPreview = useLinkPreview()
+
+function linkFromEvent(event: Event): HTMLElement | null {
+  if (!(event.target instanceof Element)) return null
+  const link = event.target.closest<HTMLElement>('button[data-target]')
+  return link && root.value?.contains(link) ? link : null
+}
+
+function hoverLink(event: MouseEvent) {
+  const link = linkFromEvent(event)
+  if (!link?.dataset.target) return
+  void linkPreview.requestAt({
+    sessionId: props.sessionId, fromId: props.fileId, target: link.dataset.target,
+    wiki: link.dataset.wiki === '1', x: event.clientX, y: event.clientY,
+  })
+}
+
+function leaveLink(event: MouseEvent) {
+  const link = linkFromEvent(event)
+  if (!link) return
+  const related = event.relatedTarget instanceof Node ? event.relatedTarget : null
+  if (related && link.contains(related)) return
+  linkPreview.hide()
+}
+
+function focusLink(event: FocusEvent) {
+  const link = linkFromEvent(event)
+  if (!link?.dataset.target) return
+  const rect = link.getBoundingClientRect()
+  void linkPreview.requestAt({
+    sessionId: props.sessionId, fromId: props.fileId, target: link.dataset.target,
+    wiki: link.dataset.wiki === '1', x: rect.left, y: rect.bottom + 4,
+  })
+}
+
+function blurLink(event: FocusEvent) {
+  const link = linkFromEvent(event)
+  if (!link) return
+  const related = event.relatedTarget instanceof Node ? event.relatedTarget : null
+  if (related && link.contains(related)) return
+  linkPreview.hide()
+}
+
 const documentPreview = computed(() => markdownDocument(props.text))
 const attachments = shallowRef<Attachment[]>([])
 const blocks = shallowRef<Block[]>([])
@@ -86,7 +130,10 @@ onBeforeUnmount(() => {
 function navigate(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
   const link = event.target.closest<HTMLElement>('button[data-target]')
-  if (link?.dataset.target) emit('link', link.dataset.target, link.dataset.wiki === '1')
+  if (link?.dataset.target) {
+    linkPreview.hide()
+    emit('link', link.dataset.target, link.dataset.wiki === '1')
+  }
 }
 
 function heading(fragment: string) {
@@ -99,11 +146,14 @@ function heading(fragment: string) {
   }
 }
 
-defineExpose({ heading })
+defineExpose({
+  heading,
+  scrollTo: (top: number) => { if (root.value) root.value.scrollTop = Math.max(0, top) },
+})
 </script>
 
 <template>
-  <div ref="root" class="preview-scroll" @click="navigate" @scroll.passive="emit('position', tabKey, root?.scrollTop ?? 0)">
+  <div ref="root" class="preview-scroll" @click="navigate" @mouseover="hoverLink" @mouseout="leaveLink" @focusin="focusLink" @focusout="blurLink" @scroll.passive="emit('position', tabKey, root?.scrollTop ?? 0)">
     <article v-if="source" class="document">
       <pre><code>{{ text }}</code></pre>
     </article>

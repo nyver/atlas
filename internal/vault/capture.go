@@ -264,7 +264,7 @@ func (w *Workspace) Capture(ctx context.Context, input CaptureInput, beforeWrite
 			saved, saveErr := w.save(ctx, SaveInput{
 				FileID: node.ID, ExpectedRevision: plan.existingRevision, Text: nextText,
 				EditSeq: 0, OperationID: input.OperationID, NormalizeEOL: input.NormalizeEOL,
-			})
+			}, "manual")
 			if saveErr != nil {
 				if errors.Is(saveErr, ErrUncertain) {
 					return Receipt{FileID: node.ID, Path: plan.path, Revision: expectedRevision, Created: false}, saveErr

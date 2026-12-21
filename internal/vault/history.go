@@ -58,6 +58,9 @@ type JournalEntry struct {
 	OperationID     string            `json:"operationId,omitempty"`
 	FileCount       int               `json:"fileCount,omitempty"`
 	Files           []string          `json:"files,omitempty"`
+	CreatedPath     string            `json:"createdPath,omitempty"`
+	CreatedRevision string            `json:"createdRevision,omitempty"`
+	Reverted        []string          `json:"reverted,omitempty"`
 	BeforeRevisions map[string]string `json:"beforeRevisions,omitempty"`
 
 	nodeKind       string
@@ -97,6 +100,7 @@ type UndoReport struct {
 	Conflict      *UndoConflict  `json:"conflict,omitempty"`
 	Conflicts     []UndoConflict `json:"conflicts,omitempty"`
 	Files         []string       `json:"files,omitempty"`
+	Removed       []string       `json:"removed,omitempty"`
 	DeletePreview *DeletePreview `json:"deletePreview,omitempty"`
 }
 
@@ -574,15 +578,68 @@ func (w *Workspace) undoRefactor(ctx context.Context, entry JournalEntry, input 
 	if err := ctx.Err(); err != nil {
 		return UndoReport{}, err
 	}
+	validBuffers, err := validateOpenBuffers(w, input.Buffers)
+	if err != nil {
+		return UndoReport{}, err
+	}
 	files := append([]string(nil), entry.Files...)
-	if len(files) == 0 {
+	if len(files) == 0 && entry.CreatedPath == "" {
 		for key := range entry.before {
 			files = append(files, key)
 		}
 		sort.Strings(files)
 	}
+	keptFiles := files[:0]
+	for _, relative := range files {
+		if entry.CreatedPath != "" && strings.EqualFold(relative, entry.CreatedPath) {
+			continue
+		}
+		keptFiles = append(keptFiles, relative)
+	}
+	files = keptFiles
 	report := UndoReport{EntryID: entry.ID, Kind: entry.Kind, Links: LinkReport{Updated: []string{}, Skipped: []SkippedSource{}},
-		Files: []string{}, Conflicts: []UndoConflict{}}
+		Files: []string{}, Removed: []string{}, Conflicts: []UndoConflict{}}
+	var createdNode *Node
+	createdAbsent := false
+	if entry.CreatedPath != "" {
+		createdPath := entry.CreatedPath
+		read, reason := w.readRefactorFile(createdPath)
+		if reason == ReasonMissing {
+			createdAbsent = true
+		} else if reason != "" {
+			report.Conflict = &UndoConflict{Kind: "changed_file", Path: createdPath,
+				Message: "Созданная заметка изменилась или недоступна. Удаление остановлено, файлы не изменены."}
+			report.Conflicts = append(report.Conflicts, *report.Conflict)
+			return report, nil
+		} else if entry.CreatedRevision != "" && read.doc.Revision != entry.CreatedRevision {
+			report.Conflict = &UndoConflict{Kind: "changed_file", Path: createdPath,
+				Message: "Созданная заметка изменилась на диске. Удаление остановлено, файлы не изменены."}
+			report.Conflicts = append(report.Conflicts, *report.Conflict)
+			return report, nil
+		} else if buffer, open := validBuffers[strings.ToLower(createdPath)]; open &&
+			((buffer.buffer.BaseRevision != "" && buffer.buffer.BaseRevision != read.doc.Revision) || buffer.buffer.Text != read.doc.Text) {
+			report.Conflict = &UndoConflict{Kind: "changed_file", Path: createdPath,
+				Message: "Созданная заметка открыта с несохранёнными правками. Сохраните или отмените их и повторите."}
+			report.Conflicts = append(report.Conflicts, *report.Conflict)
+			return report, nil
+		} else {
+			node := read.node
+			createdNode = &node
+			links, incomplete := w.createdNoteIncoming(ctx, entry, createdPath)
+			if len(links) > 0 || incomplete {
+				if !input.AcceptRisk {
+					preview := DeletePreview{Path: createdPath, LinkCount: len(links), Links: links, Partial: incomplete}
+					message := "На созданную заметку появились новые ссылки. Удалить её в корзину и отменить изменение?"
+					if incomplete {
+						message = "Проверка ссылок на созданную заметку неполная. Подтвердите удаление в корзину и отмену изменения."
+					}
+					report.Conflict = &UndoConflict{Kind: "delete_risk", Path: createdPath, Message: message}
+					report.DeletePreview = &preview
+					return report, nil
+				}
+			}
+		}
+	}
 	remainingBefore := make(map[string][]byte)
 	remainingAfter := make(map[string]string)
 	remainingBeforeRev := make(map[string]string)
@@ -593,6 +650,12 @@ func (w *Workspace) undoRefactor(ctx context.Context, entry JournalEntry, input 
 		}
 		key := strings.ToLower(relative)
 		read, reason := w.readRefactorFile(relative)
+		if reason == "" {
+			if buffer, open := validBuffers[strings.ToLower(relative)]; open &&
+				((buffer.buffer.BaseRevision != "" && buffer.buffer.BaseRevision != read.doc.Revision) || buffer.buffer.Text != read.doc.Text) {
+				reason = ReasonBusy
+			}
+		}
 		if reason != "" {
 			report.Conflicts = append(report.Conflicts, undoRefactorConflict(relative, reason))
 			remainingBefore[key] = entry.before[key]
@@ -639,15 +702,70 @@ func (w *Workspace) undoRefactor(ctx context.Context, entry JournalEntry, input 
 		updated := entry
 		updated.Files = remainingFiles
 		updated.FileCount = len(remainingFiles)
-		updated.Object = fmt.Sprintf("%d файлов", len(remainingFiles))
+		if entry.CreatedPath != "" && !createdAbsent {
+			updated.FileCount++
+		}
+		updated.Object = fmt.Sprintf("%d файлов", updated.FileCount)
 		updated.before = remainingBefore
 		updated.afterRevisions = remainingAfter
 		updated.BeforeRevisions = remainingBeforeRev
 		w.replaceJournalEntry(entry.ID, updated)
 		return report, nil
 	}
+	if createdNode != nil {
+		if _, err := w.deleteInternal(ctx, createdNode.ID, false, false); err != nil {
+			// The source files are already restored; keep only the created-note
+			// deletion step so a retry never overwrites newer edits.
+			updated := entry
+			updated.Files = []string{}
+			updated.FileCount = 1
+			updated.Object = "1 файлов"
+			updated.Reverted = append(append([]string(nil), entry.Reverted...), report.Files...)
+			updated.before = map[string][]byte{}
+			updated.afterRevisions = map[string]string{}
+			updated.BeforeRevisions = map[string]string{}
+			w.replaceJournalEntry(entry.ID, updated)
+			report.Conflict = &UndoConflict{Kind: "trash_failed", Path: entry.CreatedPath,
+				Message: "Не удалось переместить созданную заметку в корзину. Исходные файлы восстановлены; повторите отмену после устранения причины."}
+			return report, nil
+		}
+		report.Removed = append(report.Removed, entry.CreatedPath)
+	}
 	w.removeJournalEntry(entry.ID)
 	return report, nil
+}
+
+func (w *Workspace) createdNoteIncoming(ctx context.Context, entry JournalEntry, createdPath string) ([]AttachmentUsage, bool) {
+	var incoming []IncomingLink
+	var err error
+	switch {
+	case w.Incoming != nil:
+		incoming, err = w.Incoming(createdPath)
+	case w.RefactorIndex != nil:
+		incoming, err = w.RefactorIndex.IncomingForRewrite(ctx, createdPath)
+	default:
+		return nil, true
+	}
+	if err != nil {
+		return nil, true
+	}
+	reverted := map[string]bool{strings.ToLower(createdPath): true}
+	for _, relative := range entry.Files {
+		reverted[strings.ToLower(relative)] = true
+	}
+	for _, relative := range entry.Reverted {
+		reverted[strings.ToLower(relative)] = true
+	}
+	usages := []AttachmentUsage{}
+	for _, link := range incoming {
+		if reverted[strings.ToLower(link.SourcePath)] {
+			continue
+		}
+		usages = append(usages, AttachmentUsage{Target: createdPath, ExpectedPath: createdPath,
+			SourcePath: link.SourcePath, SourceRevision: link.Revision, SourceKind: "note",
+			Line: link.Line, Raw: link.Raw, Wiki: link.Wiki, Relation: link.Relation, State: "linked"})
+	}
+	return usages, false
 }
 
 func undoRefactorConflict(relative, reason string) UndoConflict {

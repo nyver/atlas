@@ -348,11 +348,13 @@ async function submit() {
   const selectedFrom = fromCommit.value
   const selectedTo = toCommit.value
   const tab = workspace.current
+  const tabKey = tab?.key
   const tabRevision = tab?.base.revision
   const editSeq = tab?.editSeq
   const selected = selection.value
   const selectedFolder = workspace.selectedFolder
   const isOverview = overview.value
+  const targetTab = () => tabKey ? workspace.tabs.find(candidate => candidate.key === tabKey) : undefined
   const isCurrent = () => {
     if (sessionId.value !== ref || activeChatId.value !== selectedChatId || settings.value !== modelSettings || question.value !== textBefore ||
       scope.value !== selectedScope || overview.value !== isOverview || mode.value !== selectedMode ||
@@ -361,11 +363,14 @@ async function submit() {
     switch (selectedScope) {
       case 'vault': return true
       case 'folder': return workspace.selectedFolder === selectedFolder
-      case 'document':
-        return workspace.current?.key === tab?.key && workspace.current?.base.revision === tabRevision && !workspace.current?.dirty
-      case 'selection':
-        return selected?.state === selection.value?.state && workspace.current?.key === tab?.key &&
-          workspace.current?.editSeq === editSeq && workspace.current?.base.revision === tabRevision
+      case 'document': {
+        const current = targetTab()
+        return !!current && current.base.revision === tabRevision && !current.dirty
+      }
+      case 'selection': {
+        const current = targetTab()
+        return !!selected && !!current && current.editSeq === editSeq && current.base.revision === tabRevision
+      }
     }
   }
   const request: QuestionInput = {

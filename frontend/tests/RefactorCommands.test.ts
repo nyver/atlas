@@ -33,13 +33,13 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-async function setup() {
+async function setup(props: Record<string, unknown> = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
   useWorkspace().active = { sessionId: 's1', rootId: 'root' } as never
   mocked.RefactorPreview.mockResolvedValue({ value: emptyPlan })
   mocked.ListBrokenLinks.mockResolvedValue({ value: [] })
-  const wrapper = mount(RefactorCommands, { global: { plugins: [pinia] }, attachTo: document.body })
+  const wrapper = mount(RefactorCommands, { global: { plugins: [pinia] }, attachTo: document.body, props })
   await flushPromises()
   await nextTick()
   return wrapper
@@ -152,6 +152,64 @@ describe('RefactorCommands forms', () => {
     wrapper.unmount()
   })
 
+  it('открывает операцию replace по запросу палитры', async () => {
+    const wrapper = await setup({ initialOperation: 'replace' })
+    expect((wrapper.find('select').element as HTMLSelectElement).value).toBe('replace')
+    await wrapper.find('input[aria-label="Регулярное выражение"]').setValue('(\\w+)-(\\d+)')
+    await wrapper.find('input[aria-label="Замена"]').setValue('$2:$1')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(mocked.RefactorPreview).toHaveBeenCalledWith(expect.objectContaining({
+      operation: 'replace', pattern: '(\\w+)-(\\d+)', replacement: '$2:$1',
+    }))
+    wrapper.unmount()
+  })
+
+  it('не строит план при конфликте отдельного окна', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const workspace = useWorkspace()
+    workspace.active = {
+      sessionId: 's1', rootId: 'root', fts5: true,
+      layout: { tabs: [], missing: [], activeId: '', sidebarWidth: 280 },
+    } as never
+    mocked.ReadFile.mockResolvedValueOnce({
+      value: {
+        fileId: 'f1', path: 'Заметка.md', revision: 'sha256:' + 'a'.repeat(64), text: 'текст',
+        bom: false, eol: 'LF', finalNewline: true, readOnly: false, readOnlyReason: '',
+      },
+    })
+    const tab = await workspace.openFile('f1')
+    if (!tab) throw new Error('tab not opened')
+    Object.assign(workspace.editorWindows, {
+      w1: { windowId: 'w1', documentId: 'd1', fileId: 'f1', path: 'Заметка.md', editSeq: 0 },
+    })
+    let resolveState: (() => void) | undefined
+    mocked.RequestEditorWindowInput.mockImplementationOnce(async (request: { actionId: string }) => {
+      resolveState = () => {
+        void workspace.receiveEditorWindowEvent({
+          topic: 'editorwindow.inputstate', sessionId: 's1', windowId: 'w1', documentId: 'd1',
+          actionId: request.actionId,
+          inputState: {
+            windowId: 'w1', documentId: 'd1', actionId: request.actionId, revision: tab.base.revision,
+            editSeq: 0, dirty: true, conflict: true,
+          } as never,
+        })
+      }
+      return { value: {} }
+    })
+    mocked.ListBrokenLinks.mockResolvedValue({ value: [] })
+    const wrapper = mount(RefactorCommands, { global: { plugins: [pinia] }, attachTo: document.body })
+    await flushPromises()
+    await wrapper.find('input[aria-label="Регулярное выражение"]').setValue('текст')
+    await wrapper.find('form').trigger('submit')
+    resolveState?.()
+    await flushPromises()
+    expect(wrapper.text()).toContain('неразрешённый конфликт')
+    expect(mocked.RefactorPreview).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('показывает ошибку построения плана и не закрывает форму', async () => {
     const wrapper = await setup()
     mocked.RefactorPreview.mockRejectedValueOnce(new Error('Проверьте выражение'))
@@ -160,6 +218,58 @@ describe('RefactorCommands forms', () => {
     await flushPromises()
     expect(wrapper.find('[role="alert"]').text()).toContain('Проверьте выражение')
     expect(wrapper.emitted('previewed')).toBeFalsy()
+    wrapper.unmount()
+  })
+
+  it('извлекает один диапазон и отправляет UTF-16 границы и папку назначения', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const workspace = useWorkspace()
+    workspace.active = {
+      sessionId: 's1', rootId: 'root', fts5: true,
+      layout: { tabs: [], missing: [], activeId: '', sidebarWidth: 280 },
+    } as never
+    mocked.ReadFile.mockResolvedValueOnce({
+      value: {
+        fileId: 'f1', path: 'Заметка.md', revision: 'sha256:' + 'a'.repeat(64), text: 'Текст заметки',
+        bom: false, eol: 'LF', finalNewline: true, readOnly: false, readOnlyReason: '',
+      },
+    })
+    const tab = await workspace.openFile('f1')
+    if (!tab) throw new Error('tab not opened')
+    tab.selectionAnchor = 6
+    tab.cursor = 13
+    mocked.RefactorPreview.mockResolvedValueOnce({ value: emptyPlan })
+    const wrapper = mount(RefactorCommands, { global: { plugins: [pinia] }, attachTo: document.body, props: { initialOperation: 'extract' } })
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.text()).toContain('Выделено символов: 7')
+    await wrapper.find('input[aria-label="Имя новой заметки"]').setValue('Выдержка')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(mocked.RefactorPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 's1', operation: 'extract', nodeId: 'f1', start: 6, end: 13, targetDirId: 'root', name: 'Выдержка',
+    }))
+    wrapper.unmount()
+  })
+
+  it('объединяет заметки в указанном порядке и сохраняет поля при ошибке', async () => {
+    const wrapper = await setup({ initialOperation: 'merge' })
+    await wrapper.find('textarea[aria-label="Заметки для объединения"]').setValue('B.md\nA.md\nC.md')
+    await wrapper.find('input[aria-label="Имя новой заметки"]').setValue('Сборник')
+    mocked.RefactorPreview.mockRejectedValueOnce(new Error('Цель ссылки неоднозначна'))
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Цель ссылки неоднозначна')
+    expect((wrapper.find('textarea[aria-label="Заметки для объединения"]').element as HTMLTextAreaElement).value)
+      .toBe('B.md\nA.md\nC.md')
+    expect((wrapper.find('input[aria-label="Имя новой заметки"]').element as HTMLInputElement).value).toBe('Сборник')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(mocked.RefactorPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 's1', operation: 'merge', targetDirId: 'root', name: 'Сборник',
+      sources: [{ path: 'B.md' }, { path: 'A.md' }, { path: 'C.md' }],
+    }))
     wrapper.unmount()
   })
 })

@@ -299,7 +299,7 @@ func (w *Workspace) remainder(node Node) ([]string, error) {
 
 func (w *Workspace) forgetSubtree(root Node) {
 	for id, node := range w.nodes {
-		if id != root.ID && !Overlaps(root.Path, node.Path) {
+		if id != root.ID && !isSameOrUnder(node.Path, root.Path) {
 			continue
 		}
 		delete(w.nodes, id)
@@ -406,6 +406,12 @@ func (w *Workspace) moveNodeWith(ctx context.Context, nodeID, operationID, fp, k
 			return Receipt{}, ErrUncertain
 		}
 		w.rebaseSubtree(node, newPath)
+		w.rewriteBookmarkPaths(node.Path, newPath)
+		historyFiles := files
+		if len(historyFiles) == 0 {
+			historyFiles = []string{node.Path}
+		}
+		w.historyMovePaths(node.Path, newPath, historyFiles)
 		fresh := w.register(newPath, moved)
 		pairs := movedPairs(node, newPath, files)
 		linkOperationID := uuid.NewString()

@@ -25,13 +25,14 @@ type SaveInput struct {
 }
 
 type Receipt struct {
-	FileID     string      `json:"fileId"`
-	Revision   string      `json:"revision"`
-	EditSeq    int         `json:"editSeq"`
-	IndexState string      `json:"indexState"`
-	Path       string      `json:"path,omitempty"`
-	Created    bool        `json:"created,omitempty"`
-	Attachment *Attachment `json:"attachment,omitempty"`
+	FileID         string          `json:"fileId"`
+	Revision       string          `json:"revision"`
+	EditSeq        int             `json:"editSeq"`
+	IndexState     string          `json:"indexState"`
+	Path           string          `json:"path,omitempty"`
+	Created        bool            `json:"created,omitempty"`
+	Attachment     *Attachment     `json:"attachment,omitempty"`
+	HistoryWarning *HistoryWarning `json:"historyWarning,omitempty"`
 }
 
 type OperationStatus struct {
@@ -49,6 +50,15 @@ type operation struct {
 const operationTTL = 10 * time.Minute
 
 func (w *Workspace) Save(ctx context.Context, input SaveInput) (Receipt, error) {
+	return w.saveSource(ctx, input, "manual")
+}
+
+// SaveSource records the snapshot origin (manual or auto) in local history.
+func (w *Workspace) SaveSource(ctx context.Context, input SaveInput, source string) (Receipt, error) {
+	return w.saveSource(ctx, input, source)
+}
+
+func (w *Workspace) saveSource(ctx context.Context, input SaveInput, source string) (Receipt, error) {
 	if !validRevision(input.ExpectedRevision) || !validID(input.OperationID) || !validSeq(input.EditSeq) {
 		return Receipt{}, ErrOperation
 	}
@@ -56,7 +66,7 @@ func (w *Workspace) Save(ctx context.Context, input SaveInput) (Receipt, error) 
 		return Receipt{}, ErrExceeded
 	}
 	return w.runOperation(input.OperationID, saveFingerprint(input), func() (Receipt, error) {
-		return w.save(ctx, input)
+		return w.save(ctx, input, source)
 	})
 }
 
@@ -147,15 +157,19 @@ type RestoreInput struct {
 // Restore publishes exact original bytes through the same recovery journal and
 // revision checks as Save. It never touches editor drafts.
 func (w *Workspace) Restore(ctx context.Context, input RestoreInput) (Receipt, error) {
+	return w.RestoreSource(ctx, input, "restore")
+}
+
+func (w *Workspace) RestoreSource(ctx context.Context, input RestoreInput, source string) (Receipt, error) {
 	if !validRevision(input.ExpectedRevision) || !validID(input.OperationID) || len(input.Raw) > MaxText {
 		return Receipt{}, ErrOperation
 	}
 	return w.runOperation(input.OperationID,
 		fingerprint("restore", input.FileID, input.ExpectedRevision, revision(input.Raw)),
-		func() (Receipt, error) { return w.restore(ctx, input) })
+		func() (Receipt, error) { return w.restore(ctx, input, source) })
 }
 
-func (w *Workspace) restore(ctx context.Context, input RestoreInput) (Receipt, error) {
+func (w *Workspace) restore(ctx context.Context, input RestoreInput, source string) (Receipt, error) {
 	node, err := w.node(input.FileID)
 	if err != nil {
 		return Receipt{}, err
@@ -197,17 +211,22 @@ func (w *Workspace) restore(ctx context.Context, input RestoreInput) (Receipt, e
 		return Receipt{}, err
 	}
 	w.phase("journal")
+	historyPending, historyWarning := w.prepareHistory(node.Path, node.identity, raw, input.Raw,
+		doc.Revision, after, input.OperationID, source)
 	if err := stageFile(dir, record.Stage, input.Raw); err != nil {
+		w.abortHistory(historyPending)
 		w.finishRecovery(dir, record)
 		return Receipt{}, err
 	}
 	w.phase("stage")
 	current, now, err := boundedRead(dir, name, MaxText)
 	if err != nil || now.ID != meta.ID || revision(current) != doc.Revision || now.Links != 1 {
+		w.abortHistory(historyPending)
 		w.finishRecovery(dir, record)
 		return Receipt{}, ErrConflict
 	}
 	if err := ctx.Err(); err != nil {
+		w.abortHistory(historyPending)
 		w.finishRecovery(dir, record)
 		return Receipt{}, err
 	}
@@ -219,10 +238,16 @@ func (w *Workspace) restore(ctx context.Context, input RestoreInput) (Receipt, e
 	case readErr == nil && backupErr == nil && revision(final) == record.After && revision(prior) == record.Before:
 		node.identity = actual.ID
 		w.nodes[node.ID] = node
+		if historyPending.ID != "" {
+			if publishWarning := w.publishHistory(historyPending, actual.ID); publishWarning != nil {
+				historyWarning = publishWarning
+			}
+		}
 		w.phase("cleanup")
 		w.finishRecovery(dir, record)
-		return Receipt{FileID: node.ID, Revision: record.After, IndexState: "pendingRescan"}, nil
+		return Receipt{FileID: node.ID, Revision: record.After, IndexState: "pendingRescan", HistoryWarning: historyWarning}, nil
 	case replaceErr != nil && readErr == nil && revision(final) == record.Before && errors.Is(backupErr, fs.ErrNotExist):
+		w.abortHistory(historyPending)
 		w.finishRecovery(dir, record)
 		return Receipt{}, replaceErr
 	default:
@@ -246,7 +271,7 @@ func (w *Workspace) ReplaySave(input SaveInput) (Receipt, bool, error) {
 	return op.receipt, true, op.err
 }
 
-func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) {
+func (w *Workspace) save(ctx context.Context, input SaveInput, source string) (Receipt, error) {
 	node, err := w.node(input.FileID)
 	if err != nil {
 		return Receipt{}, err
@@ -303,17 +328,22 @@ func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) 
 		return Receipt{}, err
 	}
 	w.phase("journal")
+	historyPending, historyWarning := w.prepareHistory(node.Path, node.identity, raw, next,
+		doc.Revision, nextRevision, input.OperationID, source)
 	if err := stageFile(dir, record.Stage, next); err != nil {
+		w.abortHistory(historyPending)
 		w.finishRecovery(dir, record)
 		return Receipt{}, err
 	}
 	w.phase("stage")
 	current, now, err := boundedRead(dir, name, MaxText)
 	if err != nil || now.ID != meta.ID || revision(current) != doc.Revision || now.Links != 1 {
+		w.abortHistory(historyPending)
 		w.finishRecovery(dir, record)
 		return Receipt{}, ErrConflict
 	}
 	if err := ctx.Err(); err != nil {
+		w.abortHistory(historyPending)
 		w.finishRecovery(dir, record)
 		return Receipt{}, err
 	}
@@ -326,10 +356,17 @@ func (w *Workspace) save(ctx context.Context, input SaveInput) (Receipt, error) 
 		node.identity = actual.ID
 		w.nodes[node.ID] = node
 		w.clearDraft(node.Path, input.EditSeq)
+		if historyPending.ID != "" {
+			if publishWarning := w.publishHistory(historyPending, actual.ID); publishWarning != nil {
+				historyWarning = publishWarning
+			}
+		}
 		w.phase("cleanup")
 		w.finishRecovery(dir, record)
-		return Receipt{FileID: node.ID, Revision: record.After, EditSeq: input.EditSeq, IndexState: "pendingRescan"}, nil
+		return Receipt{FileID: node.ID, Revision: record.After, EditSeq: input.EditSeq, IndexState: "pendingRescan",
+			HistoryWarning: historyWarning}, nil
 	case replaceErr != nil && readErr == nil && revision(final) == record.Before && errors.Is(backupErr, fs.ErrNotExist):
+		w.abortHistory(historyPending)
 		w.finishRecovery(dir, record)
 		return Receipt{}, replaceErr
 	default:

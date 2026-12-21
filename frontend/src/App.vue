@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { bindings, BridgeError, call, confirmForget, explanation, onAnswer, onAutoCommit, onCaptureHotkey, onClose, previewForget, type app, type index as indexModels, type vault } from './bridge'
-import { useWorkspace, type Tab } from './features/workspace/store'
+import { WindowFullscreen, WindowIsFullscreen, WindowUnfullscreen } from '../wailsjs/runtime/runtime'
+import { bindings, BridgeError, call, confirmForget, explanation, onAnswer, onAutoCommit, onCaptureHotkey, onClose, onEditorWindow, previewForget, type app, type index as indexModels, type vault } from './bridge'
+import { useWorkspace, uniqueDocumentViews, type Tab } from './features/workspace/store'
+import WorkspaceSetsDialog from './features/workspace/WorkspaceSetsDialog.vue'
 import { useWorkspaceDialog } from './features/workspace/dialog'
 import { useWorkspaceTransition } from './features/workspace/transition'
 import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
-import SourceEditor from './features/editor/SourceEditor.vue'
-import MarkdownPreview from './features/preview/MarkdownPreview.vue'
+import AreaPane from './features/editor/AreaPane.vue'
 import VisualPreview from './features/preview/VisualPreview.vue'
 import DiagramViewer from './features/preview/DiagramViewer.vue'
 import { useDiagramViewerStore } from './features/preview/diagramViewer'
 import RendererSettings from './features/preview/RendererSettings.vue'
 import GitPanel from './features/git/GitPanel.vue'
 import { useGit } from './features/git/store'
-import { diagramEngine, isMarkdown, visualEngine } from './features/preview/formats'
+import { isMarkdown, visualEngine } from './features/preview/formats'
 import SearchDialog from './features/search/SearchDialog.vue'
 import NoteLinks from './features/search/NoteLinks.vue'
 import GraphView from './features/knowledge/GraphView.vue'
@@ -22,6 +23,13 @@ import TagCloudView from './features/knowledge/TagCloudView.vue'
 import CollectionsView from './features/knowledge/CollectionsView.vue'
 import ProblemsView from './features/knowledge/ProblemsView.vue'
 import { useNavigation } from './features/navigation/store'
+import { useBookmarks } from './features/navigation/bookmarks'
+import { useLinkPreview } from './features/navigation/linkPreview'
+import BookmarksDialog from './features/navigation/BookmarksDialog.vue'
+import LinkPreviewPopover from './features/navigation/LinkPreviewPopover.vue'
+import WritingDialog from './features/writing/WritingDialog.vue'
+import { useWriting, type FormatPreview } from './features/writing/store'
+import HistoryDialog from './features/history/HistoryDialog.vue'
 import { useIndexStatus } from './features/search/indexStatus'
 import AssistantPanel from './features/assistant/AssistantPanel.vue'
 import { useAssistant } from './features/assistant/store'
@@ -30,6 +38,8 @@ import AutoSaveSettings from './features/settings/AutoSaveSettings.vue'
 import RefactorCommands from './features/refactor/RefactorCommands.vue'
 import RefactorDialog from './features/refactor/RefactorDialog.vue'
 import { useRefactor } from './features/refactor/store'
+import CommandPalette from './features/commands/CommandPalette.vue'
+import { APP_COMMANDS, createCommandRegistry, type CommandContext, type CommandResult } from './features/commands/catalog'
 import TemplateDialog from './features/templates/TemplateDialog.vue'
 import NotesSettings from './features/settings/NotesSettings.vue'
 import AttachmentSettings from './features/settings/AttachmentSettings.vue'
@@ -50,7 +60,6 @@ import {
 import QuickCaptureDialog from './features/capture/QuickCaptureDialog.vue'
 import { acknowledgeCapture, captureCall, openToday as requestOpenToday } from './features/notes/api'
 import atlasIcon from './assets/atlas-icon.png'
-import type { PendingTableCell } from './features/editor/markdownTable'
 import BasesBuilder from './features/bases/BasesBuilder.vue'
 import BasesView from './features/bases/BasesView.vue'
 import { formatQueryBlock } from './features/bases/block'
@@ -59,7 +68,7 @@ import type { BaseDefinition } from './features/bases/format'
 const store = useWorkspace()
 const refactor = useRefactor()
 const diagramViewer = useDiagramViewerStore()
-const { active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, recovery, switching } = storeToRefs(store)
+const { active, recent, tabs, areas, focusedAreaId, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, recovery, switching } = storeToRefs(store)
 const { locked: workspaceLocked, run: runWorkspaceTransition } = useWorkspaceTransition(switching, store.setAutoSavePaused)
 const assistant = useAssistant()
 const { settings: assistantSettings } = storeToRefs(assistant)
@@ -69,6 +78,9 @@ const assistantPanel = useTemplateRef('assistantPanel')
 const assistantToggle = useTemplateRef('assistantToggle')
 const git = useGit()
 const navigation = useNavigation()
+const bookmarks = useBookmarks()
+const linkPreview = useLinkPreview()
+const writing = useWriting()
 const exportStore = useExport()
 const { settings: gitSettings, status: gitStatus, autoCommitLabel, autoCommitJob } = storeToRefs(git)
 const gitOpen = ref(false)
@@ -83,9 +95,12 @@ const documentMode = computed(() => {
   if (gitSettings.value?.readOnly || (tab?.mode === 'live' && (tab.base.readOnly || !isMarkdown(tab.path)))) return 'read'
   return tab?.mode
 })
-const showPreview = computed(() => documentMode.value === 'read' || documentMode.value === 'split')
-const editor = useTemplateRef('editor')
-const preview = useTemplateRef('preview')
+const paneRefs = ref(new Map<string, InstanceType<typeof AreaPane>>())
+function setPaneRef(areaId: string, instance: InstanceType<typeof AreaPane> | null) {
+  if (instance) paneRefs.value.set(areaId, instance)
+  else paneRefs.value.delete(areaId)
+}
+const editor = computed(() => paneRefs.value.get(focusedAreaId.value))
 const dialog = useTemplateRef('dialog')
 const chooseFolder = useTemplateRef('chooseFolder')
 const forgetting = ref(false)
@@ -94,6 +109,32 @@ const recoveryOpen = ref(false)
 const diagnosticsOpen = ref(false)
 const commandsOpen = ref(false)
 const refactorOpen = ref(false)
+const refactorInitialOperation = ref('replace')
+const paletteOpen = ref(false)
+const paletteToken = ref('')
+const workspacesOpen = ref(false)
+const bookmarksOpen = ref(false)
+const writingOpen = ref(false)
+const historyOpen = ref(false)
+const writingCount = computed(() => writing.lintFindings.length +
+  (writing.spellEnabled ? writing.spellFindings.length : 0))
+const zen = ref(false)
+interface ZenSnapshot {
+  explorerOpen: boolean
+  assistantOpen: boolean
+  assistantFullscreen: boolean
+  sidebarWidth: number
+  assistantWidth: number
+  noteLinksOpen: boolean
+  attachmentsPanelOpen: boolean
+  recoveryOpen: boolean
+  overview?: 'graph' | 'tags' | 'collections' | 'problems'
+  inspectedImage?: vault.Node
+  inspectedAttachment?: vault.Node
+  wasFullscreen: boolean
+}
+let zenSnapshot: ZenSnapshot | undefined
+let zenReturnFocus: HTMLElement | null = null
 const templateOpen = ref(false)
 const templateContext = ref<{ sourceText: string; selection: string; parentPath: string }>()
 const refactorTitle = ref('Предпросмотр изменений')
@@ -153,11 +194,13 @@ const basesCreateOpen = ref(false)
 const basesCreateError = ref('')
 const basesCreateDefinition = ref<BaseDefinition>()
 const basesInsertButton = useTemplateRef<HTMLButtonElement>('basesInsertButton')
+const basesCreateTabKey = ref('')
 function openBasesCreate() {
   const tab = current.value
   if (!tab || tab.base.readOnly || gitSettings.value?.readOnly || !isMarkdown(tab.path)) return
   if (!commitCurrentTable()) return
   basesCreateError.value = ''
+  basesCreateTabKey.value = tab.key
   basesCreateDefinition.value = {
     from: exportFolderPath.value || '.',
     select: [{ field: 'name' }],
@@ -166,10 +209,17 @@ function openBasesCreate() {
   basesCreateOpen.value = true
 }
 function applyBasesCreate(payload: { definition: BaseDefinition; text: string }) {
-  const tab = current.value
-  if (!tab) return
+  const tab = tabs.value.find(candidate => candidate.key === basesCreateTabKey.value)
+  if (!tab) {
+    basesCreateError.value = 'Целевая вкладка закрыта. Блок не вставлен.'
+    return
+  }
   if (tab.base.readOnly || gitSettings.value?.readOnly) {
     basesCreateError.value = 'Документ доступен только для чтения.'
+    return
+  }
+  if (tab.pendingCell) {
+    basesCreateError.value = 'Подтвердите или отмените правку ячейки в целевой заметке.'
     return
   }
   if (!store.insertQueryBlock(tab.key, formatQueryBlock(payload.text))) {
@@ -178,11 +228,13 @@ function applyBasesCreate(payload: { definition: BaseDefinition; text: string })
   }
   basesCreateOpen.value = false
   basesCreateDefinition.value = undefined
+  basesCreateTabKey.value = ''
   void nextTick(() => basesInsertButton.value?.focus())
 }
 function cancelBasesCreate() {
   basesCreateOpen.value = false
   basesCreateDefinition.value = undefined
+  basesCreateTabKey.value = ''
   basesCreateError.value = ''
   void nextTick(() => basesInsertButton.value?.focus())
 }
@@ -203,12 +255,27 @@ const graphFolders = computed(() => Object.values(folders.value)
   .filter(node => node.kind === 'directory')
   .sort((left, right) => left.path.localeCompare(right.path, 'ru')))
 const choices = ref<app.LinkedTarget[]>([])
+const choicesAreaId = ref<string>()
 const wikiChoice = ref<{ tabKey: string; fragment: string; saved?: boolean }>()
-let linkRequest = 0
-watch(overview, () => { linkRequest++ }, { flush: 'sync' })
-watch([() => active.value?.sessionId, activeKey], () => {
-  linkRequest++
+const linkRequests = new Map<string, number>()
+function nextLinkRequest(areaId = focusedAreaId.value) {
+  const next = (linkRequests.get(areaId) ?? 0) + 1
+  linkRequests.set(areaId, next)
+  return next
+}
+function currentLinkRequest(areaId = focusedAreaId.value) {
+  return linkRequests.get(areaId) ?? 0
+}
+watch(overview, () => { nextLinkRequest() }, { flush: 'sync' })
+watch([() => active.value?.sessionId, activeKey, focusedAreaId], ([session, key, area], [previousSession, previousKey, previousArea]) => {
+  if (session !== previousSession) {
+    linkRequests.clear()
+    nextLinkRequest(area)
+  } else if (area === previousArea && key !== previousKey) {
+    nextLinkRequest(area)
+  }
   choices.value = []
+  choicesAreaId.value = undefined
   wikiChoice.value = undefined
 }, { flush: 'sync' })
 const canInsertChoice = computed(() => !wikiChoice.value?.saved && wikiChoice.value?.tabKey === current.value?.key &&
@@ -217,11 +284,24 @@ const { status: indexStatus, snapshot: refreshIndex } = useIndexStatus(computed(
 const overviewIndexKey = computed(() => (indexStatus.value?.available ?? false) + ':' + (indexStatus.value?.code ?? ''))
 const previewEpoch = computed(() => renderEpoch.value + (indexStatus.value?.generation ?? 0))
 watch(() => active.value?.sessionId, id => {
+  if (zen.value) {
+    zen.value = false
+    applyWindowFullscreen(zenSnapshot?.wasFullscreen === true)
+    zenSnapshot = undefined
+    zenReturnFocus = null
+  }
   diagramViewer.close()
   overview.value = undefined
   graphCenterId.value = ''
   navigation.bind(id ?? '')
   if (!id) navigation.clear()
+  linkPreview.hide()
+  void bookmarks.bind(id ?? '')
+  bookmarksOpen.value = false
+  writingOpen.value = false
+  historyOpen.value = false
+  if (id) void writing.bind(id, active.value?.vaultId ?? id)
+  else writing.reset()
   selectedTag.value = ''
   searchMode.value = undefined
   rendererSettingsOpen.value = false
@@ -244,6 +324,7 @@ watch(() => active.value?.sessionId, id => {
   deferredHotkeyCall = undefined
   diagnosticsOpen.value = false
   commandsOpen.value = false
+  workspacesOpen.value = false
   basesCreateOpen.value = false
   basesCreateDefinition.value = undefined
   basesCreateError.value = ''
@@ -281,13 +362,13 @@ const editorState = computed(() => {
 })
 const content = computed(() => editorState.value?.doc.toString() ?? '')
 const askSelection = computed(() => documentMode.value !== 'read' && editorState.value?.selection.main.empty === false)
-const currentDiagram = computed(() => current.value && diagramEngine(current.value.path))
 const recoveryCount = computed(() => (recovery.value?.drafts.length ?? 0) + (recovery.value?.uncertain.length ?? 0) + (recovery.value?.unreadable ?? 0))
 
 let unsubscribe: (() => void) | undefined
 let unsubscribeAnswer: (() => void) | undefined
 let unsubscribeAutoCommit: (() => void) | undefined
 let unsubscribeHotkey: (() => void) | undefined
+let unsubscribeEditorWindow: (() => void) | undefined
 let ticker: ReturnType<typeof setInterval> | undefined
 let hotkeySession = ''
 let hotkeyHandledSeq = 0
@@ -295,12 +376,35 @@ let deferredHotkeyCall: { sessionId: string; seq: number } | undefined
 const hotkeyModalOpen = computed(() => !!modal.value || gitOpen.value || diagnosticsOpen.value ||
   commandsOpen.value || refactorOpen.value || rendererSettingsOpen.value || autoSaveSettingsOpen.value ||
   notesSettingsOpen.value || attachmentSettingsOpen.value || exportOpen.value || privacySettingsOpen.value ||
-  templateOpen.value || searchMode.value !== undefined || forgetting.value ||
+  templateOpen.value || searchMode.value !== undefined || forgetting.value || paletteOpen.value ||
+  workspacesOpen.value || bookmarksOpen.value || writingOpen.value || historyOpen.value ||
   !!assistant.review || !!assistant.continuity || !!assistant.exportPreview || !!pdfTarget.value || !!imageForm.value || !!attachmentBatch.value?.running)
 
-async function guard(items: Tab[]) {
+async function ensureInputSettled(items: Tab[], reason: string): Promise<boolean> {
+  for (;;) {
+    const settled = await store.settleInput(items, reason)
+    if (settled.ok) return true
+    if (settled.reason === 'conflict') {
+      error.value = 'В отдельном окне есть неразрешённый конфликт' +
+        (settled.path ? ' (' + settled.path + ')' : '') + '. Согласуйте версии и повторите.'
+      return false
+    }
+    const action = await ask({
+      title: 'Окно редактора недоступно',
+      message: 'Не удалось подтвердить ввод в отдельном окне' +
+        (settled.path ? ' (' + settled.path + ')' : '') + '. Повторите действие или скопируйте текст из окна редактора.',
+      primary: 'Повторить',
+    })
+    if (action !== 'primary') return false
+  }
+}
+
+async function guard(items: Tab[], reason = 'close') {
   if (!commitCurrentTable()) return false
-  const pending = items.find(tab => tab.pendingCell)
+  const views = uniqueDocumentViews(items)
+  const docKeys = new Set(views.map(tab => store.documentOf(tab)?.key ?? 'legacy-view:' + tab.key))
+  const pending = tabs.value.find(tab =>
+    (docKeys.has(store.documentOf(tab)?.key ?? 'legacy-view:' + tab.key)) && tab.pendingCell)
   if (pending) {
     activeKey.value = pending.key
     overview.value = undefined
@@ -309,7 +413,8 @@ async function guard(items: Tab[]) {
     notice.value = 'Подтвердите или отмените правку ячейки перед закрытием.'
     return false
   }
-  const dirty = items.filter(tab => tab.dirty || tab.saving || tab.uncertain)
+  if (!(await ensureInputSettled(views, reason))) return false
+  const dirty = uniqueDocumentViews(views.filter(tab => tab.dirty || tab.saving || tab.uncertain))
   if (!dirty.length) return true
   if (dirty.some(tab => tab.saving)) {
     notice.value = 'Дождитесь завершения сохранения.'
@@ -358,7 +463,7 @@ async function guardWorkspace() {
     }
     captureOpen.value = false
   }
-  if (!(await guard(tabs.value))) return false
+  if (!(await guard(tabs.value, 'switch'))) return false
   if (autoCommitJob.value) {
     const action = await ask({
       title: 'Выполняется автокоммит',
@@ -489,7 +594,7 @@ async function forgetRecent(vaultId: string) {
 
 async function closeTab(tab: Tab) {
   await runWorkspaceTransition(async () => {
-    if (await guard([tab])) store.closeTab(tab)
+    if (await guard([tab], 'close')) store.closeTab(tab)
   })
 }
 
@@ -503,6 +608,7 @@ async function closeVault(quit = false) {
       if (!(await guardWorkspace())) return
       if (active.value) {
         await store.saveLayout()
+        await store.closeEditorWindows()
         await call(() => bindings.CloseVault(store.sessionRef()))
       }
       store.clear()
@@ -524,8 +630,35 @@ function isPDFPath(path: string) {
   return /\.pdf$/i.test(path)
 }
 
-async function openNode(node: vault.Node, line = 0, expectedRevision?: string) {
-  if (!commitCurrentTable()) return
+function areaTab(areaId: string): Tab | undefined {
+  const area = areas.value.find(item => item.id === areaId)
+  if (!area) return undefined
+  const tab = tabs.value.find(item => item.key === area.activeKey && item.areaId === areaId)
+  return tab ?? tabs.value.find(item => item.areaId === areaId)
+}
+
+function paneForTab(tab: Tab) {
+  return paneRefs.value.get(tab.areaId ?? focusedAreaId.value)
+}
+
+function activeInArea(tab: Tab) {
+  const areaId = tab.areaId ?? focusedAreaId.value
+  return areaTab(areaId)?.key === tab.key
+}
+
+function paneTarget(areaId?: string) {
+  return paneRefs.value.get(areaId ?? focusedAreaId.value)
+}
+
+async function openNode(node: vault.Node, line = 0, expectedRevision?: string, areaId?: string, keepReadMode = false) {
+  const targetArea = areaId ?? focusedAreaId.value
+  const targetTab = areaTab(targetArea)
+  if (targetArea === focusedAreaId.value) {
+    if (!commitCurrentTable()) return
+  } else if (targetTab?.pendingCell) {
+    notice.value = 'Подтвердите или отмените правку ячейки в целевой области.'
+    return
+  }
   overview.value = undefined
   attachmentsPanelOpen.value = false
   if (isPDFPath(node.path)) {
@@ -541,11 +674,18 @@ async function openNode(node: vault.Node, line = 0, expectedRevision?: string) {
   } else if (node.kind === 'note' || node.kind === 'source') {
     inspectedImage.value = undefined
     inspectedAttachment.value = undefined
-    const tab = await store.openFile(node.id, commitCurrentTable)
-    if (tab && line > 0 && current.value?.key === tab.key) {
+    const tab = await store.openFileInArea(node.id, targetArea, () => !areaTab(targetArea)?.pendingCell)
+    if (tab && line > 0) {
       if (expectedRevision !== undefined && tab.dirty) notice.value = 'Сохраните правки, чтобы перейти к строке сохранённой версии.'
       else if (expectedRevision && tab.base.revision !== expectedRevision) notice.value = 'Файл изменился. Точная строка недоступна.'
-      else await goToLine(line)
+      else if (keepReadMode && tab.mode === 'read') {
+        store.recordNavigation({ line }, tab, targetArea)
+      } else {
+        if (tab.mode !== 'live' && !tab.base.readOnly) tab.mode = 'edit'
+        await nextTick()
+        paneForTab(tab)?.reveal(line)
+        store.recordNavigation({ line }, tab, targetArea)
+      }
     }
   } else {
     inspectedImage.value = undefined
@@ -763,23 +903,27 @@ async function toggleCurrentFavorite() {
 
 function openCollectionNode(fileId: string) {
   const sessionId = active.value?.sessionId
-  const request = ++linkRequest
+  const areaId = focusedAreaId.value
+  const request = nextLinkRequest(areaId)
   void openReference(fileId, '', 0, undefined, false, () =>
-    request === linkRequest && overview.value === 'collections' && active.value?.sessionId === sessionId)
+    request === currentLinkRequest(areaId) && overview.value === 'collections' && active.value?.sessionId === sessionId, '', areaId)
 }
 
 function openProblemNode(fileId: string, revision: string, line: number) {
   const sessionId = active.value?.sessionId
-  const request = ++linkRequest
+  const areaId = focusedAreaId.value
+  const request = nextLinkRequest(areaId)
   void openReference(fileId, revision, line, undefined, false, () =>
-    request === linkRequest && overview.value === 'problems' && active.value?.sessionId === sessionId)
+    request === currentLinkRequest(areaId) && overview.value === 'problems' && active.value?.sessionId === sessionId, '', areaId)
 }
 
 function openMention(item: app.MentionItem) {
-  const stillCurrent = currentDetails()
-  const request = ++linkRequest
+  const tab = current.value
+  const stillCurrent = currentDetails(tab)
+  const areaId = tab?.areaId ?? focusedAreaId.value
+  const request = nextLinkRequest(areaId)
   void openReference(item.fileId, item.revision, item.line, undefined, false, () =>
-    request === linkRequest && stillCurrent() && !current.value?.dirty)
+    request === currentLinkRequest(areaId) && stillCurrent() && !tab?.dirty, '', areaId)
 }
 
 function searchTag(key: string) {
@@ -789,82 +933,92 @@ function searchTag(key: string) {
 
 function openGraphNode(fileId: string) {
   const sessionId = active.value?.sessionId
-  const request = ++linkRequest
+  const areaId = focusedAreaId.value
+  const request = nextLinkRequest(areaId)
   void openReference(fileId, '', 0, undefined, false, () =>
-    request === linkRequest && overview.value === 'graph' && active.value?.sessionId === sessionId)
+    request === currentLinkRequest(areaId) && overview.value === 'graph' && active.value?.sessionId === sessionId, '', areaId)
 }
 
 function closeNoteLinks() {
   noteLinksOpen.value = false
   if (wikiChoice.value?.saved) {
-    linkRequest++
+    nextLinkRequest()
     choices.value = []
+    choicesAreaId.value = undefined
     wikiChoice.value = undefined
   }
   noteLinksToggle.value?.focus()
 }
 
-function currentDetails() {
+function currentDetails(tab = current.value) {
   const sessionId = active.value?.sessionId
-  const tab = current.value
   const revision = tab?.base.revision
   return () => noteLinksOpen.value && !overview.value && !inspectedImage.value && !recoveryOpen.value &&
     !!tab && active.value?.sessionId === sessionId &&
-    current.value?.key === tab.key && current.value.base.revision === revision
+    tabs.value.some(candidate => candidate.key === tab.key) && tab.base.revision === revision
 }
 
 function openDocumentLine(line: number, revision: string) {
   const tab = current.value
   if (!tab || tab.dirty || tab.base.revision !== revision) return
-  const stillCurrent = currentDetails()
-  const request = ++linkRequest
+  const stillCurrent = currentDetails(tab)
+  const areaId = tab.areaId ?? focusedAreaId.value
+  const request = nextLinkRequest(areaId)
   void openReference(tab.fileId, revision, line, undefined, false, () =>
-    request === linkRequest && stillCurrent() && !current.value?.dirty)
+    request === currentLinkRequest(areaId) && stillCurrent() && !tab.dirty, '', areaId)
 }
 
 function openBacklink(item: app.Backlink) {
-  const stillCurrent = currentDetails()
-  const request = ++linkRequest
-  void openReference(item.fileId, item.revision, item.line, undefined, false, () => request === linkRequest && stillCurrent())
+  const tab = current.value
+  const stillCurrent = currentDetails(tab)
+  const areaId = tab?.areaId ?? focusedAreaId.value
+  const request = nextLinkRequest(areaId)
+  void openReference(item.fileId, item.revision, item.line, undefined, false, () =>
+    request === currentLinkRequest(areaId) && stillCurrent(), '', areaId)
 }
 
 async function followOutgoing(item: indexModels.LinkItem) {
   const tab = current.value
   if (!tab || tab.base.revision !== item.revision) return
-  const request = ++linkRequest
-  const stillCurrent = currentDetails()
+  const areaId = tab.areaId ?? focusedAreaId.value
+  const request = nextLinkRequest(areaId)
+  const stillCurrent = currentDetails(tab)
   try {
     await call(() => bindings.OpenIndexed({
       ...store.sessionRef(), fileId: tab.fileId, revision: item.revision,
       line: 0, query: '', namesOnly: false, searchResult: false,
     }))
-    if (request === linkRequest && stillCurrent()) await follow(item.target, item.wiki, true)
+    if (request === currentLinkRequest(areaId) && stillCurrent()) await follow(item.target, item.wiki, true)
   } catch (reason) {
-    if (request === linkRequest && stillCurrent()) error.value = explanation(reason)
+    if (request === currentLinkRequest(areaId) && stillCurrent()) error.value = explanation(reason)
   }
 }
 
 async function follow(target: string, wiki = false, saved = false) {
   const from = current.value
   if (!from) return
-  const request = ++linkRequest
+  const areaId = from.areaId ?? focusedAreaId.value
+  const request = nextLinkRequest(areaId)
   choices.value = []
+  choicesAreaId.value = undefined
   wikiChoice.value = undefined
   const [file, fragment] = target.split('#', 2)
   const ref = store.sessionRef()
-  const currentPanel = currentDetails()
-  const stillCurrent = () => request === linkRequest && active.value?.sessionId === ref.sessionId &&
-    current.value?.key === from.key && (!saved || currentPanel())
+  const currentPanel = currentDetails(from)
+  const stillCurrent = () => request === currentLinkRequest(areaId) && active.value?.sessionId === ref.sessionId &&
+    tabs.value.some(candidate => candidate.key === from.key) && (!saved || currentPanel())
   try {
     if (!active.value?.fts5 && !wiki) {
       if (file) {
         const node = await call(() => bindings.ResolveLink({ ...ref, fromId: from.fileId, target }))
         if (!stillCurrent()) return
-        await openNode(node)
+        await openNode(node, 0, undefined, areaId)
       }
       if (fragment) {
+        const targetFragment = decodeURIComponent(fragment)
         await nextTick()
-        showHeading(decodeURIComponent(fragment))
+        showHeading(targetFragment, areaId)
+        store.recordNavigation({ fragment: targetFragment }, undefined, areaId)
       }
       return
     }
@@ -872,16 +1026,22 @@ async function follow(target: string, wiki = false, saved = false) {
     if (!stillCurrent()) return
     if (resolution.state === 'ambiguous') {
       choices.value = resolution.candidates
+      choicesAreaId.value = areaId
       if (wiki) wikiChoice.value = { tabKey: from.key, fragment: fragment ? '#' + fragment : '', saved }
       return
     }
     const choice = resolution.candidates[0]
     if (choice) {
       if (resolution.state === 'missing_anchor') notice.value = 'Раздел отсутствует. Открыта заметка.'
-      await openReference(choice.node.id, choice.revision, choice.line, undefined, false, stillCurrent)
+      await openReference(choice.node.id, choice.revision, choice.line, undefined, false, stillCurrent, '', areaId, true)
       if (choice.line === 0 && fragment && !choice.revision) {
+        const targetFragment = decodeURIComponent(fragment)
         await nextTick()
-        if (current.value?.fileId === choice.node.id) showHeading(decodeURIComponent(fragment))
+        const opened = areaTab(areaId)
+        if (opened?.fileId === choice.node.id) {
+          showHeading(targetFragment, areaId)
+          store.recordNavigation({ fragment: targetFragment }, opened, areaId)
+        }
       }
     } else {
       notice.value = resolution.state === 'blocked' ? 'Путь недоступен в текущей базе.' : 'Цель ссылки отсутствует.'
@@ -891,15 +1051,14 @@ async function follow(target: string, wiki = false, saved = false) {
   }
 }
 
-function showHeading(fragment: string) {
-  if (documentMode.value === 'live') editor.value?.heading(fragment)
-  else preview.value?.heading(fragment)
+function showHeading(fragment: string, areaId?: string) {
+  paneTarget(areaId ?? focusedAreaId.value)?.heading(fragment)
 }
 
 async function insertExactChoice(choice: app.LinkedTarget) {
-  const author = current.value
   const context = wikiChoice.value
-  if (!author || !context || author.key !== context.tabKey || !canInsertChoice.value) return
+  const author = context ? tabs.value.find(candidate => candidate.key === context.tabKey) : undefined
+  if (!author || !context || !canInsertChoice.value) return
   const parent = author.path.split('/').slice(0, -1)
   const target = choice.node.path.split('/')
   let shared = 0
@@ -907,9 +1066,10 @@ async function insertExactChoice(choice: app.LinkedTarget) {
   const relative = '../'.repeat(parent.length - shared) + target.slice(shared).map(encodeURIComponent).join('/')
   if (author.mode !== 'live') author.mode = 'edit'
   await nextTick()
-  if (current.value?.key !== author.key) return
-  editor.value?.insert('[[' + relative + context.fragment + ']]')
+  if (!tabs.value.some(candidate => candidate.key === author.key)) return
+  paneForTab(author)?.insert('[[' + relative + context.fragment + ']]')
   choices.value = []
+  choicesAreaId.value = undefined
   wikiChoice.value = undefined
 }
 
@@ -919,10 +1079,16 @@ async function goToLine(line: number, saved = true) {
   if (tab.dirty && saved) notice.value = 'Номер строки относится к сохранённой версии.'
   if (tab.mode !== 'live') tab.mode = 'edit'
   await nextTick()
-  if (current.value?.key === tab.key) editor.value?.reveal(line)
+  if (current.value?.key === tab.key) {
+    editor.value?.reveal(line)
+    store.recordNavigation({ line }, tab, tab.areaId ?? focusedAreaId.value)
+  }
 }
 
-async function openReference(fileId: string, revision: string, line: number, query?: string, namesOnly = false, stillCurrent = () => true, exactTag = '') {
+async function openReference(
+  fileId: string, revision: string, line: number, query?: string, namesOnly = false,
+  stillCurrent = () => true, exactTag = '', areaId?: string, keepReadMode = false,
+) {
   const ref = store.sessionRef()
   try {
     const checked = await call(() => bindings.OpenIndexed({
@@ -931,8 +1097,9 @@ async function openReference(fileId: string, revision: string, line: number, que
     if (ref.sessionId !== active.value?.sessionId || !stillCurrent()) return
     searchMode.value = undefined
     choices.value = []
+    choicesAreaId.value = undefined
     recoveryOpen.value = false
-    await openNode(checked.node, checked.line, checked.changed ? '' : revision)
+    await openNode(checked.node, checked.line, checked.changed ? '' : revision, areaId, keepReadMode)
     if (checked.changed) notice.value = 'Файл изменился. Открыто совпадение в текущей версии.'
   } catch (reason) {
     if (ref.sessionId === active.value?.sessionId && stillCurrent()) error.value = explanation(reason)
@@ -1428,9 +1595,9 @@ async function startPickedImport() {
   }
 }
 
-async function startDroppedImport(files: File[], placement: AttachmentPlacement) {
+async function startDroppedImport(tabKey: string | undefined, files: File[], placement: AttachmentPlacement) {
   if (gitSettings.value?.readOnly) return
-  const tab = current.value
+  const tab = tabKey ? tabs.value.find(candidate => candidate.key === tabKey) : current.value
   if (!tab || tab.base.readOnly || tab.missing || !isMarkdown(tab.path) || !files.length) return
   if (tab.pendingCell) {
     notice.value = 'Подтвердите или отмените правку ячейки перед вложением.'
@@ -1443,12 +1610,12 @@ async function startDroppedImport(files: File[], placement: AttachmentPlacement)
   }), placement)
 }
 
-function pasteAttachments(files: File[], range: { from: number; to: number }) {
-  void startDroppedImport(files, { from: range.from, to: range.to })
+function pasteAttachments(tabKey: string, files: File[], range: { from: number; to: number }) {
+  void startDroppedImport(tabKey, files, { from: range.from, to: range.to })
 }
 
-function dropAttachments(files: File[], position: number) {
-  void startDroppedImport(files, position)
+function dropAttachments(tabKey: string, files: File[], position: number) {
+  void startDroppedImport(tabKey, files, position)
 }
 
 function attachmentResultItems(batch: AttachmentBatch) {
@@ -1456,7 +1623,7 @@ function attachmentResultItems(batch: AttachmentBatch) {
 }
 
 function recoveryReferencePath(batch: AttachmentBatch) {
-  const tab = current.value
+  const tab = tabs.value.find(candidate => candidate.key === batch.tabKey) ?? current.value
   return tab && isMarkdown(tab.path) ? tab.path : batch.notePath
 }
 
@@ -1512,8 +1679,8 @@ async function finalizeAttachmentBatch(batch: AttachmentBatch) {
   void store.reloadFolders(doneItems.map(item => item.attachment!.path))
   const links = doneItems.map(item => markdownAttachmentLink(item.attachment!, batch.notePath))
   const tab = tabs.value.find(candidate => candidate.key === batch.tabKey)
-  const activeTab = current.value
-  let contextValid = !batch.stopped && !batch.needsRecovery && !!tab && activeTab?.key === batch.tabKey &&
+  const pane = tab ? paneForTab(tab) : undefined
+  let contextValid = !batch.stopped && !batch.needsRecovery && !!tab && !!pane && activeInArea(tab) &&
     tab.fileId === batch.fileId && tab.path === batch.notePath && tab.base.revision === batch.baseRevision &&
     tab.editSeq === batch.editSeq && !tab.pendingCell && !tab.base.readOnly && !gitSettings.value?.readOnly &&
     !tab.missing && isMarkdown(tab.path)
@@ -1534,10 +1701,11 @@ async function finalizeAttachmentBatch(batch: AttachmentBatch) {
       if (contextValid) {
         await nextTick()
         if (attachmentBatch.value !== batch || active.value?.sessionId !== batch.sessionId) return
-        if (current.value?.key !== batch.tabKey || tab.editSeq !== batch.editSeq ||
-          tab.base.revision !== batch.baseRevision || tab.pendingCell || !editor.value) {
-          recoveryReason = 'Заметка или буфер изменились во время импорта. Созданные файлы сохранены — получите ссылки заново.'
-        } else if (!editor.value.insertLinks(links, batch.placement)) {
+        const currentPane = paneForTab(tab)
+        if (!currentPane || !activeInArea(tab) || tab.editSeq !== batch.editSeq ||
+          tab.base.revision !== batch.baseRevision || tab.pendingCell) {
+          recoveryReason = 'Активная вкладка изменилась. Созданные файлы сохранены — получите ссылки для текущей заметки.'
+        } else if (!currentPane.insertLinks(links, batch.placement)) {
           recoveryReason = 'Редактор недоступен для вставки ссылок.'
         } else {
           batch.inserted = true
@@ -1547,7 +1715,9 @@ async function finalizeAttachmentBatch(batch: AttachmentBatch) {
   }
   if (!batch.inserted) {
     if (!recoveryReason) {
-      if (!tab || activeTab?.key !== batch.tabKey) {
+      if (!tab) {
+        recoveryReason = 'Целевая вкладка недоступна. Созданные файлы сохранены — получите ссылки для текущей заметки.'
+      } else if (!activeInArea(tab)) {
         recoveryReason = 'Активная вкладка изменилась. Созданные файлы сохранены — получите ссылки для текущей заметки.'
       } else if (tab.pendingCell) {
         recoveryReason = 'В таблице есть незавершённая правка ячейки. Созданные файлы сохранены — получите ссылки заново.'
@@ -1684,18 +1854,210 @@ function commitCurrentTable() {
   return true
 }
 
-function updatePendingCell(key: string, cell: PendingTableCell | undefined) {
-  const tab = tabs.value.find(candidate => candidate.key === key)
-  if (tab) tab.pendingCell = cell
+function openEditorWindow() {
+  void store.openEditorWindow(current.value)
 }
 
-function selectTab(tab: Tab) {
+function currentLineNumber(): number | undefined {
+  const tab = current.value
+  if (!tab) return undefined
+  const state = store.state(tab)
+  if (!state) return undefined
+  const offset = Math.max(0, Math.min(state.doc.length, tab.cursor))
+  return state.doc.lineAt(offset).number
+}
+
+async function addBookmarkAtCursor(kind: 'line' | 'heading') {
+  const tab = current.value
+  const line = currentLineNumber()
+  if (!tab || !line) {
+    notice.value = 'Откройте заметку и установите курсор.'
+    return
+  }
+  if (await bookmarks.add(tab.fileId, kind, line)) {
+    notice.value = kind === 'heading' ? 'Закладка раздела добавлена.' : 'Закладка строки добавлена.'
+  } else {
+    error.value = bookmarks.error || 'Не удалось добавить закладку.'
+  }
+}
+
+function previewLinkUnderCursor() {
+  const previewed = editor.value?.previewLinkAtCursor?.()
+  if (!previewed) notice.value = 'Установите курсор на локальную ссылку.'
+}
+
+async function updateTableOfContents() {
+  const tab = current.value
+  if (!tab || !isMarkdown(tab.path) || tab.base.readOnly || gitSettings.value?.readOnly) return
   if (!commitCurrentTable()) return
-  activeKey.value = tab.key
-  inspectedImage.value = undefined
-  inspectedAttachment.value = undefined
-  attachmentsPanelOpen.value = false
-  overview.value = undefined
+  await editor.value?.updateTableOfContents()
+}
+
+async function jumpToWritingLine(line: number) {
+  const tab = current.value
+  if (!tab) return
+  writingOpen.value = false
+  if (!tab.base.readOnly && tab.mode === 'read') tab.mode = 'edit'
+  await nextTick()
+  editor.value?.reveal(line)
+}
+
+function applySpellSuggestion(finding: { start: number; end: number; word: string }, suggestion: string) {
+  const tab = current.value
+  if (!tab || writing.spellKey !== tab.key || writing.spellVersion !== tab.editSeq ||
+    writing.spellText !== store.text(tab)) {
+    writing.spellError = 'Текст изменился после проверки. Повторите проверку.'
+    return
+  }
+  const ok = editor.value?.replaceTextRange(finding.start, finding.end, suggestion, writing.spellText)
+  if (!ok) {
+    writing.spellError = 'Не удалось применить подсказку: текст изменился.'
+    return
+  }
+  notice.value = `Исправлено: ${finding.word} → ${suggestion}`
+  const updated = current.value
+  if (updated) writing.scheduleCheck(updated.key, updated.editSeq, store.text(updated))
+}
+
+function applyFormatPreview(preview: FormatPreview) {
+  const tab = current.value
+  if (!tab || preview.key !== tab.key || preview.version !== tab.editSeq || preview.baseText !== store.text(tab)) {
+    writing.formatError = 'Текст изменился после просмотра форматирования. Проверьте форматирование снова.'
+    return
+  }
+  const ok = editor.value?.applyTextEdits(preview.edits, preview.baseText)
+  if (!ok) {
+    writing.formatError = 'Не удалось применить форматирование: текст изменился.'
+    return
+  }
+  writing.cancelFormat()
+  notice.value = 'Форматирование применено.'
+  const updated = current.value
+  if (updated) writing.scheduleCheck(updated.key, updated.editSeq, store.text(updated))
+}
+
+async function openBookmark(bookmark: vault.BookmarkView) {
+  if (bookmark.state !== 'resolved' || !bookmark.fileId) {
+    notice.value = bookmark.state === 'ambiguous'
+      ? 'Закладка неоднозначна. Перепривяжите её к нужной позиции.'
+      : 'Цель закладки недоступна. Перепривяжите её к текущей позиции.'
+    return
+  }
+  if (!commitCurrentTable()) return
+  const sessionId = active.value?.sessionId
+  const fileId = bookmark.fileId
+  const line = bookmark.currentLine || bookmark.line || 1
+  await runWorkspaceTransition(async () => {
+    const tab = await store.openFile(fileId, commitCurrentTable)
+    if (!tab || active.value?.sessionId !== sessionId) return
+    if (!tab.base.readOnly && tab.mode !== 'live') tab.mode = 'edit'
+    await nextTick()
+    const areaId = tab.areaId ?? focusedAreaId.value
+    paneForTab(tab)?.reveal(line)
+    store.recordNavigation({ line }, tab, areaId)
+    bookmarksOpen.value = false
+  })
+}
+
+async function navigateHistoryInArea(areaId: string, direction: -1 | 1) {
+  if (workspaceLocked.value) return
+  let result = await store.navigateHistory(areaId, direction)
+  if (!result.ok && result.entry) {
+    const action = await ask({
+      title: 'Недоступная запись истории',
+      message: result.message ?? 'Документ из истории недоступен.',
+      primary: 'Пропустить запись',
+    })
+    if (action !== 'primary') {
+      notice.value = result.message ?? 'Переход отменён.'
+      return
+    }
+    result = await store.navigateHistory(areaId, direction, { skipMissing: true })
+  }
+  if (!result.ok) {
+    if (result.message) notice.value = result.message
+    return
+  }
+  await nextTick()
+  const pane = paneTarget(areaId)
+  if (result.entry?.fragment) pane?.heading(result.entry.fragment)
+  else if (result.entry?.line) pane?.reveal(result.entry.line)
+  else {
+    pane?.restoreScroll(result.entry?.editorScroll ?? 0, result.entry?.previewScroll ?? 0)
+    if (result.tab && result.tab.mode !== 'read') pane?.focus()
+  }
+}
+
+async function openNamedWorkspaceSet(name: string) {
+  if (workspaceLocked.value || switching.value) return
+  const prepared = await store.prepareNamedWorkspace(name)
+  if (!prepared) return
+  let applied = false
+  await runWorkspaceTransition(async () => {
+    if (!(await guard(tabs.value, 'switch'))) return
+    await store.applyPreparedNamedWorkspace(prepared)
+    applied = true
+  })
+  if (applied) {
+    workspacesOpen.value = false
+    recoveryOpen.value = recoveryCount.value > 0
+    inspectedImage.value = undefined
+    inspectedAttachment.value = undefined
+    attachmentsPanelOpen.value = false
+  }
+}
+
+async function openRefactorCommands(operation = '') {
+  if (!active.value || switching.value || workspaceLocked.value) return
+  if (!commitCurrentTable()) return
+  if (!(await ensureInputSettled(tabs.value, 'refactor'))) return
+  refactorInitialOperation.value = operation || 'replace'
+  commandsOpen.value = true
+}
+
+async function openGlobalReplace() {
+  await openRefactorCommands('replace')
+}
+
+async function openExtract() {
+  await openRefactorCommands('extract')
+}
+
+async function openMerge() {
+  await openRefactorCommands('merge')
+}
+
+function openAreaBeside() {
+  const tab = current.value
+  if (!tab) return
+  store.openAreaWithView(tab, { mode: tab.mode })
+}
+
+function closeTabByKey(key: string) {
+  const tab = tabs.value.find(candidate => candidate.key === key)
+  if (tab) void closeTab(tab)
+}
+
+function sourceLineFromPane(key: string, line: number) {
+  const tab = tabs.value.find(candidate => candidate.key === key)
+  if (!tab) return
+  store.activateTab(tab)
+  if (tab.mode !== 'edit' && tab.mode !== 'live') tab.mode = 'edit'
+  void goToLine(line, false)
+}
+
+function selectImageFromPane(key: string, order: number) {
+  const tab = tabs.value.find(candidate => candidate.key === key)
+  if (!tab) return
+  store.activateTab(tab)
+  openImageParamsFromPreview(order)
+}
+
+function resizeAreas(areaId: string, delta: number) {
+  const area = areas.value.find(item => item.id === areaId)
+  if (!area) return
+  const currentSize = area.size || 1
+  store.resizeArea(areaId, currentSize + delta)
 }
 
 function showOverview(kind: 'graph' | 'tags' | 'collections' | 'problems') {
@@ -1715,11 +2077,6 @@ function toggleRecovery() {
   attachmentsPanelOpen.value = false
   recoveryOpen.value = !recoveryOpen.value
   if (recoveryOpen.value) void store.loadRecovery()
-}
-
-function updateSource(key: string, state: NonNullable<typeof editorState.value>, changed: boolean) {
-  const tab = tabs.value.find(candidate => candidate.key === key)
-  if (tab) store.updateEditor(tab, state, changed)
 }
 
 function resizeSidebar(width: number) {
@@ -1799,52 +2156,255 @@ async function navigateCitation(citation: app.CitationResponse) {
   if (!editor.value?.revealRange(line, column, source.text)) await goToLine(line)
 }
 
-function keys(event: KeyboardEvent) {
-  if (workspaceLocked.value) return
-  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || modal.value || gitOpen.value || diagnosticsOpen.value ||
-    commandsOpen.value || refactorOpen.value || exportOpen.value || privacySettingsOpen.value || assistant.review || assistant.continuity || assistant.exportPreview) return
-  const tab = current.value
-  const code = (!event.code || event.code === 'Unidentified') && /^[a-z]$/iu.test(event.key)
-    ? 'Key' + event.key.toUpperCase() : event.code
-  switch (code) {
-    case 'KeyA':
-      if (!event.shiftKey || !active.value) break
-      event.preventDefault()
-      toggleAssistant(!assistantOpen.value)
-      break
-    case 'KeyG':
-      if (!event.shiftKey || !active.value) break
-      event.preventDefault()
-      gitOpen.value = true
-      break
-    case 'KeyK':
-    case 'KeyP':
-    case 'KeyF':
-      if (!active.value?.fts5 || (code === 'KeyF' && !event.shiftKey)) break
-      event.preventDefault()
-      searchMode.value = code === 'KeyP' ? 'names' : code === 'KeyF' ? 'filters' : 'search'
-      break
-    case 'KeyN':
-      event.preventDefault()
-      void create(false)
-      break
-    case 'KeyS':
-      if (!tab) break
-      event.preventDefault()
-      void save()
-      break
-    case 'KeyE':
-      if (!tab) break
-      event.preventDefault()
-      setMode(tab.mode === 'read' ? 'edit' : 'read')
-      break
-    case 'KeyW':
-      if (!tab) break
-      event.preventDefault()
-      void closeTab(tab)
-      break
+const commandContext: CommandContext = {
+  get hasVault() { return !!active.value },
+  get switching() { return switching.value },
+  get workspaceLocked() { return workspaceLocked.value },
+  get fts5() { return !!active.value?.fts5 },
+  get indexRunning() { return !!indexStatus.value?.running },
+  get indexSchemaUnsupported() { return indexStatus.value?.code === 'INDEX_SCHEMA' },
+  get gitReadOnly() { return !!gitSettings.value?.readOnly },
+  get hasCurrent() { return !!current.value },
+  get currentReadOnly() { return !!current.value?.base.readOnly },
+  get currentMarkdown() { return !!current.value && isMarkdown(current.value.path) },
+  get currentDirty() { return !!current.value && (current.value.dirty || current.value.uncertain) },
+  get currentSaving() { return !!current.value?.saving },
+  get currentPendingCell() { return !!current.value?.pendingCell },
+  get currentConflict() { return !!current.value?.disk },
+  get currentMissing() { return !!current.value?.missing },
+  get currentUncertain() { return !!current.value?.uncertain },
+  get currentMode() { return documentMode.value ?? current.value?.mode ?? 'read' },
+  get canExportNote() { return canExportNote.value },
+  get hasSelection() {
+    const tab = current.value
+    const selection = tab ? store.state(tab)?.selection.main : undefined
+    return !!selection && selection.from !== selection.to
+  },
+  get paletteOpen() { return paletteOpen.value },
+  get zen() { return zen.value },
+  get areaCount() { return areas.value.length },
+  get canGoBack() { return store.canGoBack(focusedAreaId.value) },
+  get canGoForward() { return store.canGoForward(focusedAreaId.value) },
+  get selectionRangeCount() {
+    const tab = current.value
+    return tab ? (store.state(tab)?.selection.ranges.length ?? 1) : 1
+  },
+  contextToken() {
+    const tab = current.value
+    const selection = tab ? store.state(tab)?.selection.main : undefined
+    return [
+      active.value?.sessionId ?? '', focusedAreaId.value, activeKey.value, tab?.key ?? '',
+      tab?.editSeq ?? 0, tab?.base.revision ?? '', tab?.base.readOnly ? '1' : '0', tab?.mode ?? '',
+      selection ? selection.anchor + ':' + selection.head : '',
+    ].join('|')
+  },
+  chooseVault: () => choose(),
+  closeVault: () => closeVault(),
+  toggleExplorer: () => { explorerOpen.value = !explorerOpen.value },
+  toggleGit: () => { gitOpen.value = true },
+  toggleAssistant: () => { toggleAssistant(!assistantOpen.value) },
+  openRefactorCommands: () => openRefactorCommands(),
+  openGlobalReplace: () => openGlobalReplace(),
+  openExtract: () => openExtract(),
+  openMerge: () => openMerge(),
+  openTemplate: () => openTemplate(),
+  openToday: () => openToday(),
+  openCapture: () => openCapture(),
+  openNotesSettings: () => { notesSettingsOpen.value = true },
+  openExport: next => openExport(next),
+  openPrivacySettings: () => { privacySettingsOpen.value = true },
+  openAttachmentSettings: () => { attachmentSettingsOpen.value = true },
+  showAttachmentPanel: () => showAttachmentPanel(),
+  openAutoSaveSettings: () => { autoSaveSettingsOpen.value = true },
+  openRendererSettings: () => { rendererSettingsOpen.value = true },
+  toggleRecovery: () => toggleRecovery(),
+  openDiagnostics: () => { diagnosticsOpen.value = true },
+  openSearch: mode => { searchMode.value = mode },
+  create: folder => create(folder),
+  refreshFolder: () => { void store.loadFolder(selectedFolder.value) },
+  openOverview: kind => {
+    if (kind === 'graph') openGraphOverview()
+    else showOverview(kind)
+  },
+  saveDocument: () => save(),
+  closeCurrentTab: async () => {
+    const tab = current.value
+    if (tab) await closeTab(tab)
+  },
+  setMode: mode => setMode(mode),
+  toggleEditMode: () => {
+    const tab = current.value
+    if (tab) setMode(tab.mode === 'read' ? 'edit' : 'read')
+  },
+  openAreaBeside: () => openAreaBeside(),
+  closeFocusedArea: () => { store.closeArea(focusedAreaId.value) },
+  focusAreaOffset: direction => {
+    const index = areas.value.findIndex(area => area.id === focusedAreaId.value)
+    if (index < 0 || areas.value.length < 2) return
+    const next = (index + direction + areas.value.length) % areas.value.length
+    const target = areas.value[next]
+    if (target) store.focusArea(target.id)
+  },
+  openEditorWindow: () => openEditorWindow(),
+  importImage: () => importImage(),
+  startPickedImport: () => startPickedImport(),
+  openImageParamsAtSelection: () => openImageParamsAtSelection(),
+  insertTable: () => { editor.value?.createTable() },
+  openBasesCreate: () => openBasesCreate(),
+  askAboutSelection: () => askAboutSelection(),
+  toggleFavorite: () => toggleCurrentFavorite(),
+  toggleNoteLinks: () => { noteLinksOpen.value = !noteLinksOpen.value },
+  openNoteGraph: () => openNoteGraph(),
+  copyCurrent: async () => { if (current.value) await store.copy(content.value) },
+  openPalette: () => openPalette(),
+  openWorkspaceSets: () => { workspacesOpen.value = true },
+  navigateHistory: direction => navigateHistoryInArea(focusedAreaId.value, direction),
+  openBookmarks: () => { bookmarksOpen.value = true },
+  openHistory: () => { historyOpen.value = true },
+  addBookmark: kind => addBookmarkAtCursor(kind),
+  previewLinkAtCursor: () => previewLinkUnderCursor(),
+  updateTableOfContents: () => updateTableOfContents(),
+  openWriting: () => { writingOpen.value = true },
+  toggleZen: () => toggleZen(),
+  indexAction: rebuild => indexAction(rebuild),
+}
+const commandRegistry = createCommandRegistry(APP_COMMANDS, commandContext)
+const paletteItems = computed(() => commandRegistry.items())
+
+function openPalette() {
+  if (workspaceLocked.value || paletteOpen.value) return
+  paletteToken.value = commandContext.contextToken()
+  paletteOpen.value = true
+}
+
+async function executeCommand(id: string): Promise<CommandResult> {
+  const result = await commandRegistry.execute(id)
+  if (!result.ok && result.message) notice.value = result.message
+  return result
+}
+
+async function runPaletteCommand(id: string, token: string): Promise<CommandResult> {
+  const check = commandRegistry.check(id, token)
+  if (!check.ok) return check
+  paletteOpen.value = false
+  await nextTick()
+  const result = await commandRegistry.execute(id, token)
+  if (!result.ok && result.message) notice.value = result.message
+  return result
+}
+
+async function isWindowFullscreen(): Promise<boolean> {
+  if (!('runtime' in window)) return false
+  try {
+    return await WindowIsFullscreen()
+  } catch {
+    return false
   }
 }
+
+function applyWindowFullscreen(fullscreen: boolean) {
+  if (!('runtime' in window)) return
+  try {
+    if (fullscreen) WindowFullscreen()
+    else WindowUnfullscreen()
+  } catch {
+    // Browser-only previews do not expose the Wails runtime.
+  }
+}
+
+async function toggleZen() {
+  if (!active.value || workspaceLocked.value) return
+  if (!zen.value) {
+    if (!current.value) {
+      notice.value = 'Откройте заметку для режима Zen.'
+      return
+    }
+    zenReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const wasFullscreen = await isWindowFullscreen()
+    zenSnapshot = {
+      explorerOpen: explorerOpen.value,
+      assistantOpen: assistantOpen.value,
+      assistantFullscreen: assistantFullscreen.value,
+      sidebarWidth: sidebarWidth.value,
+      assistantWidth: assistantWidth.value,
+      noteLinksOpen: noteLinksOpen.value,
+      attachmentsPanelOpen: attachmentsPanelOpen.value,
+      recoveryOpen: recoveryOpen.value,
+      overview: overview.value,
+      inspectedImage: inspectedImage.value,
+      inspectedAttachment: inspectedAttachment.value,
+      wasFullscreen,
+    }
+    overview.value = undefined
+    inspectedImage.value = undefined
+    inspectedAttachment.value = undefined
+    noteLinksOpen.value = false
+    attachmentsPanelOpen.value = false
+    recoveryOpen.value = false
+    assistantFullscreen.value = false
+    zen.value = true
+    applyWindowFullscreen(true)
+    await nextTick()
+    if (documentMode.value !== 'read') editor.value?.focus()
+    return
+  }
+  const snapshot = zenSnapshot
+  zenSnapshot = undefined
+  zen.value = false
+  applyWindowFullscreen(snapshot?.wasFullscreen === true)
+  if (snapshot) {
+    explorerOpen.value = snapshot.explorerOpen
+    assistantOpen.value = snapshot.assistantOpen
+    assistantFullscreen.value = snapshot.assistantFullscreen
+    sidebarWidth.value = snapshot.sidebarWidth
+    assistantWidth.value = snapshot.assistantWidth
+    noteLinksOpen.value = snapshot.noteLinksOpen
+    attachmentsPanelOpen.value = snapshot.attachmentsPanelOpen
+    recoveryOpen.value = snapshot.recoveryOpen
+    overview.value = snapshot.overview
+    inspectedImage.value = snapshot.inspectedImage
+    inspectedAttachment.value = snapshot.inspectedAttachment
+  }
+  await nextTick()
+  const focusTarget = zenReturnFocus
+  zenReturnFocus = null
+  if (current.value && documentMode.value !== 'read') editor.value?.focus()
+  else if (focusTarget?.isConnected && focusTarget.getClientRects().length) focusTarget.focus()
+}
+
+function keys(event: KeyboardEvent) {
+  if (workspaceLocked.value) return
+  if (event.isComposing || paletteOpen.value) return
+  if (modal.value || gitOpen.value || diagnosticsOpen.value || commandsOpen.value ||
+    refactorOpen.value || exportOpen.value || privacySettingsOpen.value || captureOpen.value ||
+    basesCreateOpen.value || assistant.review || assistant.continuity || assistant.exportPreview ||
+    hotkeyModalOpen.value) return
+  if ((event.key === 'Escape' || event.code === 'Escape') && linkPreview.visible) {
+    event.preventDefault()
+    linkPreview.hide()
+    return
+  }
+  if ((event.key === 'Escape' || event.code === 'Escape') && zen.value &&
+    !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault()
+    void toggleZen()
+    return
+  }
+  const command = commandRegistry.matchShortcut(event)
+  if (!command) return
+  event.preventDefault()
+  void executeCommand(command.id)
+}
+
+watch([
+  () => active.value?.sessionId, () => current.value?.key, () => current.value?.editSeq,
+  () => current.value?.base.readOnly, () => current.value?.mode, () => writing.spellEnabled,
+], () => {
+  const tab = current.value
+  if (!active.value || !tab || !isMarkdown(tab.path) || tab.base.readOnly || tab.missing ||
+    writing.sessionId !== active.value.sessionId) return
+  writing.scheduleCheck(tab.key, tab.editSeq, store.text(tab))
+}, { flush: 'post' })
 
 function onWindowFocus() {
   void store.checkDisk()
@@ -1857,15 +2417,20 @@ onMounted(() => {
   unsubscribeAnswer = onAnswer(assistant.receive)
   unsubscribeAutoCommit = onAutoCommit(git.receiveAutoCommit)
   unsubscribeHotkey = onCaptureHotkey(event => { void routeHotkeyCall(event) })
+  unsubscribeEditorWindow = onEditorWindow(event => { void store.receiveEditorWindowEvent(event) })
   ticker = setInterval(() => { void store.checkDisk() }, 3500)
   window.addEventListener('keydown', keys, true)
   window.addEventListener('focus', onWindowFocus)
 })
 onBeforeUnmount(() => {
+  if (zen.value) applyWindowFullscreen(zenSnapshot?.wasFullscreen === true)
   unsubscribe?.()
   unsubscribeAnswer?.()
   unsubscribeAutoCommit?.()
   unsubscribeHotkey?.()
+  unsubscribeEditorWindow?.()
+  linkPreview.hide()
+  writing.reset()
   assistant.bind('')
   git.bind('')
   clearInterval(ticker)
@@ -1877,34 +2442,40 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="shell">
+  <div class="shell" :class="{ 'zen-mode': zen }">
+    <button v-if="zen" type="button" class="ghost zen-exit-button" title="Esc" @click="executeCommand('zen.toggle')">
+      Выйти из Zen <kbd>Esc</kbd>
+    </button>
     <header class="topbar" :inert="workspaceLocked || captureSending">
       <div class="brand"><img class="brand-mark" :src="atlasIcon" alt=""> Атлас</div>
       <span v-if="active" class="vault-name">{{ active.name }}</span>
-      <button v-if="active?.fts5" class="button global-search" aria-label="Поиск" title="Ctrl+K" @click="searchMode = 'search'">Поиск <kbd>Ctrl+K</kbd></button>
+      <button class="ghost command-palette-toggle" title="Ctrl+Shift+P" @click="executeCommand('app.palette')">Команды</button>
+      <button v-if="active?.fts5" class="button global-search" aria-label="Поиск" title="Ctrl+K" @click="executeCommand('search.search')">Поиск <kbd>Ctrl+K</kbd></button>
       <div class="top-actions">
-        <button v-if="active" class="ghost" :aria-pressed="explorerOpen" @click="explorerOpen = !explorerOpen">Файлы</button>
-        <button v-if="active" class="ghost git-toggle" aria-label="Git" title="Ctrl+Shift+G" @click="gitOpen = true">
+        <button v-if="active" class="ghost" :aria-pressed="explorerOpen" @click="executeCommand('explorer.toggle')">Файлы</button>
+        <button v-if="active" class="ghost workspace-sets-toggle" @click="executeCommand('workspaceSets.open')">Пространства</button>
+        <button v-if="active" class="ghost bookmarks-toggle" @click="executeCommand('bookmarks.open')">Закладки</button>
+        <button v-if="active" class="ghost git-toggle" aria-label="Git" title="Ctrl+Shift+G" @click="executeCommand('git.toggle')">
           Git<span v-if="gitStatus"> · {{ gitStatus.branch || 'Detached HEAD' }}</span>
         </button>
-        <button v-if="active" ref="assistantToggle" class="ghost" title="Ctrl+Shift+A" :aria-expanded="assistantOpen" @click="toggleAssistant(!assistantOpen)">Ассистент</button>
-        <button v-if="active" class="ghost refactor-commands-toggle" @click="commandsOpen = true">Операции</button>
-        <button v-if="active" class="ghost template-toggle" @click="openTemplate">Создать по шаблону</button>
-        <button v-if="active" class="ghost open-today-toggle" @click="openToday">Открыть сегодня</button>
-        <button v-if="active" class="ghost capture-toggle" @click="openCapture">Быстрый захват</button>
-        <button v-if="active" class="ghost notes-settings-toggle" @click="notesSettingsOpen = true">Заметки</button>
-        <button v-if="active" class="ghost export-note-toggle" :disabled="!canExportNote" title="Печать, PDF или автономный HTML текущей заметки" @click="openExport('note')">Экспорт</button>
-        <button v-if="active" class="ghost export-site-toggle" title="Автономный сайт из папки или всей базы" @click="openExport('site')">Сайт</button>
-        <button v-if="active" class="ghost privacy-settings-toggle" @click="privacySettingsOpen = true">Приватные папки</button>
-        <button v-if="active" class="ghost attachment-settings-toggle" @click="attachmentSettingsOpen = true">Настройки вложений</button>
-        <button v-if="active" class="ghost attachments-toggle" aria-label="Вложения" @click="showAttachmentPanel">Вложения</button>
-        <button v-if="active" class="ghost" @click="autoSaveSettingsOpen = true">Настройки</button>
-        <button v-if="active" class="ghost" @click="rendererSettingsOpen = true">Рендереры</button>
-        <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="toggleRecovery">
+        <button v-if="active" ref="assistantToggle" class="ghost" title="Ctrl+Shift+A" :aria-expanded="assistantOpen" @click="executeCommand('assistant.toggle')">Ассистент</button>
+        <button v-if="active" class="ghost refactor-commands-toggle" @click="executeCommand('refactor.commands')">Операции</button>
+        <button v-if="active" class="ghost template-toggle" @click="executeCommand('template.open')">Создать по шаблону</button>
+        <button v-if="active" class="ghost open-today-toggle" @click="executeCommand('daily.open')">Открыть сегодня</button>
+        <button v-if="active" class="ghost capture-toggle" @click="executeCommand('capture.open')">Быстрый захват</button>
+        <button v-if="active" class="ghost notes-settings-toggle" @click="executeCommand('notes.settings')">Заметки</button>
+        <button v-if="active" class="ghost export-note-toggle" :disabled="!canExportNote" title="Печать, PDF или автономный HTML текущей заметки" @click="executeCommand('export.note')">Экспорт</button>
+        <button v-if="active" class="ghost export-site-toggle" title="Автономный сайт из папки или всей базы" @click="executeCommand('export.site')">Сайт</button>
+        <button v-if="active" class="ghost privacy-settings-toggle" @click="executeCommand('privacy.settings')">Приватные папки</button>
+        <button v-if="active" class="ghost attachment-settings-toggle" @click="executeCommand('attachment.settings')">Настройки вложений</button>
+        <button v-if="active" class="ghost attachments-toggle" aria-label="Вложения" @click="executeCommand('attachments.toggle')">Вложения</button>
+        <button v-if="active" class="ghost" @click="executeCommand('autosave.settings')">Настройки</button>
+        <button v-if="active" class="ghost" @click="executeCommand('renderer.settings')">Рендереры</button>
+        <button v-if="active" class="ghost" :aria-expanded="recoveryOpen" @click="executeCommand('recovery.toggle')">
           Восстановление<span v-if="recoveryCount"> · {{ recoveryCount }}</span>
         </button>
-        <button v-if="active" class="ghost" :disabled="switching" @click="closeVault()">Закрыть базу</button>
-        <button class="button" :disabled="switching || forgetting" @click="choose()">Открыть папку</button>
+        <button v-if="active" class="ghost" :disabled="switching" @click="executeCommand('vault.close')">Закрыть базу</button>
+        <button class="button" :disabled="switching || forgetting" @click="executeCommand('vault.choose')">Открыть папку</button>
       </div>
     </header>
 
@@ -1913,6 +2484,11 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="notice" class="message global-message" role="status">
       <span>{{ notice }}</span><button class="ghost" aria-label="Скрыть уведомление" @click="notice = ''">×</button>
+    </div>
+    <div v-if="store.historyWarning" class="message global-message history-warning-banner" role="alert">
+      <span>{{ store.historyWarning.message }}</span>
+      <button type="button" class="link-button" @click="historyOpen = true">Открыть историю и повторить</button>
+      <button type="button" class="ghost" aria-label="Скрыть предупреждение истории" @click="store.historyWarning = undefined">×</button>
     </div>
     <div v-if="autoCommitLabel" class="message global-message" role="status">
       <span>{{ autoCommitLabel }}</span>
@@ -1926,7 +2502,7 @@ onBeforeUnmount(() => {
       <section>
         <h1>Локальная база знаний</h1>
         <p>Откройте папку с заметками Markdown.</p>
-        <button ref="chooseFolder" class="button primary" :disabled="switching || forgetting" @click="choose()">Выбрать папку</button>
+        <button ref="chooseFolder" class="button primary" :disabled="switching || forgetting" @click="executeCommand('vault.choose')">Выбрать папку</button>
         <div v-if="recent.length" class="recent">
           <h2>Недавние базы</h2>
           <div v-for="profile in recent" :key="profile.vaultId" class="recent-row">
@@ -1950,9 +2526,9 @@ onBeforeUnmount(() => {
     >
       <aside v-if="explorerOpen" class="explorer">
         <div class="explorer-actions">
-          <button class="ghost" title="Ctrl+N" @click="create(false)">+ Заметка</button>
-          <button class="ghost" @click="create(true)">+ Папка</button>
-          <button class="ghost" aria-label="Обновить папку" @click="store.loadFolder(selectedFolder)">↻</button>
+          <button class="ghost" title="Ctrl+N" @click="executeCommand('file.create')">+ Заметка</button>
+          <button class="ghost" @click="executeCommand('file.createFolder')">+ Папка</button>
+          <button class="ghost" aria-label="Обновить папку" @click="executeCommand('folder.refresh')">↻</button>
         </div>
         <WorkspaceTree ref="tree" @open="openNode" />
       </aside>
@@ -1967,31 +2543,19 @@ onBeforeUnmount(() => {
 
       <main class="work-area">
         <nav class="knowledge-nav" aria-label="Обзор базы">
-          <button ref="graphToggle" type="button" class="ghost" :aria-pressed="overview === 'graph'" @click="openGraphOverview">
+          <button ref="graphToggle" type="button" class="ghost" :aria-pressed="overview === 'graph'" @click="executeCommand('overview.graph')">
             Граф связей
           </button>
-          <button ref="tagToggle" type="button" class="ghost" :aria-pressed="overview === 'tags'" @click="showOverview('tags')">
+          <button ref="tagToggle" type="button" class="ghost" :aria-pressed="overview === 'tags'" @click="executeCommand('overview.tags')">
             Облако тегов
           </button>
-          <button ref="collectionsToggle" type="button" class="ghost" :aria-pressed="overview === 'collections'" @click="showOverview('collections')">
+          <button ref="collectionsToggle" type="button" class="ghost" :aria-pressed="overview === 'collections'" @click="executeCommand('overview.collections')">
             Подборки
           </button>
-          <button ref="problemsToggle" type="button" class="ghost" :aria-pressed="overview === 'problems'" @click="showOverview('problems')">
+          <button ref="problemsToggle" type="button" class="ghost" :aria-pressed="overview === 'problems'" @click="executeCommand('overview.problems')">
             Проблемы ссылок
           </button>
         </nav>
-        <div v-if="tabs.length" class="tabs" aria-label="Открытые вкладки">
-          <div v-for="tab in tabs" :key="tab.key" class="tab" :class="{ 'active-tab': activeKey === tab.key && !inspectedImage && !overview }">
-            <button
-              :title="tab.path" :aria-label="tab.path.split('/').at(-1) + ' — ' + store.statusLabel(tab)"
-              :aria-current="activeKey === tab.key && !inspectedImage && !overview ? 'page' : undefined" @click="selectTab(tab)"
-            >
-              {{ tab.path.split('/').at(-1) }}<span class="save-state" :class="store.tabStatus(tab)" aria-hidden="true">{{ store.tabStatus(tab) === 'saved' ? '✓' : store.tabStatus(tab) === 'external' ? '!' : '●' }}</span>
-            </button>
-            <button class="close-tab" :aria-label="'Закрыть ' + tab.path" @click="closeTab(tab)">×</button>
-          </div>
-        </div>
-
         <section v-if="attachmentBatch" class="attachment-results" role="region" aria-label="Результаты вложений">
           <div class="section-title">
             <h2>Вложения</h2>
@@ -2093,32 +2657,39 @@ onBeforeUnmount(() => {
           <div class="document-toolbar">
             <span class="document-path">{{ current.path }}</span>
             <div class="row-actions">
-              <button v-if="isMarkdown(current.path)" ref="noteLinksToggle" class="ghost" :aria-expanded="noteLinksOpen" @click="noteLinksOpen = !noteLinksOpen">Сведения</button>
-              <button v-if="isMarkdown(current.path)" type="button" class="ghost note-graph-button" @click="openNoteGraph">Граф заметки</button>
+              <button v-if="isMarkdown(current.path)" ref="noteLinksToggle" class="ghost" :aria-expanded="noteLinksOpen" @click="executeCommand('document.noteLinks')">Сведения</button>
+              <button v-if="isMarkdown(current.path)" type="button" class="ghost note-graph-button" @click="executeCommand('document.noteGraph')">Граф заметки</button>
               <button
                 v-if="isMarkdown(current.path)" type="button" class="ghost favorite-toggle"
-                :aria-pressed="currentFavorite" @click="toggleCurrentFavorite"
+                :aria-pressed="currentFavorite" @click="executeCommand('document.favoriteToggle')"
               >{{ currentFavorite ? '★ В избранном' : '☆ В избранное' }}</button>
-              <button v-if="askSelection" class="ghost" @click="askAboutSelection">Спросить о выделении</button>
+              <button v-if="askSelection" class="ghost" @click="executeCommand('assistant.askSelection')">Спросить о выделении</button>
               <div v-if="!current.base.readOnly && !gitSettings?.readOnly" class="segment" aria-label="Режим документа">
-                <button :aria-pressed="current.mode === 'read'" @click="setMode('read')">Чтение</button>
-                <button :aria-pressed="current.mode === 'edit'" title="Ctrl+E" @click="setMode('edit')">Правка</button>
-                <button v-if="isMarkdown(current.path)" :aria-pressed="current.mode === 'live'" @click="setMode('live')">Живой предпросмотр</button>
-                <button class="split-mode" :aria-pressed="current.mode === 'split'" @click="setMode('split')">Рядом</button>
+                <button :aria-pressed="current.mode === 'read'" @click="executeCommand('document.mode.read')">Чтение</button>
+                <button :aria-pressed="current.mode === 'edit'" title="Ctrl+E" @click="executeCommand('document.mode.edit')">Правка</button>
+                <button v-if="isMarkdown(current.path)" :aria-pressed="current.mode === 'live'" @click="executeCommand('document.mode.live')">Живой предпросмотр</button>
+                <button class="split-mode" :aria-pressed="current.mode === 'split'" @click="executeCommand('document.mode.split')">Рядом</button>
               </div>
-              <button v-else-if="current.mode !== 'read'" class="ghost" @click="setMode('read')">Чтение</button>
-              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost attachment-button" @click="importImage()">Вставить изображение</button>
-              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost attachment-files-button" @click="startPickedImport">Вложить файлы</button>
-              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost image-params-button" @click="openImageParamsAtSelection">Параметры изображения</button>
-              <button v-if="documentMode === 'live' && !current.base.readOnly && !gitSettings?.readOnly" type="button" class="ghost" @click="editor?.createTable()">Вставить таблицу</button>
+              <button v-else-if="current.mode !== 'read'" class="ghost" @click="executeCommand('document.mode.read')">Чтение</button>
+              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost attachment-button" @click="executeCommand('document.insertImage')">Вставить изображение</button>
+              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost attachment-files-button" @click="executeCommand('document.attachFiles')">Вложить файлы</button>
+              <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost image-params-button" @click="executeCommand('document.imageParams')">Параметры изображения</button>
+              <button v-if="documentMode === 'live' && !current.base.readOnly && !gitSettings?.readOnly" type="button" class="ghost" @click="executeCommand('document.insertTable')">Вставить таблицу</button>
+              <button type="button" class="ghost open-area-beside" title="Открыть документ в соседней области" @click="executeCommand('area.openBeside')">Область рядом</button>
+              <button type="button" class="ghost open-window-button" title="Открыть документ в отдельном окне" @click="executeCommand('document.openWindow')">Отдельное окно</button>
+              <button type="button" class="ghost writing-toggle-button" @click="executeCommand('writing.open')">
+                Проверка<span v-if="writingCount"> · {{ writingCount }}</span>
+              </button>
+              <button type="button" class="ghost history-toggle-button" @click="executeCommand('history.open')">История</button>
+              <button type="button" class="ghost zen-toggle-button" title="F11" @click="executeCommand('zen.toggle')">Zen</button>
               <button
                 v-if="isMarkdown(current.path) && !current.base.readOnly && !gitSettings?.readOnly"
-                ref="basesInsertButton" type="button" class="ghost bases-insert-button" @click="openBasesCreate"
+                ref="basesInsertButton" type="button" class="ghost bases-insert-button" @click="executeCommand('document.insertBases')"
               >Вставить Atlas Bases</button>
               <button
                 v-if="!current.base.readOnly && !gitSettings?.readOnly" class="button primary" title="Ctrl+S"
                 :disabled="(!current.dirty && !current.pendingCell) || current.saving || !!current.disk || current.missing || current.uncertain"
-                @click="save"
+                @click="executeCommand('document.save')"
               >{{ current.saving ? 'Сохранение…' : 'Сохранить' }}</button>
             </div>
           </div>
@@ -2130,7 +2701,7 @@ onBeforeUnmount(() => {
             <strong>Выберите цель</strong>
             <ul class="link-items">
               <li v-for="candidate in choices" :key="candidate.node.id + ':' + candidate.line">
-                <button class="link-button" @click="openReference(candidate.node.id, candidate.revision, candidate.line)">
+                <button class="link-button" @click="openReference(candidate.node.id, candidate.revision, candidate.line, undefined, false, undefined, '', choicesAreaId)">
                   {{ candidate.node.path }}<span v-if="candidate.line"> · строка {{ candidate.line }}</span>
                 </button>
                 <button v-if="canInsertChoice" class="ghost" @click="insertExactChoice(candidate)">Вставить точную ссылку</button>
@@ -2159,41 +2730,27 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="document-body">
-          <div class="panes" :class="'mode-' + documentMode">
-            <SourceEditor
-              v-if="documentMode !== 'read'" :key="current.key" ref="editor"
-              :state="editorState" :scroll="current.editorScroll" :tab-key="current.key" :live="documentMode === 'live'"
-              :session-id="active.sessionId" :file-id="current.fileId" :revision="current.base.revision"
-              :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
-              :pending-cell="current.pendingCell"
-              :attachments="isMarkdown(current.path) && !current.base.readOnly && !gitSettings?.readOnly"
-              :read-only="current.base.readOnly || !!gitSettings?.readOnly"
-              :allow-cell-edit="!gitSettings?.readOnly"
-              @update="updateSource" @pending="updatePendingCell" @message="notice = $event"
-              @position="(key, scroll) => store.rememberScroll(key, 'editorScroll', scroll)"
-              @paste-files="pasteAttachments" @drop-files="dropAttachments"
-              @link="follow" @settings="rendererSettingsOpen = true" @open-resource="openNode"
-            />
-            <div v-if="showPreview && currentDiagram" class="preview-scroll">
-              <article class="document">
-                <VisualPreview
-                  :key="current.key" :engine="currentDiagram" :source="content" :label="current.path"
-                  :session-id="active.sessionId" :file-id="current.fileId" :revision="current.base.revision"
-                  :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
-                  @source="line => goToLine(line, false)" @settings="rendererSettingsOpen = true"
-                />
-              </article>
-            </div>
-            <MarkdownPreview
-              v-else-if="showPreview" :key="current.key" ref="preview"
-              :text="content" :source="!isMarkdown(current.path)"
-              :session-id="active.sessionId" :file-id="current.fileId" :scroll="current.previewScroll" :tab-key="current.key"
-              :revision="current.base.revision" :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
-              :read-only="current.base.readOnly || !!gitSettings?.readOnly" :allow-cell-edit="!gitSettings?.readOnly"
-              @position="(key, scroll) => store.rememberScroll(key, 'previewScroll', scroll)"
-              @link="follow" @source-line="line => goToLine(line, false)" @open-resource="openNode"
-              @select-image="openImageParamsFromPreview" @settings="rendererSettingsOpen = true"
-            />
+          <div class="areas" aria-label="Рабочие панели">
+            <template v-for="(area, index) in areas" :key="area.id">
+              <AreaPane
+                :ref="instance => setPaneRef(area.id, instance as InstanceType<typeof AreaPane> | null)"
+                :area-id="area.id" :session-id="active.sessionId" :epoch="previewEpoch"
+                :allow-cell-edit="!gitSettings?.readOnly"
+                :style="{ flexGrow: area.size, flexBasis: 0 }"
+                @link="follow" @open-resource="openNode" @message="notice = $event"
+                @paste-files="pasteAttachments" @drop-files="dropAttachments"
+                @close-tab="closeTabByKey" @source-line="sourceLineFromPane" @select-image="selectImageFromPane"
+                @navigate="navigateHistoryInArea"
+                @settings="rendererSettingsOpen = true"
+              />
+              <div
+                v-if="index < areas.length - 1" class="area-resizer" role="separator" aria-label="Ширина областей"
+                aria-orientation="vertical" tabindex="0" :data-area-id="area.id"
+                @pointerdown.prevent="(event: PointerEvent) => { const target = event.currentTarget as HTMLElement; target.setPointerCapture(event.pointerId); const startX = event.clientX; const start = area.size || 1; const onMove = (move: PointerEvent) => { if (move.buttons === 1) store.resizeArea(area.id, start + (move.clientX - startX) / Math.max(200, (target.parentElement?.clientWidth ?? 800) / areas.length * 1)) }; const onUp = () => { target.removeEventListener('pointermove', onMove); target.removeEventListener('pointerup', onUp) }; target.addEventListener('pointermove', onMove); target.addEventListener('pointerup', onUp) }"
+                @keydown.left.prevent="resizeAreas(area.id, -0.1)"
+                @keydown.right.prevent="resizeAreas(area.id, 0.1)"
+              />
+            </template>
           </div>
           <NoteLinks
             v-if="noteLinksOpen && isMarkdown(current.path)" :session-id="active.sessionId" :file-id="current.fileId"
@@ -2222,16 +2779,38 @@ onBeforeUnmount(() => {
 
     <footer class="statusbar">
       <span role="status">{{ indexLabel }}<span v-if="indexStatus?.running && indexStatus.scanned"> · {{ indexStatus.scanned }}</span></span>
-      <button v-if="active?.fts5 && indexStatus?.running" type="button" class="link-button" @click="indexAction(false)">Отменить индексацию</button>
-      <button v-else-if="active?.fts5 && indexStatus?.code !== 'INDEX_SCHEMA'" type="button" class="link-button" @click="indexAction(true)">Перестроить индекс</button>
+      <button v-if="active?.fts5 && indexStatus?.running" type="button" class="link-button" @click="executeCommand('index.cancel')">Отменить индексацию</button>
+      <button v-else-if="active?.fts5 && indexStatus?.code !== 'INDEX_SCHEMA'" type="button" class="link-button" @click="executeCommand('index.rebuild')">Перестроить индекс</button>
       <span v-if="current" role="status" :data-save-status="store.tabStatus(current)">{{ store.statusLabel(current) }}</span>
       <button v-if="active" type="button" class="link-button assistant-status" @click="toggleAssistant(true)">
         {{ assistantSettings?.mode === 'OFF' ? 'Ассистент выключен' : assistantSettings?.model || 'Модель не настроена' }}
       </button>
       <span v-if="current" class="encoding">UTF-8{{ current.base.bom ? ' BOM' : '' }} · {{ current.base.eol === 'NONE' ? 'Без переносов' : current.base.eol }}</span>
-      <button v-if="active" type="button" class="link-button" @click="diagnosticsOpen = true">Диагностика</button>
+      <button v-if="active" type="button" class="link-button" @click="executeCommand('diagnostics.open')">Диагностика</button>
     </footer>
 
+    <CommandPalette
+      v-if="paletteOpen" :key="paletteToken" :items="paletteItems" :context-token="paletteToken"
+      :run="runPaletteCommand" @close="paletteOpen = false"
+    />
+    <WorkspaceSetsDialog
+      v-if="active && workspacesOpen" :key="active.sessionId"
+      @close="workspacesOpen = false" @open="openNamedWorkspaceSet"
+    />
+    <BookmarksDialog
+      v-if="active && bookmarksOpen" :key="active.sessionId"
+      @close="bookmarksOpen = false" @open="openBookmark"
+    />
+    <WritingDialog
+      v-if="active && writingOpen" :key="active.sessionId"
+      @close="writingOpen = false" @jump="jumpToWritingLine"
+      @apply-suggestion="applySpellSuggestion" @apply-format="applyFormatPreview"
+    />
+    <HistoryDialog
+      v-if="active && historyOpen" :key="active.sessionId"
+      @close="historyOpen = false"
+    />
+    <LinkPreviewPopover />
     <DiagnosticsPanel v-if="active && diagnosticsOpen" :key="active.sessionId" :session-id="active.sessionId" @close="diagnosticsOpen = false" />
     <SearchDialog
       v-if="searchMode && active" :mode="searchMode" :session-id="active.sessionId" :exact-tag="selectedTag"
@@ -2289,7 +2868,7 @@ onBeforeUnmount(() => {
       @close="templateOpen = false" @created="templateCreated" @copied="templateCopied"
     />
     <RefactorCommands
-      v-if="active && commandsOpen" :key="active.sessionId"
+      v-if="active && commandsOpen" :key="active.sessionId" :initial-operation="refactorInitialOperation"
       @close="commandsOpen = false"
       @previewed="payload => { commandsOpen = false; refactorTitle = payload.title; refactorConfirmLabel = payload.confirmLabel; refactorOpen = true }"
     />

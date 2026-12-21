@@ -1,19 +1,22 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
-import type { EditorState } from '@codemirror/state'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import type { ChangeDesc, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { ensureSyntaxTree } from '@codemirror/language'
 import { isolateHistory, redo, undo } from '@codemirror/commands'
 import { slug } from '../preview/markdown'
 import { livePreviewMode, sourcePresentation } from './editorState'
 import { livePreview } from './livePreview'
+import { liveLinkAt } from './liveFormatting'
+import { useLinkPreview } from '../navigation/linkPreview'
 import { liveBlocks, liveProperties, diagramTargets, tableTargets, queryTargets, type LiveDiagram, type LiveQuery } from './liveBlocks'
 import { changeTable, editTableCell, insertTable, type MarkdownTable, type PendingTableCell, type TableCommand, type TableEdit, type TablePosition } from './markdownTable'
 import VisualPreview from '../preview/VisualPreview.vue'
 import { DiagramPreviewCache } from '../preview/diagramCache'
 import TableGrid from './TableGrid.vue'
 import AtlasQueryBlock from '../bases/AtlasQueryBlock.vue'
-import type { vault } from '../../bridge'
+import { bindings, call, explanation, type app, type vault } from '../../bridge'
+import { filterInsertCommands, type InsertKind } from './insertMenu'
 import type { BaseRow } from '../bases/format'
 
 const props = defineProps<{
@@ -25,7 +28,7 @@ const props = defineProps<{
   allowCellEdit?: boolean
 }>()
 const emit = defineEmits<{
-  update: [key: string, state: EditorState, changed: boolean]
+  update: [key: string, state: EditorState, changed: boolean, changes?: readonly ChangeDesc[]]
   pending: [key: string, cell: PendingTableCell | undefined]
   message: [message: string]
   position: [key: string, scroll: number]
@@ -48,6 +51,319 @@ const tables = shallowRef<TableTarget[]>([])
 const pending = shallowRef<PendingTableCell | undefined>(props.pendingCell)
 const detachedInput = computed(() => pending.value && !tables.value.some(entry => sameTable(entry.table, pending.value!.table)))
 let nextTarget = 0
+const linkPreview = useLinkPreview()
+const slashMenu = ref<{ from: number; to: number; query: string; index: number; x: number; y: number }>()
+const tocDialog = useTemplateRef<HTMLDialogElement>('tocDialog')
+const tocPrompt = ref<{ start: number; end: number; oldText: string; newText: string; block: string; expected: string }>()
+
+function toggleFence(line: string, fence: { char: string; length: number } | undefined) {
+  const trimmed = line.trimStart()
+  const match = /^(`{3,}|~{3,})/.exec(trimmed)
+  if (!fence) return match ? { char: match[1]![0]!, length: match[1]!.length } : undefined
+  if (match && match[1]![0] === fence.char && match[1]!.length >= fence.length &&
+    trimmed.slice(match[0].length).trim() === '') return undefined
+  return fence
+}
+
+function insideCodeOrYaml(state: EditorState, lineNumber: number) {
+  let fence: { char: string; length: number } | undefined
+  for (let number = 1; number < lineNumber; number++) {
+    fence = toggleFence(state.doc.line(number).text, fence)
+  }
+  if (fence) return true
+  if (state.doc.lines > 1 && state.doc.line(1).text.trim() === '---') {
+    let closed = false
+    for (let number = 2; number <= state.doc.lines; number++) {
+      if (state.doc.line(number).text.trim() === '---') {
+        closed = true
+        if (lineNumber > number) return false
+        if (lineNumber === number) return false
+        break
+      }
+    }
+    if (!closed) return lineNumber > 1
+  }
+  return false
+}
+
+function updateSlashMenu(state: EditorState) {
+  if (!view || state.readOnly || !props.attachments || pending.value || state.selection.ranges.length !== 1 ||
+    !state.selection.main.empty) {
+    slashMenu.value = undefined
+    return
+  }
+  const cursor = state.selection.main.head
+  const line = state.doc.lineAt(cursor)
+  const prefix = state.sliceDoc(line.from, cursor)
+  const match = /^[ \t]*\/([^\s]*)$/u.exec(prefix)
+  if (!match || cursor !== line.to || insideCodeOrYaml(state, line.number)) {
+    slashMenu.value = undefined
+    return
+  }
+  const query = match[1] ?? ''
+  const items = filterInsertCommands(query)
+  if (!items.length) {
+    slashMenu.value = undefined
+    return
+  }
+  const from = cursor - query.length - 1
+  const coords = view.coordsAtPos(from)
+  const previous = slashMenu.value
+  const index = previous && previous.query === query
+    ? Math.min(previous.index, items.length - 1)
+    : 0
+  slashMenu.value = {
+    from, to: cursor, query, index,
+    x: coords?.left ?? 12, y: (coords?.bottom ?? 60) + 4,
+  }
+}
+
+function closeSlashMenu() {
+  slashMenu.value = undefined
+}
+
+function slashKeydown(event: KeyboardEvent) {
+  const menu = slashMenu.value
+  if (!menu || !view) return
+  const items = filterInsertCommands(menu.query)
+  if (!items.length) return
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    event.stopPropagation()
+    const delta = event.key === 'ArrowDown' ? 1 : -1
+    const index = (menu.index + delta + items.length) % items.length
+    slashMenu.value = { ...menu, index }
+    return
+  }
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault()
+    event.stopPropagation()
+    void chooseInsert(items[menu.index]?.id ?? 'heading')
+    return
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    closeSlashMenu()
+  }
+}
+
+function insertCommandText(kind: InsertKind): { text: string; anchor: number; head: number } {
+  switch (kind) {
+    case 'heading':
+      return { text: '# ', anchor: 2, head: 2 }
+    case 'task':
+      return { text: '- [ ] ', anchor: 6, head: 6 }
+    case 'quote':
+      return { text: '> ', anchor: 2, head: 2 }
+    case 'code':
+      return { text: '```\n\n```', anchor: 4, head: 4 }
+    case 'table': {
+      const text = '| Заголовок 1 | Заголовок 2 |\n| --- | --- |\n|  |  |\n'
+      return { text, anchor: 2, head: 2 + 'Заголовок 1'.length }
+    }
+    default:
+      return { text: '', anchor: 0, head: 0 }
+  }
+}
+
+function replaceRangeTransaction(from: number, to: number, insert: string, anchor: number, head = anchor) {
+  if (!view) return false
+  const length = view.state.doc.length
+  const start = Math.max(0, Math.min(length, from))
+  const end = Math.max(start, Math.min(length, to))
+  const transaction = view.state.update({
+    changes: { from: start, to: end, insert },
+    selection: { anchor: start + anchor, head: start + head },
+    scrollIntoView: true,
+    annotations: isolateHistory.of('full'),
+  })
+  view.dispatch(transaction)
+  view.focus()
+  slashMenu.value = undefined
+  return true
+}
+
+async function chooseInsert(kind: InsertKind) {
+  const menu = slashMenu.value
+  if (!menu || !view) return
+  const from = menu.from
+  const to = menu.to
+  if (kind === 'toc') {
+    const expected = view.state.doc.toString()
+    const simulated = expected.slice(0, from) + expected.slice(to)
+    try {
+      const result = await call(() => bindings.DocumentTOC({
+        sessionId: props.sessionId, text: simulated,
+      } as unknown as app.TOCRequest))
+      if (!view || view.state.doc.toString() !== expected) {
+        emit('message', 'Текст изменился во время построения оглавления. Повторите команду.')
+        return
+      }
+      if (!result.block || result.state === 'no_headings') {
+        emit('message', 'В заметке нет заголовков для оглавления.')
+        return
+      }
+      if (result.state === 'damaged' || result.state === 'manual') {
+        emit('message', result.message || 'Границы блока оглавления нарушены.')
+        return
+      }
+      const suffix = expected.slice(to).startsWith('\n') ? '' : '\n'
+      replaceRangeTransaction(from, to, result.block + suffix, result.block.length + suffix.length)
+    } catch (reason) {
+      emit('message', explanation(reason))
+    }
+    return
+  }
+  const command = insertCommandText(kind)
+  replaceRangeTransaction(from, to, command.text, command.anchor, command.head)
+}
+
+function insertBlock(block: string) {
+  if (!view) return false
+  const selection = view.state.selection.main
+  const before = view.state.sliceDoc(0, selection.from)
+  const after = view.state.sliceDoc(selection.to)
+  const prefix = selection.from > 0 && !before.endsWith('\n\n') ? (before.endsWith('\n') ? '\n' : '\n\n') : ''
+  const suffix = after.length > 0 && !after.startsWith('\n') ? '\n\n' : (after.startsWith('\n') ? '' : '\n')
+  return replaceRangeTransaction(selection.from, selection.to, prefix + block + suffix,
+    (prefix + block).length, (prefix + block).length)
+}
+
+async function replaceTableOfContents(manualConfirmed = false): Promise<boolean> {
+  if (!view || view.state.readOnly) return false
+  const expected = view.state.doc.toString()
+  try {
+    const result = await call(() => bindings.DocumentTOC({
+      sessionId: props.sessionId, text: expected,
+    } as unknown as app.TOCRequest))
+    if (!view || view.state.doc.toString() !== expected) {
+      emit('message', 'Текст изменился во время обновления оглавления. Повторите команду.')
+      return false
+    }
+    if (result.state === 'no_headings' || result.state === 'damaged') {
+      emit('message', result.message || 'Оглавление недоступно.')
+      return false
+    }
+    const block = result.block ?? ''
+    if (!block) {
+      emit('message', 'В заметке нет заголовков для оглавления.')
+      return false
+    }
+    if (result.state === 'missing') {
+      return insertBlock(block)
+    }
+    if (result.state === 'manual') {
+      if (!manualConfirmed) {
+        tocPrompt.value = {
+          start: result.start, end: result.end, oldText: expected.slice(result.start, result.end),
+          newText: block, block, expected,
+        }
+        await nextTick()
+        const dialog = tocDialog.value
+        if (dialog && !dialog.open) {
+          if (typeof dialog.showModal === 'function') dialog.showModal()
+          else dialog.setAttribute('open', '')
+        }
+        dialog?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus()
+        return false
+      }
+      return replaceRangeTransaction(result.start, result.end, block, block.length)
+    }
+    return replaceRangeTransaction(result.start, result.end, block, block.length)
+  } catch (reason) {
+    emit('message', explanation(reason))
+    return false
+  }
+}
+
+function closeTocPrompt() {
+  tocDialog.value?.close()
+  tocPrompt.value = undefined
+  void nextTick(() => view?.focus())
+}
+
+async function confirmTocPrompt() {
+  const prompt = tocPrompt.value
+  if (!prompt) return
+  if (!view || view.state.doc.toString() !== prompt.expected) {
+    closeTocPrompt()
+    emit('message', 'Текст изменился. Обновите оглавление повторно.')
+    return
+  }
+  closeTocPrompt()
+  await replaceTableOfContents(true)
+}
+
+function hoverLink(event: MouseEvent) {
+  if (!view || !props.live) return
+  const target = event.target instanceof Element ? event.target.closest('.live-document-link') : null
+  if (!target || !view.contentDOM.contains(target)) return
+  let position: number
+  try { position = view.posAtDOM(target, 0) } catch { return }
+  const link = liveLinkAt(view.state, position)
+  if (!link) return
+  void linkPreview.requestAt({
+    sessionId: props.sessionId, fromId: props.fileId, target: link.target, wiki: link.wiki,
+    x: event.clientX, y: event.clientY,
+  })
+}
+
+function leaveLink(event: MouseEvent) {
+  if (!view || !props.live) return
+  const from = event.target instanceof Element ? event.target.closest('.live-document-link') : null
+  if (!from) return
+  const related = event.relatedTarget instanceof Node ? event.relatedTarget : null
+  if (related && from.contains(related)) return
+  linkPreview.hide()
+}
+
+function replaceTextRange(from: number, to: number, insert: string, expectedText: string): boolean {
+  if (!view || view.state.doc.toString() !== expectedText) return false
+  const length = view.state.doc.length
+  const start = Math.max(0, Math.min(length, from))
+  const end = Math.max(start, Math.min(length, to))
+  if (view.state.sliceDoc(start, end).length !== end - start && end > length) return false
+  const transaction = view.state.update({
+    changes: { from: start, to: end, insert },
+    scrollIntoView: true,
+    annotations: isolateHistory.of('full'),
+  })
+  view.dispatch(transaction)
+  view.focus()
+  return true
+}
+
+function applyTextEdits(edits: readonly { start: number; end: number; newText: string }[], expectedText: string): boolean {
+  if (!view || view.state.doc.toString() !== expectedText || !edits.length) return false
+  const length = view.state.doc.length
+  let previousEnd = -1
+  for (const edit of edits) {
+    if (edit.start < 0 || edit.end < edit.start || edit.end > length || edit.start < previousEnd) return false
+    previousEnd = edit.end
+  }
+  const transaction = view.state.update({
+    changes: edits.map(edit => ({ from: edit.start, to: edit.end, insert: edit.newText })),
+    scrollIntoView: true,
+    annotations: isolateHistory.of('full'),
+  })
+  view.dispatch(transaction)
+  view.focus()
+  return true
+}
+
+function previewLinkAtCursor(): boolean {
+  if (!view) return false
+  const selection = view.state.selection.main
+  const link = liveLinkAt(view.state, selection.head) ?? liveLinkAt(view.state, selection.from)
+  if (!link) return false
+  const coords = view.coordsAtPos(selection.head)
+  void linkPreview.requestAt({
+    sessionId: props.sessionId, fromId: props.fileId, target: link.target, wiki: link.wiki,
+    x: coords?.left ?? 80, y: (coords?.bottom ?? 80) + 4,
+  })
+  return true
+}
 
 function syncDiagrams() {
   if (!view) return
@@ -225,6 +541,10 @@ function tableHistory(entry: TableTarget, repeat: boolean, row: number, column: 
 
 function createTable() {
   if (!view || view.state.readOnly || !props.live || !commitTableCell()) return
+  if (view.state.selection.ranges.length !== 1) {
+    emit('message', 'Вставка таблицы доступна только при одном диапазоне выделения.')
+    return
+  }
   const properties = view.state.field(liveProperties, false)
   const change = insertTable(view.state, properties?.closed ? properties.to : 0)
   if (!change) { emit('message', 'Не удалось определить место вставки таблицы.'); return }
@@ -298,7 +618,11 @@ onMounted(() => {
         if (table && table.to === to && table.source === cell.table.source) setPending({ ...cell, table })
         else setPending({ ...cell, error: 'Таблица изменилась. Скопируйте введённый текст или отмените правку.' })
       }
-      emit('update', props.tabKey, editor.state, transactions.some(transaction => transaction.docChanged))
+      const changed = transactions.some(transaction => transaction.docChanged)
+      emit('update', props.tabKey, editor.state, changed, changed
+        ? transactions.filter(transaction => transaction.docChanged).map(transaction => transaction.changes)
+        : undefined)
+      updateSlashMenu(editor.state)
     },
   })
   const editor = view
@@ -325,10 +649,13 @@ watch([() => props.state, () => props.live], ([next]) => {
   }
   configurePreview(view, true)
   syncWidgets()
+  updateSlashMenu(view.state)
 })
 
 onBeforeUnmount(() => {
   observer?.disconnect()
+  slashMenu.value = undefined
+  tocPrompt.value = undefined
   if (!view) return
   if (pending.value) commitTableCell()
   emit('position', props.tabKey, view.scrollDOM.scrollTop)
@@ -396,6 +723,10 @@ function insert(link: string) {
 
 function insertLinks(links: string[], placement?: number | { from: number; to: number }) {
   if (!view || view.state.readOnly || !commitTableCell() || !links.length) return false
+  if (view.state.selection.ranges.length !== 1) {
+    emit('message', 'Команда вставки вложения доступна только при одном диапазоне выделения.')
+    return false
+  }
   const length = view.state.doc.length
   const clamp = (value: number) => Math.max(0, Math.min(length, Math.trunc(Number.isFinite(value) ? value : 0)))
   let from = view.state.selection.main.from
@@ -456,12 +787,21 @@ function heading(fragment: string) {
   if (found) reveal(found)
 }
 
-defineExpose({ insert, insertLinks, reveal, revealRange, heading, createTable, commitTableCell, focus: () => view?.focus() })
+defineExpose({
+  insert, insertLinks, reveal, revealRange, heading, createTable, commitTableCell,
+  focus: () => view?.focus(),
+  scrollTo: (top: number) => { if (view) view.scrollDOM.scrollTop = Math.max(0, top) },
+  previewLinkAtCursor,
+  updateTableOfContents: () => replaceTableOfContents(false),
+  replaceTextRange,
+  applyTextEdits,
+})
 </script>
 
 <template>
   <div
     class="source-editor" @paste.capture="paste" @dragover="dragOver" @drop="dropFiles"
+    @mouseover="hoverLink" @mouseout="leaveLink" @keydown.capture="slashKeydown"
     @scroll.capture.passive="emit('position', tabKey, view?.scrollDOM.scrollTop ?? 0)"
   >
     <div v-if="detachedInput && pending" class="table-edit-error" role="alert">
@@ -470,7 +810,35 @@ defineExpose({ insert, insertLinks, reveal, revealRange, heading, createTable, c
       <button class="button" @click="cancelCell(false)">Отменить правку ячейки</button>
     </div>
     <div ref="root" class="source-editor-content" />
+    <div
+      v-if="slashMenu" class="slash-menu" role="listbox" aria-label="Вставка Markdown"
+      :style="{ left: slashMenu.x + 'px', top: slashMenu.y + 'px' }"
+    >
+      <button
+        v-for="(command, index) in filterInsertCommands(slashMenu.query)" :key="command.id"
+        type="button" role="option" class="slash-menu-item"
+        :aria-selected="index === slashMenu.index" :class="{ 'slash-menu-selected': index === slashMenu.index }"
+        @mousedown.prevent="chooseInsert(command.id)"
+      >{{ command.title }}</button>
+    </div>
   </div>
+  <dialog
+    v-if="tocPrompt" ref="tocDialog" class="dialog toc-confirm" aria-labelledby="toc-confirm-title"
+    @cancel.prevent="closeTocPrompt"
+  >
+    <form @submit.prevent="confirmTocPrompt">
+      <h2 id="toc-confirm-title">Оглавление изменено вручную</h2>
+      <p>Границы блока целы, но содержимое отличается от сгенерированного. Сравните варианты перед заменой.</p>
+      <div class="toc-diff">
+        <div><h3>Сейчас в заметке</h3><pre>{{ tocPrompt.oldText }}</pre></div>
+        <div><h3>Новое оглавление</h3><pre>{{ tocPrompt.newText }}</pre></div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="button" @click="closeTocPrompt">Отмена</button>
+        <button type="submit" class="button primary">Заменить оглавление</button>
+      </div>
+    </form>
+  </dialog>
   <Teleport v-for="entry in tables" :key="entry.key" :to="entry.element">
     <TableGrid
       :table="entry.table" :editing="pending && sameTable(pending.table, entry.table) ? pending : undefined"

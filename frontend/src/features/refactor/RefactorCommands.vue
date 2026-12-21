@@ -4,6 +4,10 @@ import { bindings, call, explanation } from '../../bridge'
 import { useWorkspace } from '../workspace/store'
 import { useRefactor, type BrokenLinkView, type RefactorFixInput, type RefactorPreviewInput } from './store'
 
+const props = defineProps<{
+  initialOperation?: string
+}>()
+
 const emit = defineEmits<{
   (event: 'close'): void
   (event: 'previewed', payload: { title: string; confirmLabel: string; operation: string }): void
@@ -12,7 +16,7 @@ const emit = defineEmits<{
 const workspace = useWorkspace()
 const refactor = useRefactor()
 const dialog = useTemplateRef<HTMLDialogElement>('dialog')
-const operation = ref('replace')
+const operation = ref(props.initialOperation || 'replace')
 const pattern = ref('')
 const replacement = ref('')
 const oldTag = ref('')
@@ -24,6 +28,9 @@ const property = ref('')
 const value = ref('')
 const pathsText = ref('')
 const newTarget = ref('')
+const targetDirId = ref('')
+const newName = ref('')
+const mergePaths = ref('')
 const loading = ref(false)
 const error = ref('')
 const brokenLinks = ref<BrokenLinkView[]>([])
@@ -39,6 +46,8 @@ const operations = [
   { value: 'set_property', label: 'Установить YAML-свойство' },
   { value: 'remove_property', label: 'Удалить YAML-свойство' },
   { value: 'fix_links', label: 'Исправить битые ссылки' },
+  { value: 'extract', label: 'Извлечь выделение в заметку' },
+  { value: 'merge', label: 'Объединить заметки' },
 ]
 
 const titles: Record<string, { title: string; confirmLabel: string }> = {
@@ -48,8 +57,59 @@ const titles: Record<string, { title: string; confirmLabel: string }> = {
   set_property: { title: 'Установка YAML-свойства', confirmLabel: 'Установить свойство' },
   remove_property: { title: 'Удаление YAML-свойства', confirmLabel: 'Удалить свойство' },
   fix_links: { title: 'Исправление битых ссылок', confirmLabel: 'Исправить ссылки' },
+  extract: { title: 'Извлечение фрагмента', confirmLabel: 'Извлечь и заменить ссылкой' },
+  merge: { title: 'Объединение заметок', confirmLabel: 'Создать заметку' },
   rename: { title: 'Предпросмотр переименования', confirmLabel: 'Переименовать' },
   move: { title: 'Предпросмотр перемещения', confirmLabel: 'Переместить' },
+}
+
+const folderOptions = computed(() => {
+  const result: { id: string; label: string }[] = []
+  const seen = new Set<string>()
+  const add = (id: string, path: string) => {
+    if (!id || seen.has(id)) return
+    seen.add(id)
+    result.push({ id, label: path === '.' ? 'Корень базы' : path })
+  }
+  if (workspace.active?.rootId) add(workspace.active.rootId, '.')
+  for (const folder of Object.values(workspace.folders)) {
+    for (const item of folder.items) {
+      if (item.kind === 'directory') add(item.id, item.path)
+    }
+  }
+  for (const id of Object.keys(workspace.folders)) {
+    const folder = workspace.folders[id]
+    if (!folder) continue
+    // Loaded folders themselves are not kept in Folder; children cover the tree.
+  }
+  return result.sort((a, b) => a.label.localeCompare(b.label, 'ru'))
+})
+
+const activeTab = computed(() => workspace.current)
+const selectionInfo = computed(() => {
+  const tab = activeTab.value
+  if (!tab) return { count: 0, multiple: false, start: 0, end: 0, dirty: false, markdown: false }
+  const state = workspace.state(tab)
+  const selection = state?.selection
+  const markdown = /\.(md|markdown)$/i.test(tab.path)
+  if (!selection) return { count: 0, multiple: false, start: 0, end: 0, dirty: tab.dirty, markdown }
+  const from = Math.min(selection.main.from, selection.main.to)
+  const to = Math.max(selection.main.from, selection.main.to)
+  const document = workspace.documentOf(tab)
+  return {
+    count: to - from, multiple: selection.ranges.length > 1, start: from, end: to,
+    dirty: !!(document?.dirty ?? tab.dirty), markdown,
+  }
+})
+
+function tabDirtyByPath(path: string): boolean {
+  const key = path.toLowerCase()
+  for (const tab of workspace.tabs) {
+    if (tab.path.toLowerCase() !== key) continue
+    const document = workspace.documentOf(tab)
+    if (document?.dirty ?? tab.dirty) return true
+  }
+  return false
 }
 
 const sessionId = computed(() => workspace.sessionRef().sessionId)
@@ -141,6 +201,58 @@ function buildRequest(): RefactorPreviewInput | undefined {
       }
       return { operation: 'fix_links', fixes }
     }
+    case 'extract': {
+      const tab = activeTab.value
+      if (!tab) {
+        error.value = 'Откройте заметку с выделением.'
+        return
+      }
+      if (!selectionInfo.value.markdown) {
+        error.value = 'Извлечь фрагмент можно только из заметки Markdown.'
+        return
+      }
+      if (selectionInfo.value.multiple) {
+        error.value = 'Извлечение поддерживает только один диапазон выделения.'
+        return
+      }
+      if (selectionInfo.value.start >= selectionInfo.value.end) {
+        error.value = 'Выделите непустой фрагмент заметки.'
+        return
+      }
+      if (selectionInfo.value.dirty) {
+        error.value = 'В заметке есть несохранённые изменения. Сохраните её и повторите извлечение, чтобы проверить выделение заново.'
+        return
+      }
+      if (!targetDirId.value) {
+        error.value = 'Выберите папку назначения.'
+        return
+      }
+      if (!validate(newName.value, 'Введите имя новой заметки.')) return
+      return {
+        operation: 'extract', nodeId: tab.fileId, start: selectionInfo.value.start, end: selectionInfo.value.end,
+        targetDirId: targetDirId.value, name: newName.value.trim(),
+      }
+    }
+    case 'merge': {
+      const sources = mergePaths.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+      if (sources.length < 2) {
+        error.value = 'Укажите не менее двух заметок для объединения.'
+        return
+      }
+      if (sources.some(tabDirtyByPath)) {
+        error.value = 'Среди исходных заметок есть несохранённые изменения. Сохраните их и повторите объединение.'
+        return
+      }
+      if (!targetDirId.value) {
+        error.value = 'Выберите папку назначения.'
+        return
+      }
+      if (!validate(newName.value, 'Введите имя новой заметки.')) return
+      return {
+        operation: 'merge', sources: sources.map(path => ({ path })),
+        targetDirId: targetDirId.value, name: newName.value.trim(),
+      }
+    }
     default:
       return
   }
@@ -153,6 +265,13 @@ async function submit() {
   loading.value = true
   error.value = ''
   try {
+    const settled = await workspace.settleInput(workspace.tabs, 'refactor')
+    if (!settled.ok) {
+      error.value = settled.reason === 'conflict'
+        ? 'В отдельном окне есть неразрешённый конфликт. Согласуйте версии и повторите.'
+        : 'Окно редактора не подтвердило ввод. Повторите предпросмотр или скопируйте текст из окна редактора.'
+      return
+    }
     const ok = await refactor.preview(sessionId.value, request)
     if (ok) {
       const labels = titles[request.operation] ?? { title: 'Предпросмотр изменений', confirmLabel: 'Применить' }
@@ -173,10 +292,20 @@ function close() {
 watch(operation, value => {
   error.value = ''
   if (value === 'fix_links') void loadBroken()
+  if ((value === 'extract' || value === 'merge') && !targetDirId.value) {
+    targetDirId.value = workspace.active?.rootId ?? ''
+  }
+  if (value === 'merge' && !mergePaths.value.trim() && activeTab.value) {
+    mergePaths.value = activeTab.value.path
+  }
 })
 
 onMounted(async () => {
   returnFocus.value = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+  if (!targetDirId.value) targetDirId.value = workspace.active?.rootId ?? ''
+  if (operation.value === 'merge' && !mergePaths.value.trim() && activeTab.value) {
+    mergePaths.value = activeTab.value.path
+  }
   await nextTick()
   const element = dialog.value
   if (element && !element.open) {
@@ -272,6 +401,48 @@ onMounted(async () => {
           </label>
           <p class="hint">Выбрано ссылок: {{ selectedCount }}</p>
         </template>
+      </template>
+
+      <template v-else-if="operation === 'extract'">
+        <p class="hint">Источник: {{ activeTab?.path || 'заметка не открыта' }}</p>
+        <p v-if="selectionInfo.multiple" class="message error" role="alert">
+          Выделено несколько диапазонов. Оставьте один диапазон для извлечения.
+        </p>
+        <p v-else class="hint">
+          Выделено символов: {{ selectionInfo.count }} (UTF-16: {{ selectionInfo.start }}–{{ selectionInfo.end }}).
+          Выделение YAML, пустой текст или разрыв ссылки блокируются.
+        </p>
+        <p v-if="selectionInfo.dirty" class="message warning" role="status">
+          Есть несохранённые изменения: сохраните заметку и повторите извлечение.
+        </p>
+        <label class="dialog-field">
+          Папка назначения
+          <select v-model="targetDirId" aria-label="Папка назначения" :disabled="busy" required>
+            <option v-for="item in folderOptions" :key="item.id" :value="item.id">{{ item.label }}</option>
+          </select>
+        </label>
+        <label class="dialog-field">
+          Имя новой заметки
+          <input v-model="newName" aria-label="Имя новой заметки" :disabled="busy" required placeholder="Выдержка">
+        </label>
+      </template>
+
+      <template v-else-if="operation === 'merge'">
+        <label class="dialog-field">
+          Заметки в порядке объединения (по одному пути в строке)
+          <textarea v-model="mergePaths" aria-label="Заметки для объединения" rows="5" :disabled="busy" required />
+        </label>
+        <p class="hint">Первая строка станет первым разделом новой заметки; исходные файлы и ссылки не изменяются. YAML исходников не переносится.</p>
+        <label class="dialog-field">
+          Папка назначения
+          <select v-model="targetDirId" aria-label="Папка назначения" :disabled="busy" required>
+            <option v-for="item in folderOptions" :key="item.id" :value="item.id">{{ item.label }}</option>
+          </select>
+        </label>
+        <label class="dialog-field">
+          Имя новой заметки
+          <input v-model="newName" aria-label="Имя новой заметки" :disabled="busy" required placeholder="Сборник">
+        </label>
       </template>
 
       <p v-if="loading" role="status">Построение плана…</p>

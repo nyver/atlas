@@ -10,6 +10,14 @@ export function AcknowledgeHistoryNotice(arg1) {
   return window['go']['app']['App']['AcknowledgeHistoryNotice'](arg1);
 }
 
+export function AddBookmark(arg1) {
+  return window['go']['app']['App']['AddBookmark'](arg1);
+}
+
+export function AddDictionaryWord(arg1) {
+  return window['go']['app']['App']['AddDictionaryWord'](arg1);
+}
+
 export function AddPrivateFolder(arg1) {
   return window['go']['app']['App']['AddPrivateFolder'](arg1);
 }
@@ -60,6 +68,10 @@ export function BeginNoteExport(arg1) {
 
 export function BeginSiteExport(arg1) {
   return window['go']['app']['App']['BeginSiteExport'](arg1);
+}
+
+export function Bookmarks(arg1) {
+  return window['go']['app']['App']['Bookmarks'](arg1);
 }
 
 export function Cancel(arg1) {
@@ -142,6 +154,10 @@ export function ChatVerifyStatus(arg1) {
   return window['go']['app']['App']['ChatVerifyStatus'](arg1);
 }
 
+export function CheckSpelling(arg1) {
+  return window['go']['app']['App']['CheckSpelling'](arg1);
+}
+
 export function ChooseAttachmentFiles(arg1) {
   return window['go']['app']['App']['ChooseAttachmentFiles'](arg1);
 }
@@ -162,8 +178,20 @@ export function ChooseVault(arg1) {
   return window['go']['app']['App']['ChooseVault'](arg1);
 }
 
+export function ClearHistory(arg1) {
+  return window['go']['app']['App']['ClearHistory'](arg1);
+}
+
+export function CloseEditorWindow(arg1) {
+  return window['go']['app']['App']['CloseEditorWindow'](arg1);
+}
+
 export function CloseVault(arg1) {
   return window['go']['app']['App']['CloseVault'](arg1);
+}
+
+export function CompareHistory(arg1) {
+  return window['go']['app']['App']['CompareHistory'](arg1);
 }
 
 export function ConfirmChatExport(arg1) {
@@ -230,6 +258,10 @@ export function DeleteNamedSearch(arg1) {
   return window['go']['app']['App']['DeleteNamedSearch'](arg1);
 }
 
+export function DeleteNamedWorkspace(arg1) {
+  return window['go']['app']['App']['DeleteNamedWorkspace'](arg1);
+}
+
 export function DeleteNode(arg1) {
   return window['go']['app']['App']['DeleteNode'](arg1);
 }
@@ -250,8 +282,16 @@ export function Diagnostics(arg1) {
   return window['go']['app']['App']['Diagnostics'](arg1);
 }
 
+export function Dictionary(arg1) {
+  return window['go']['app']['App']['Dictionary'](arg1);
+}
+
 export function DiscardBuffer(arg1) {
   return window['go']['app']['App']['DiscardBuffer'](arg1);
+}
+
+export function DocumentTOC(arg1) {
+  return window['go']['app']['App']['DocumentTOC'](arg1);
 }
 
 export function DuplicateNode(arg1) {
@@ -276,6 +316,10 @@ export function FlushAutoCommitBatch(arg1) {
 
 export function ForgetVault(arg1) {
   return window['go']['app']['App']['ForgetVault'](arg1);
+}
+
+export function FormatMarkdownView(arg1) {
+  return window['go']['app']['App']['FormatMarkdownView'](arg1);
 }
 
 export function GetOperation(arg1) {
@@ -334,6 +378,10 @@ export function LinkProblems(arg1) {
   return window['go']['app']['App']['LinkProblems'](arg1);
 }
 
+export function LintMarkdown(arg1) {
+  return window['go']['app']['App']['LintMarkdown'](arg1);
+}
+
 export function ListBrokenLinks(arg1) {
   return window['go']['app']['App']['ListBrokenLinks'](arg1);
 }
@@ -356,6 +404,10 @@ export function ListDir(arg1) {
 
 export function ListDrafts(arg1) {
   return window['go']['app']['App']['ListDrafts'](arg1);
+}
+
+export function ListHistory(arg1) {
+  return window['go']['app']['App']['ListHistory'](arg1);
 }
 
 export function ListMergeBackups(arg1) {
@@ -390,6 +442,10 @@ export function MovePreview(arg1) {
   return window['go']['app']['App']['MovePreview'](arg1);
 }
 
+export function NamedWorkspaces(arg1) {
+  return window['go']['app']['App']['NamedWorkspaces'](arg1);
+}
+
 export function NavigationSettings(arg1) {
   return window['go']['app']['App']['NavigationSettings'](arg1);
 }
@@ -410,8 +466,16 @@ export function OpenCitation(arg1) {
   return window['go']['app']['App']['OpenCitation'](arg1);
 }
 
+export function OpenEditorWindow(arg1) {
+  return window['go']['app']['App']['OpenEditorWindow'](arg1);
+}
+
 export function OpenIndexed(arg1) {
   return window['go']['app']['App']['OpenIndexed'](arg1);
+}
+
+export function OpenNamedWorkspace(arg1) {
+  return window['go']['app']['App']['OpenNamedWorkspace'](arg1);
 }
 
 export function OpenRecent(arg1) {
@@ -494,12 +558,20 @@ export function PreviewGitAutoCommit(arg1) {
   return window['go']['app']['App']['PreviewGitAutoCommit'](arg1);
 }
 
+export function PreviewLink(arg1) {
+  return window['go']['app']['App']['PreviewLink'](arg1);
+}
+
 export function PrivacySettings(arg1) {
   return window['go']['app']['App']['PrivacySettings'](arg1);
 }
 
 export function Probe(arg1) {
   return window['go']['app']['App']['Probe'](arg1);
+}
+
+export function PushEditorWindowState(arg1) {
+  return window['go']['app']['App']['PushEditorWindowState'](arg1);
 }
 
 export function PutDraft(arg1) {
@@ -518,6 +590,10 @@ export function ReadFile(arg1) {
   return window['go']['app']['App']['ReadFile'](arg1);
 }
 
+export function RebindBookmark(arg1) {
+  return window['go']['app']['App']['RebindBookmark'](arg1);
+}
+
 export function RebindPrivateFolder(arg1) {
   return window['go']['app']['App']['RebindPrivateFolder'](arg1);
 }
@@ -534,6 +610,10 @@ export function RecentProfiles() {
   return window['go']['app']['App']['RecentProfiles']();
 }
 
+export function RecoverRefactor(arg1) {
+  return window['go']['app']['App']['RecoverRefactor'](arg1);
+}
+
 export function RefactorApply(arg1) {
   return window['go']['app']['App']['RefactorApply'](arg1);
 }
@@ -548,6 +628,10 @@ export function RefactorDiff(arg1) {
 
 export function RefactorPreview(arg1) {
   return window['go']['app']['App']['RefactorPreview'](arg1);
+}
+
+export function RefactorRecoveries(arg1) {
+  return window['go']['app']['App']['RefactorRecoveries'](arg1);
 }
 
 export function RefactorResume(arg1) {
@@ -570,12 +654,24 @@ export function RejectEdit(arg1) {
   return window['go']['app']['App']['RejectEdit'](arg1);
 }
 
+export function RemoveBookmark(arg1) {
+  return window['go']['app']['App']['RemoveBookmark'](arg1);
+}
+
+export function RemoveDictionaryWord(arg1) {
+  return window['go']['app']['App']['RemoveDictionaryWord'](arg1);
+}
+
 export function RemovePrivateFolder(arg1) {
   return window['go']['app']['App']['RemovePrivateFolder'](arg1);
 }
 
 export function RenameChat(arg1) {
   return window['go']['app']['App']['RenameChat'](arg1);
+}
+
+export function RenameNamedWorkspace(arg1) {
+  return window['go']['app']['App']['RenameNamedWorkspace'](arg1);
 }
 
 export function RenameNode(arg1) {
@@ -596,6 +692,14 @@ export function RenderSnippet(arg1) {
 
 export function RendererSettings(arg1) {
   return window['go']['app']['App']['RendererSettings'](arg1);
+}
+
+export function ReplyEditorWindow(arg1) {
+  return window['go']['app']['App']['ReplyEditorWindow'](arg1);
+}
+
+export function RequestEditorWindowInput(arg1) {
+  return window['go']['app']['App']['RequestEditorWindowInput'](arg1);
 }
 
 export function ResetAttachmentSettings(arg1) {
@@ -630,6 +734,10 @@ export function RestoreDraft(arg1) {
   return window['go']['app']['App']['RestoreDraft'](arg1);
 }
 
+export function RestoreHistory(arg1) {
+  return window['go']['app']['App']['RestoreHistory'](arg1);
+}
+
 export function RestoreMergeBackup(arg1) {
   return window['go']['app']['App']['RestoreMergeBackup'](arg1);
 }
@@ -640,6 +748,10 @@ export function ResumeMerge(arg1) {
 
 export function RetryExportPlan(arg1) {
   return window['go']['app']['App']['RetryExportPlan'](arg1);
+}
+
+export function RetryHistory(arg1) {
+  return window['go']['app']['App']['RetryHistory'](arg1);
 }
 
 export function RetrySaveAnswer(arg1) {
@@ -668,6 +780,10 @@ export function SaveLayout(arg1) {
 
 export function SaveNamedSearch(arg1) {
   return window['go']['app']['App']['SaveNamedSearch'](arg1);
+}
+
+export function SaveNamedWorkspace(arg1) {
+  return window['go']['app']['App']['SaveNamedWorkspace'](arg1);
 }
 
 export function SaveProfile(arg1) {

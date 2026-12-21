@@ -211,8 +211,12 @@ func (a *App) scheduleUndoAutoCommit(s *active, report vault.UndoReport) {
 		}
 	case "refactor":
 		roots = append(roots, report.Files...)
+		roots = append(roots, report.Removed...)
 		if primary == "" && len(report.Files) > 0 {
 			primary = report.Files[0]
+		}
+		if primary == "" && len(report.Removed) > 0 {
+			primary = report.Removed[0]
 		}
 	default:
 		if report.PreviousPath != "" {
@@ -247,6 +251,9 @@ func (a *App) notifyUndo(s *active, report vault.UndoReport, err error) {
 	}
 	for _, source := range report.Files {
 		s.index.Notify(source)
+	}
+	for _, removed := range report.Removed {
+		s.index.Notify(removed)
 	}
 }
 

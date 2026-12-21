@@ -28,6 +28,8 @@ type ForgetPreview struct {
 	Name             string   `json:"name"`
 	Drafts           []string `json:"drafts"`
 	Recovery         []string `json:"recovery"`
+	HistoryEvents    int      `json:"historyEvents"`
+	HistoryBytes     int64    `json:"historyBytes"`
 	AssistantHistory bool     `json:"assistantHistory"`
 	GitMergeCopies   int      `json:"gitMergeCopies"`
 	Unreadable       int      `json:"unreadable"`
@@ -109,6 +111,9 @@ func (p Profiles) inspectForget(ctx context.Context, data catalogue, id string) 
 			if err := scanRecovery(ctx, root, kind, json.NewEncoder(hash), &plan.Preview); err != nil {
 				return ForgetPlan{}, err
 			}
+		}
+		if err := scanHistory(ctx, root, json.NewEncoder(hash), &plan.Preview); err != nil {
+			return ForgetPlan{}, err
 		}
 		encoder := json.NewEncoder(hash)
 		for _, name := range []string{"assistant.sqlite", "assistant.sqlite-wal", "assistant.sqlite-shm", "assistant.sqlite-journal"} {
@@ -235,6 +240,110 @@ func scanRecovery(ctx context.Context, root, kind string, records *json.Encoder,
 		}
 	}
 	return nil
+}
+
+func scanHistory(ctx context.Context, root string, records *json.Encoder, preview *ForgetPreview) error {
+	directory, err := platform.OpenDirectory(filepath.Join(root, "history"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	if err := records.Encode([2]string{"history", directory.Info.ID}); err != nil {
+		return err
+	}
+	var walk func(*platform.Directory, string) error
+	walk = func(dir *platform.Directory, prefix string) error {
+		entries, err := dir.Entries()
+		if err != nil {
+			return err
+		}
+		slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			relative := pathJoin(prefix, entry.Name())
+			state := struct {
+				Name       string
+				Modified   time.Time
+				Size       int64
+				Hash       [32]byte
+				Count      int
+				Unreadable int
+			}{Name: relative, Modified: info.ModTime(), Size: info.Size()}
+			if info.IsDir() {
+				child, err := platform.OpenDirectory(filepath.Join(directory.Path, filepath.FromSlash(relative)))
+				if err != nil {
+					return err
+				}
+				err = walk(child, relative)
+				child.Close()
+				if err != nil {
+					return err
+				}
+				// Directory timestamps on Windows can lag behind the last child
+				// removal, so only the stable tree shape participates in the hash.
+				if err := records.Encode([2]string{"history-dir", relative}); err != nil {
+					return err
+				}
+				continue
+			}
+			if entry.Name() == "manifest.json" {
+				file, _, openErr := dir.OpenFile(entry.Name())
+				var content []byte
+				if openErr == nil {
+					content, openErr = io.ReadAll(io.LimitReader(file, 6*vault.MaxText+65536))
+					openErr = errors.Join(openErr, file.Close())
+				}
+				if openErr == nil {
+					state.Hash = sha256.Sum256(content)
+					var manifest struct {
+						Version int `json:"schemaVersion"`
+						Docs    []struct {
+							Events []struct {
+								Size int64 `json:"size"`
+							} `json:"events"`
+						} `json:"docs"`
+					}
+					if json.Unmarshal(content, &manifest) == nil && manifest.Version == 1 {
+						for _, doc := range manifest.Docs {
+							state.Count += len(doc.Events)
+							for _, event := range doc.Events {
+								preview.HistoryBytes += event.Size
+							}
+						}
+						preview.HistoryEvents += state.Count
+						state.Count = 0
+					} else {
+						state.Unreadable = 1
+						preview.Unreadable++
+					}
+				} else {
+					state.Unreadable = 1
+					preview.Unreadable++
+				}
+			}
+			if err := records.Encode(state); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return walk(directory, "")
+}
+
+func pathJoin(prefix, name string) string {
+	if prefix == "" {
+		return name
+	}
+	return prefix + "/" + name
 }
 
 func (p Profiles) Forget(ctx context.Context, plan ForgetPlan, removeSecrets func(string) error) (ForgetResult, error) {

@@ -1,6 +1,8 @@
-import { createApp } from 'vue'
+import { createApp, type Component } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
+import EditorWindow from './features/editor/EditorWindow.vue'
+import { editorWindowInfo } from './bridge/editorWindow'
 import './style.css'
 
 function carriesFiles(event: DragEvent) {
@@ -20,4 +22,15 @@ window.addEventListener('drop', event => {
   if (carriesFiles(event)) event.preventDefault()
 }, true)
 
-createApp(App).use(createPinia()).mount('#app')
+async function bootstrap() {
+  let root: Component = App
+  try {
+    const info = await editorWindowInfo()
+    if (info.windowId && info.documentId) root = EditorWindow
+  } catch {
+    // The main application window does not bind the narrow editor window facade.
+  }
+  createApp(root).use(createPinia()).mount('#app')
+}
+
+void bootstrap()
