@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
-	"io"
 	"path"
 	"slices"
 	"sort"
@@ -63,6 +62,10 @@ type Snapshot struct {
 	Blocks                      []TextBlock
 	Text                        string
 	Command                     *Command
+	// BaseProperties holds typed top-level YAML values for Atlas Bases. They
+	// never flow through the legacy Properties DTO or FTS index.
+	BaseProperties map[string]PropertyValue
+	BaseInvalid    bool
 }
 
 func Key(value string) string {
@@ -118,7 +121,7 @@ func Parse(filename, kind string, raw []byte) Snapshot {
 		return out
 	}
 	body, first, yamlText, invalid := frontMatter(raw)
-	out.Meta, out.Links = readProperties(yamlText, invalid)
+	out.Meta, out.Links, out.BaseProperties, out.BaseInvalid = readHeader(yamlText, invalid)
 	out.Command = parseCommand(yamlText, invalid, string(body))
 	lines := lineOffsets(body)
 	md := goldmark.New(goldmark.WithExtensions(extension.GFM),
@@ -248,54 +251,7 @@ func frontMatter(raw []byte) (body []byte, first int, yamlText []byte, invalid b
 }
 
 func readProperties(source []byte, invalid bool) (Properties, []Link) {
-	props := Properties{Invalid: invalid, Aliases: []string{}, Tags: []string{}, Systems: []string{}}
-	if len(bytes.TrimSpace(source)) == 0 {
-		return props, nil
-	}
-	var root, trailing yaml.Node
-	decoder := yaml.NewDecoder(bytes.NewReader(source))
-	if err := decoder.Decode(&root); err != nil || len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode ||
-		decoder.Decode(&trailing) != io.EOF || !validYAML(&root, 0) {
-		props.Invalid = true
-		return props, nil
-	}
-	var links []Link
-	entries := root.Content[0].Content
-	for i := 0; i+1 < len(entries); i += 2 {
-		key, value := entries[i].Value, entries[i+1]
-		switch key {
-		case "title":
-			props.Title = scalar(value)
-		case "kind":
-			props.Kind = scalar(value)
-		case "status":
-			props.Status = scalar(value)
-		case "owner":
-			props.Owner = scalar(value)
-		case "review_on":
-			props.ReviewOn = scalar(value)
-		case "aliases":
-			props.Aliases = scalars(value)
-		case "tags":
-			props.Tags = scalars(value)
-		case "systems":
-			props.Systems = scalars(value)
-		}
-		if key != "owner" && key != "systems" {
-			continue
-		}
-		nodes := []*yaml.Node{value}
-		if value.Kind == yaml.SequenceNode {
-			nodes = value.Content
-		}
-		for _, node := range nodes {
-			raw := scalar(node)
-			if strings.HasPrefix(raw, "[[") && strings.HasSuffix(raw, "]]") {
-				target, label, _ := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(raw, "[["), "]]"), "|")
-				links = append(links, Link{strings.TrimSpace(target), label, "property", true, node.Line + 1})
-			}
-		}
-	}
+	props, links, _, _ := readHeader(source, invalid)
 	return props, links
 }
 

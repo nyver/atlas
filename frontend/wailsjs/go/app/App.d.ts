@@ -24,6 +24,10 @@ export function AutoSaveSettings(arg1:app.SessionRef):Promise<app.Result_atlas_i
 
 export function Backlinks(arg1:app.NoteDetailsRequest):Promise<app.Result_atlas_internal_app_NoteInfo_>;
 
+export function BasesKeys(arg1:app.BasesKeysRequest):Promise<app.Result___string_>;
+
+export function BasesPage(arg1:app.BasesPageRequest):Promise<app.Result_atlas_internal_app_BasesPageResponse_>;
+
 export function BeginNoteExport(arg1:app.ExportNoteRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
 
 export function BeginSiteExport(arg1:app.ExportSiteRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
@@ -212,6 +216,8 @@ export function OperationsJournal(arg1:app.SessionRef):Promise<app.Result___atla
 
 export function OrphanNotes(arg1:app.CollectionRequest):Promise<app.Result_atlas_internal_app_CollectionPage_>;
 
+export function ParseBases(arg1:app.BasesParseRequest):Promise<app.Result_atlas_internal_app_BasesParseResponse_>;
+
 export function PinChat(arg1:app.ChatPinRequest):Promise<app.Result_atlas_internal_assistant_Chat_>;
 
 export function PrepareAttachment(arg1:app.AttachmentPrepareRequest):Promise<app.Result_atlas_internal_vault_AttachmentPlan_>;
@@ -317,6 +323,8 @@ export function ResumeMerge(arg1:app.GitResumeMergeRequest):Promise<app.Result_a
 export function RetryExportPlan(arg1:app.ExportPlanRequest):Promise<app.Result_atlas_internal_app_ExportTaskView_>;
 
 export function RetrySaveAnswer(arg1:app.AnswerRequest):Promise<app.Result_atlas_internal_app_Done_>;
+
+export function SaveBasesCell(arg1:app.BasesCellRequest):Promise<app.Result_atlas_internal_app_SaveReceipt_>;
 
 export function SaveCopy(arg1:app.CopyRequest):Promise<app.Result_atlas_internal_app_Done_>;
 

@@ -7,17 +7,22 @@ import { isolateHistory, redo, undo } from '@codemirror/commands'
 import { slug } from '../preview/markdown'
 import { livePreviewMode, sourcePresentation } from './editorState'
 import { livePreview } from './livePreview'
-import { liveBlocks, liveProperties, diagramTargets, tableTargets, type LiveDiagram } from './liveBlocks'
+import { liveBlocks, liveProperties, diagramTargets, tableTargets, queryTargets, type LiveDiagram, type LiveQuery } from './liveBlocks'
 import { changeTable, editTableCell, insertTable, type MarkdownTable, type PendingTableCell, type TableCommand, type TableEdit, type TablePosition } from './markdownTable'
 import VisualPreview from '../preview/VisualPreview.vue'
 import { DiagramPreviewCache } from '../preview/diagramCache'
 import TableGrid from './TableGrid.vue'
+import AtlasQueryBlock from '../bases/AtlasQueryBlock.vue'
+import type { vault } from '../../bridge'
+import type { BaseRow } from '../bases/format'
 
 const props = defineProps<{
   state: EditorState; scroll: number; tabKey: string; live?: boolean
   sessionId: string; fileId: string; revision: string; dirty: boolean; editSeq: number; epoch: number
   pendingCell?: PendingTableCell
   attachments?: boolean
+  readOnly?: boolean
+  allowCellEdit?: boolean
 }>()
 const emit = defineEmits<{
   update: [key: string, state: EditorState, changed: boolean]
@@ -28,13 +33,16 @@ const emit = defineEmits<{
   dropFiles: [files: File[], position: number]
   link: [target: string, wiki: boolean]
   settings: []
+  openResource: [node: vault.Node, line: number]
 }>()
 const root = useTemplateRef('root')
 let view: EditorView | undefined
 let observer: MutationObserver | undefined
 type DiagramTarget = { element: HTMLElement; block: LiveDiagram; key: number }
+type QueryTarget = { element: HTMLElement; block: LiveQuery; key: number }
 type TableTarget = { element: HTMLElement; table: MarkdownTable; key: number }
 const diagrams = shallowRef<DiagramTarget[]>([])
+const queries = shallowRef<QueryTarget[]>([])
 const diagramCache = new DiagramPreviewCache()
 const tables = shallowRef<TableTarget[]>([])
 const pending = shallowRef<PendingTableCell | undefined>(props.pendingCell)
@@ -65,7 +73,20 @@ function syncTables() {
   if (next.length !== tables.value.length || next.some((entry, index) => entry !== tables.value[index])) tables.value = next
 }
 
-function syncWidgets() { syncDiagrams(); syncTables() }
+function syncQueries() {
+  if (!view) return
+  const previous = new Map(queries.value.map(entry => [entry.element, entry]))
+  const next = Array.from(view.contentDOM.querySelectorAll<HTMLElement>('.live-query')).flatMap(element => {
+    const block = queryTargets.get(element)
+    if (!block) return []
+    return [previous.get(element) ?? { element, block, key: ++nextTarget }]
+  })
+  if (next.length !== queries.value.length || next.some((entry, index) => entry !== queries.value[index])) {
+    queries.value = next
+  }
+}
+
+function syncWidgets() { syncDiagrams(); syncTables(); syncQueries() }
 
 function sameTable(left: MarkdownTable, right: MarkdownTable) {
   return left.from === right.from && left.to === right.to && left.source === right.source
@@ -225,6 +246,29 @@ function editDiagram(entry: DiagramTarget, line: number) {
   const first = view.state.doc.lineAt(block.from).number
   const last = view.state.doc.lineAt(block.to).number
   reveal(Math.min(last, Math.max(first, line)))
+}
+
+function editQuery(entry: QueryTarget, line: number) {
+  if (!view || !props.live || !view.contentDOM.contains(entry.element)) return
+  const block = queryTargets.get(entry.element)
+  if (!block || !view.state.field(liveBlocks, false)?.queries.some(candidate =>
+    candidate.from === block.from && candidate.to === block.to && candidate.source === block.source &&
+    candidate.blockText === block.blockText)) return
+  const first = view.state.doc.lineAt(block.from).number
+  const last = view.state.doc.lineAt(block.to).number
+  reveal(Math.min(last, Math.max(first, line)))
+}
+
+function openQueryRow(row: BaseRow) {
+  if (!row.fileId) return
+  const node: vault.Node = {
+    id: row.fileId,
+    name: row.title || row.path.split('/').at(-1) || row.path,
+    path: row.path,
+    kind: 'note',
+    readOnly: false,
+  }
+  emit('openResource', node, 0)
 }
 
 function configurePreview(editor: EditorView, preservePosition: boolean) {
@@ -443,6 +487,14 @@ defineExpose({ insert, insertLinks, reveal, revealRange, heading, createTable, c
       :first-line="entry.block.firstLine" :session-id="sessionId" :file-id="fileId"
       :revision="revision" :dirty="dirty" :edit-seq="editSeq" :epoch="epoch" :diagram-cache="diagramCache"
       @source="line => editDiagram(entry, line)" @resize="view?.requestMeasure()" @settings="emit('settings')"
+    />
+  </Teleport>
+  <Teleport v-for="entry in queries" :key="'query-' + entry.key" :to="entry.element">
+    <AtlasQueryBlock
+      :session-id="sessionId" :query="entry.block.source" :first-line="entry.block.firstLine"
+      :from="entry.block.from" :to="entry.block.to" :block-text="entry.block.blockText" :tab-key="tabKey"
+      :read-only="readOnly || state.readOnly" :allow-cell-edit="allowCellEdit !== false" :epoch="epoch" :live="true"
+      @open="openQueryRow" @source="line => editQuery(entry, line)"
     />
   </Teleport>
 </template>

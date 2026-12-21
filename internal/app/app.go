@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"atlas/internal/assistant"
+	"atlas/internal/bases"
 	export "atlas/internal/export"
 	"atlas/internal/gitversion"
 	"atlas/internal/index"
@@ -94,6 +95,7 @@ type active struct {
 	attachmentScan        *attachmentScanTask
 	publishAttachmentScan func(AttachmentScanEvent)
 	exports               *export.Service
+	basesOps              map[string]basesOperation
 }
 
 func SetIndexPublisher(a *App, publish func(index.Event)) {
@@ -325,6 +327,14 @@ func failureFor(err error) Failure {
 		return Failure{"INVALID_QUERY", fmt.Sprintf("Закройте кавычку в позиции %d.", syntax.Position), false}
 	case errors.Is(err, search.ErrQuery):
 		return Failure{"INVALID_QUERY", "Проверьте запрос. Допустимо до 512 символов и 24 условий.", false}
+	case errors.As(err, new(*bases.Error)):
+		var basesErr *bases.Error
+		if errors.As(err, &basesErr) {
+			return Failure{basesErr.Code, basesErr.Error(), false}
+		}
+		return Failure{"BASES_SYNTAX", "Проверьте запрос Atlas Bases.", false}
+	case errors.Is(err, index.ErrUpgrade):
+		return Failure{"INDEX_UPGRADING", "Индекс Atlas Bases ещё обновляется. Повторите запрос после завершения.", true}
 	case errors.Is(err, index.ErrCursor):
 		return Failure{"CURSOR_STALE", "Индекс изменился. Обновите результаты.", true}
 	case errors.Is(err, index.ErrBusy), errors.Is(err, context.DeadlineExceeded):

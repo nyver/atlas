@@ -45,6 +45,20 @@ The repository includes a [sample knowledge base](tests/fixtures/training) for e
 
 ## Notes
 
+### Atlas Bases
+
+Add a completed standalone `atlas-query` fenced block to a Markdown note to build a local Table, Kanban, Calendar, or Gallery from typed YAML properties of saved documents. The query definition lives in the note and travels with Git; editing it never writes to source notes, while explicit Table cell edits check the target revision and preserve the rest of the YAML header.
+
+```atlas-query
+FROM "Systems/FCD"
+WHERE type = "microservice"
+  AND status = "production"
+SELECT name, language, database, rps
+ORDER BY rps DESC
+```
+
+See [Atlas Bases guide](docs/atlas-bases.md) for grammar, types, formulas, totals, views, cell editing, and limits.
+
 ### Templates
 
 Atlas ships five built-in Markdown templates: ADR, RFC, HLD, interview, and postmortem. They work locally without an assistant, scripts, or network access. To create a note from a template, choose **Создать по шаблону**, pick a sample, enter the note name and an existing folder relative to the vault root, review the requested fields, and confirm. The source note and the active selection snapshot are never modified by the new document.
@@ -326,6 +340,7 @@ Reading, editing, search, and bundled diagram rendering work offline. The AI ass
 
 The extended project documentation is currently in Russian.
 
+- [Atlas Bases: local query views and cell editing](docs/atlas-bases.md)
 - [File and folder operations in the tree](docs/file-operations.md)
 - [Windows installation and release engineering](docs/windows-release.md)
 - [Diagram rendering and external renderer configuration](docs/renderers.md)

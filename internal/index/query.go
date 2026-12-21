@@ -26,6 +26,9 @@ func FindCurrent(ctx context.Context, input SearchInput, snapshot document.Snaps
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return Hit{}, false, err
 	}
+	if _, err := db.ExecContext(ctx, schemaV2); err != nil {
+		return Hit{}, false, err
+	}
 	catalogue := store{reader: db, writer: db}
 	if err := catalogue.apply(ctx, []change{{path: snapshot.Path, snapshot: &snapshot}}, 1, false); err != nil {
 		return Hit{}, false, err

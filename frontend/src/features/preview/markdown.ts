@@ -5,7 +5,15 @@ import { visualEngine, type DiagramEngine } from './formats'
 import { parseImageMarker } from '../editor/imageParams'
 
 export type FencePreview = { engine: DiagramEngine; source: string; firstLine: number }
-type PreviewEnvironment = { diagrams: FencePreview[]; highlightRemaining: number; imageOrdinal: number }
+export type QueryPreview = {
+  source: string; firstLine: number; startLine: number; endLine: number
+  from: number; to: number; blockText: string
+}
+type CommentRange = { from: number; to: number }
+type PreviewEnvironment = {
+  diagrams: FencePreview[]; queries: QueryPreview[]; highlightRemaining: number; imageOrdinal: number
+  sourceText?: string; originalText?: string; sourceLines?: string[]; comments?: CommentRange[]
+}
 
 const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false })
 
@@ -168,9 +176,87 @@ function highlightedCode(source: string, info: string, environment: PreviewEnvir
   }
 }
 
+function lineStarts(text: string) {
+  const starts = [0]
+  for (let index = 0; index < text.length; index++) {
+    if (text[index] === '\n') starts.push(index + 1)
+  }
+  return starts
+}
+
+function offsetForLine(starts: number[], line: number, length: number) {
+  return line >= starts.length ? length : starts[Math.max(0, line)]
+}
+
+function commentRanges(text: string): CommentRange[] {
+  const ranges: CommentRange[] = []
+  let cursor = 0
+  while (cursor < text.length) {
+    const start = text.indexOf('<!--', cursor)
+    if (start < 0) break
+    const close = text.indexOf('-->', start + 4)
+    const end = close < 0 ? text.length : close + 3
+    ranges.push({ from: start, to: end })
+    cursor = end
+  }
+  return ranges
+}
+
+function insideComment(ranges: CommentRange[], offset: number) {
+  return ranges.some(range => offset >= range.from && offset < range.to)
+}
+
+function closedFence(token: MarkdownToken, lines: string[] | undefined): boolean {
+  if (!token.map || !lines || token.map[1] <= token.map[0]) return false
+  const marker = token.markup || ''
+  if (marker.length < 3) return false
+  const last = lines[token.map[1] - 1]
+  if (last === undefined) return false
+  const trimmed = last.trim()
+  if (trimmed.length < marker.length) return false
+  for (const character of trimmed) {
+    if (character !== marker[0]) return false
+  }
+  return true
+}
+
+function queryFromToken(token: MarkdownToken, env: PreviewEnvironment | undefined): QueryPreview | undefined {
+  if (token.type !== 'fence' || !token.map || token.level !== 0) return
+  const info = token.info.trim().split(/\s+/u)[0].toLowerCase()
+  if (info !== 'atlas-query') return
+  const sourceText = env?.sourceText ?? ''
+  const originalText = env?.originalText ?? sourceText
+  const lines = env?.sourceLines ?? sourceText.split('\n')
+  if (!closedFence(token, lines)) return
+  const sourceStarts = lineStarts(sourceText)
+  const startOffset = offsetForLine(sourceStarts, token.map[0], sourceText.length)
+  const comments = env?.comments ?? commentRanges(sourceText)
+  if (insideComment(comments, startOffset)) return
+  const originalStarts = lineStarts(originalText)
+  const originalLines = originalText.split('\n')
+  const from = offsetForLine(originalStarts, token.map[0], originalText.length)
+  const closingLine = token.map[1] - 1
+  const closingLineStart = offsetForLine(originalStarts, closingLine, originalText.length)
+  const to = Math.min(originalText.length, closingLineStart + (originalLines[closingLine]?.length ?? 0))
+  return {
+    source: token.content,
+    firstLine: token.map[0] + 2,
+    startLine: token.map[0],
+    endLine: token.map[1],
+    from,
+    to,
+    blockText: originalText.slice(from, to),
+  }
+}
+
 markdown.renderer.rules.fence = (tokens, index, _options, environment) => {
   const token = tokens[index]
   const env = environment as PreviewEnvironment | undefined
+  const query = queryFromToken(token, env)
+  if (query && env) {
+    const position = env.queries.push(query) - 1
+    return '<span class="query-placeholder" data-atlas-query="' + position + '"></span>\n'
+  }
   const diagram = diagramFromToken(token)
   if (diagram && env) {
     const position = env.diagrams.push(diagram) - 1
@@ -202,6 +288,13 @@ function withoutProperties(text: string) {
   return lines.join('\n')
 }
 
+function previewEnvironment(text: string, source: string): PreviewEnvironment {
+  return {
+    diagrams: [], queries: [], highlightRemaining: 262_144, imageOrdinal: 0,
+    sourceText: source, originalText: text, sourceLines: source.split('\n'), comments: commentRanges(source),
+  }
+}
+
 export function markdownDiagrams(text: string): FencePreview[] {
   return markdown.parse(withoutProperties(text), {}).flatMap(token => {
     const diagram = diagramFromToken(token)
@@ -209,9 +302,21 @@ export function markdownDiagrams(text: string): FencePreview[] {
   })
 }
 
+export function markdownQueries(text: string): QueryPreview[] {
+  const source = withoutProperties(text)
+  const environment = previewEnvironment(text, source)
+  for (const token of markdown.parse(source, environment)) {
+    if (token.type !== 'fence') continue
+    const query = queryFromToken(token, environment)
+    if (query) environment.queries.push(query)
+  }
+  return environment.queries
+}
+
 export function markdownDocument(text: string) {
-  const environment: PreviewEnvironment = { diagrams: [], highlightRemaining: 262_144, imageOrdinal: 0 }
-  return { html: markdown.render(withoutProperties(text), environment), diagrams: environment.diagrams }
+  const source = withoutProperties(text)
+  const environment = previewEnvironment(text, source)
+  return { html: markdown.render(source, environment), diagrams: environment.diagrams, queries: environment.queries }
 }
 
 export function renderMarkdown(text: string) {

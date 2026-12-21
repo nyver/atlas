@@ -74,6 +74,8 @@ type pageCursor struct {
 	key        string
 	generation uint64
 	offset     int
+	kind       string
+	target     string
 }
 
 type job struct {
@@ -465,8 +467,18 @@ func (s *Service) runInitial(work *job, watcher *fsnotify.Watcher) {
 	s.dbMu.Lock()
 	s.active, s.pointer = catalogue, pointer
 	s.generation++
+	legacy := catalogue.version < currentSchemaVersion
 	s.dbMu.Unlock()
 	s.statusEvent("index.progress", func(status *Status) { status.Available = true })
+	if legacy {
+		// Keep the v1 generation readable for existing search consumers while a
+		// complete v2 generation is built from Markdown and swapped in atomically.
+		// The v1 file is never modified in place and stays available on failure or
+		// cancellation, so reopening or Retry can start a fresh rebuild.
+		counts, err := s.rebuild(work, watcher)
+		s.finish(work, counts, err)
+		return
+	}
 	counts, err := s.scan(work.ctx, catalogue, watcher, true)
 	s.finish(work, counts, err)
 }
@@ -474,6 +486,11 @@ func (s *Service) runInitial(work *job, watcher *fsnotify.Watcher) {
 func (s *Service) update(watcher *fsnotify.Watcher) {
 	items, full := s.drain()
 	if s.active == nil {
+		return
+	}
+	if s.active.version < currentSchemaVersion {
+		// A legacy v1 generation is read-only for the new build: never mutate it
+		// in place. A fresh v2 generation is created by Rebuild or the next open.
 		return
 	}
 	opened := s.drainOpened()
@@ -760,7 +777,7 @@ func (s *Service) nextPage(key string, offset int) string {
 	if len(s.cursors) >= 1000 {
 		clear(s.cursors)
 	}
-	s.cursors[id] = pageCursor{key, s.generation, offset}
+	s.cursors[id] = pageCursor{key: key, generation: s.generation, offset: offset}
 	return id
 }
 

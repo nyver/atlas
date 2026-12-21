@@ -164,6 +164,9 @@ func (a *App) GetOperation(req OperationRequest) Result[SaveOperation] {
 		op := s.vault.Operation(req.OperationID)
 		out := SaveOperation{Status: op.Status}
 		if op.Receipt != nil {
+			if op.Status == "saved" {
+				a.ensureBasesAutoCommit(s, req.OperationID, op.Receipt.Revision)
+			}
 			receipt := s.saveReceipt(*op.Receipt, req.OperationID)
 			out.Receipt = &receipt
 		}

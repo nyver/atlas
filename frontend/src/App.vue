@@ -51,6 +51,10 @@ import QuickCaptureDialog from './features/capture/QuickCaptureDialog.vue'
 import { acknowledgeCapture, captureCall, openToday as requestOpenToday } from './features/notes/api'
 import atlasIcon from './assets/atlas-icon.png'
 import type { PendingTableCell } from './features/editor/markdownTable'
+import BasesBuilder from './features/bases/BasesBuilder.vue'
+import BasesView from './features/bases/BasesView.vue'
+import { formatQueryBlock } from './features/bases/block'
+import type { BaseDefinition } from './features/bases/format'
 
 const store = useWorkspace()
 const refactor = useRefactor()
@@ -145,6 +149,43 @@ const exportFolderPath = computed(() => {
   return ''
 })
 const renderEpoch = ref(0)
+const basesCreateOpen = ref(false)
+const basesCreateError = ref('')
+const basesCreateDefinition = ref<BaseDefinition>()
+const basesInsertButton = useTemplateRef<HTMLButtonElement>('basesInsertButton')
+function openBasesCreate() {
+  const tab = current.value
+  if (!tab || tab.base.readOnly || gitSettings.value?.readOnly || !isMarkdown(tab.path)) return
+  if (!commitCurrentTable()) return
+  basesCreateError.value = ''
+  basesCreateDefinition.value = {
+    from: exportFolderPath.value || '.',
+    select: [{ field: 'name' }],
+    view: { type: 'TABLE' },
+  }
+  basesCreateOpen.value = true
+}
+function applyBasesCreate(payload: { definition: BaseDefinition; text: string }) {
+  const tab = current.value
+  if (!tab) return
+  if (tab.base.readOnly || gitSettings.value?.readOnly) {
+    basesCreateError.value = 'Документ доступен только для чтения.'
+    return
+  }
+  if (!store.insertQueryBlock(tab.key, formatQueryBlock(payload.text))) {
+    basesCreateError.value = 'Не удалось вставить блок: буфер заметки изменился или недоступен для записи.'
+    return
+  }
+  basesCreateOpen.value = false
+  basesCreateDefinition.value = undefined
+  void nextTick(() => basesInsertButton.value?.focus())
+}
+function cancelBasesCreate() {
+  basesCreateOpen.value = false
+  basesCreateDefinition.value = undefined
+  basesCreateError.value = ''
+  void nextTick(() => basesInsertButton.value?.focus())
+}
 const searchMode = ref<'search' | 'names' | 'filters' | 'tag'>()
 const selectedTag = ref('')
 const noteLinksOpen = ref(false)
@@ -203,6 +244,9 @@ watch(() => active.value?.sessionId, id => {
   deferredHotkeyCall = undefined
   diagnosticsOpen.value = false
   commandsOpen.value = false
+  basesCreateOpen.value = false
+  basesCreateDefinition.value = undefined
+  basesCreateError.value = ''
   refactorOpen.value = false
   templateOpen.value = false
   templateContext.value = undefined
@@ -2068,6 +2112,10 @@ onBeforeUnmount(() => {
               <button v-if="!current.base.readOnly && !gitSettings?.readOnly && isMarkdown(current.path)" class="ghost image-params-button" @click="openImageParamsAtSelection">Параметры изображения</button>
               <button v-if="documentMode === 'live' && !current.base.readOnly && !gitSettings?.readOnly" type="button" class="ghost" @click="editor?.createTable()">Вставить таблицу</button>
               <button
+                v-if="isMarkdown(current.path) && !current.base.readOnly && !gitSettings?.readOnly"
+                ref="basesInsertButton" type="button" class="ghost bases-insert-button" @click="openBasesCreate"
+              >Вставить Atlas Bases</button>
+              <button
                 v-if="!current.base.readOnly && !gitSettings?.readOnly" class="button primary" title="Ctrl+S"
                 :disabled="(!current.dirty && !current.pendingCell) || current.saving || !!current.disk || current.missing || current.uncertain"
                 @click="save"
@@ -2119,10 +2167,12 @@ onBeforeUnmount(() => {
               :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
               :pending-cell="current.pendingCell"
               :attachments="isMarkdown(current.path) && !current.base.readOnly && !gitSettings?.readOnly"
+              :read-only="current.base.readOnly || !!gitSettings?.readOnly"
+              :allow-cell-edit="!gitSettings?.readOnly"
               @update="updateSource" @pending="updatePendingCell" @message="notice = $event"
               @position="(key, scroll) => store.rememberScroll(key, 'editorScroll', scroll)"
               @paste-files="pasteAttachments" @drop-files="dropAttachments"
-              @link="follow" @settings="rendererSettingsOpen = true"
+              @link="follow" @settings="rendererSettingsOpen = true" @open-resource="openNode"
             />
             <div v-if="showPreview && currentDiagram" class="preview-scroll">
               <article class="document">
@@ -2139,6 +2189,7 @@ onBeforeUnmount(() => {
               :text="content" :source="!isMarkdown(current.path)"
               :session-id="active.sessionId" :file-id="current.fileId" :scroll="current.previewScroll" :tab-key="current.key"
               :revision="current.base.revision" :dirty="current.dirty" :edit-seq="current.editSeq" :epoch="previewEpoch"
+              :read-only="current.base.readOnly || !!gitSettings?.readOnly" :allow-cell-edit="!gitSettings?.readOnly"
               @position="(key, scroll) => store.rememberScroll(key, 'previewScroll', scroll)"
               @link="follow" @source-line="line => goToLine(line, false)" @open-resource="openNode"
               @select-image="openImageParamsFromPreview" @settings="rendererSettingsOpen = true"
@@ -2246,6 +2297,24 @@ onBeforeUnmount(() => {
       v-if="active && refactorOpen" :open="refactorOpen" :session-id="active.sessionId"
       :title="refactorTitle" :confirm-label="refactorConfirmLabel" @close="refactorOpen = false"
     />
+    <div
+      v-if="active && basesCreateOpen && basesCreateDefinition"
+      class="bases-create-overlay" @keydown.esc.stop.prevent="cancelBasesCreate"
+    >
+      <div class="bases-create-dialog" role="dialog" aria-modal="true" aria-label="Новое представление Atlas Bases">
+        <BasesBuilder
+          :session-id="active.sessionId" :definition="basesCreateDefinition" :initial-error="basesCreateError"
+          @apply="applyBasesCreate" @cancel="cancelBasesCreate"
+        >
+          <template #preview="{ definition, valid }">
+            <BasesView
+              v-if="valid" :session-id="active.sessionId" :definition="definition" :epoch="previewEpoch"
+              :allow-edit="false"
+            />
+          </template>
+        </BasesBuilder>
+      </div>
+    </div>
     <DiagramViewer />
     <GitPanel
       v-if="active && gitOpen" :key="active.sessionId" :session-id="active.sessionId"

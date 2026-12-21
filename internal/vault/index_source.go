@@ -39,6 +39,17 @@ func (w *Workspace) VerifyIndexRoot() error {
 	return err
 }
 
+// VerifyDirectory checks the real folder chain under the vault root. It is
+// used before scoped reads such as Atlas Bases FROM and key discovery.
+func (w *Workspace) VerifyDirectory(relative string) error {
+	dir, err := w.directory(relative)
+	if err != nil {
+		return err
+	}
+	dir.Close()
+	return nil
+}
+
 func (w *Workspace) Lookup(relative string) (Node, error) {
 	if !IndexPathAllowed(relative) {
 		return Node{}, platform.ErrBoundary

@@ -1,16 +1,39 @@
 import { StateField, type EditorState, type Range } from '@codemirror/state'
 import { syntaxTree } from '@codemirror/language'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
-import { markdownDiagrams, markdownLinkTarget } from '../preview/markdown'
+import { markdownDiagrams, markdownLinkTarget, markdownQueries, type QueryPreview } from '../preview/markdown'
 import type { DiagramEngine } from '../preview/formats'
 import { readLiveProperties } from './liveProperties'
 import { readTable, type MarkdownTable } from './markdownTable'
 
 export type LiveDiagram = { from: number; to: number; firstLine: number; source: string; engine: DiagramEngine }
+export type LiveQuery = QueryPreview
 
 // The DOM belongs to the view. EditorState keeps only immutable block descriptors.
 export const diagramTargets = new WeakMap<HTMLElement, LiveDiagram>()
 export const tableTargets = new WeakMap<HTMLElement, MarkdownTable>()
+export const queryTargets = new WeakMap<HTMLElement, LiveQuery>()
+
+class QueryWidget extends WidgetType {
+  constructor(readonly block: LiveQuery) { super() }
+
+  eq(other: QueryWidget) {
+    return this.block.from === other.block.from && this.block.to === other.block.to &&
+      this.block.firstLine === other.block.firstLine && this.block.source === other.block.source &&
+      this.block.blockText === other.block.blockText
+  }
+
+  toDOM(view: EditorView) {
+    const holder = view.dom.ownerDocument.createElement('div')
+    holder.className = 'live-query'
+    queryTargets.set(holder, this.block)
+    return holder
+  }
+
+  destroy(dom: HTMLElement) { queryTargets.delete(dom) }
+
+  ignoreEvent(event: Event) { return event.type !== 'mousedown' || (event as MouseEvent).shiftKey }
+}
 
 class DiagramWidget extends WidgetType {
   constructor(readonly block: LiveDiagram) { super() }
@@ -39,7 +62,9 @@ export function referenceKey(label: string) {
 function readBlocks(state: EditorState) {
   const tables: MarkdownTable[] = []
   const diagrams: LiveDiagram[] = []
+  const queries: LiveQuery[] = []
   let fences: Map<number, ReturnType<typeof markdownDiagrams>[number]> | undefined
+  let queryFences: Map<number, QueryPreview> | undefined
   const references = new Map<string, string>()
   const properties = state.field(liveProperties)
   syntaxTree(state).iterate({
@@ -55,9 +80,22 @@ function readBlocks(state: EditorState) {
         }
         case 'FencedCode': {
           const info = ref.node.getChild('CodeInfo')
-          if (!info || !/^(?:mermaid|plantuml|puml)(?:\s|$)/iu.test(state.sliceDoc(info.from, info.to)) ||
-              ref.node.getChildren('CodeMark').length !== 2) break
+          if (!info || ref.node.getChildren('CodeMark').length !== 2) break
+          const language = state.sliceDoc(info.from, info.to).trim().split(/\s+/u)[0].toLowerCase()
           const firstLine = state.doc.lineAt(ref.from).number + 1
+          if (language === 'atlas-query') {
+            queryFences ??= new Map(markdownQueries(state.doc.toString()).map(query => [query.firstLine, query]))
+            const query = queryFences.get(firstLine)
+            if (query) {
+              queries.push({
+                ...query,
+                from: state.doc.lineAt(ref.from).from,
+                to: state.doc.lineAt(ref.to).to,
+              })
+            }
+            break
+          }
+          if (!/^(?:mermaid|plantuml|puml)$/u.test(language)) break
           // Use the same Markdown fence extraction as reading mode, including
           // indentation and container prefixes in nested quotes and lists.
           fences ??= new Map(markdownDiagrams(state.doc.toString()).map(diagram => [diagram.firstLine, diagram]))
@@ -80,7 +118,7 @@ function readBlocks(state: EditorState) {
       return false
     },
   })
-  return { tables, references, diagrams }
+  return { tables, references, diagrams, queries }
 }
 
 function goTo(view: EditorView, from: number) {
@@ -156,7 +194,7 @@ class PropertiesIssue extends WidgetType {
   }
 }
 
-function blockDecorations(state: EditorState, tables: MarkdownTable[], diagrams: LiveDiagram[]): DecorationSet {
+function blockDecorations(state: EditorState, tables: MarkdownTable[], diagrams: LiveDiagram[], queries: LiveQuery[]): DecorationSet {
   const selection = state.selection.ranges
   const active = (from: number, to: number) => selection.some(range => range.from <= to && range.to >= from)
   const properties = state.field(liveProperties)
@@ -182,19 +220,25 @@ function blockDecorations(state: EditorState, tables: MarkdownTable[], diagrams:
       widget: new DiagramWidget(block), block: true, inclusive: false,
     }).range(block.from, block.to))
   }
+  for (const block of queries) {
+    if ((properties?.closed && block.from < properties.to) || active(block.from, block.to)) continue
+    ranges.push(Decoration.replace({
+      widget: new QueryWidget(block), block: true, inclusive: false,
+    }).range(block.from, block.to))
+  }
   return Decoration.set(ranges, true)
 }
 
 function blocks(state: EditorState) {
   const data = readBlocks(state)
-  return { ...data, decorations: blockDecorations(state, data.tables, data.diagrams) }
+  return { ...data, decorations: blockDecorations(state, data.tables, data.diagrams, data.queries) }
 }
 
 export const liveBlocks = StateField.define({
   create: blocks,
   update(value, transaction) {
     if (syntaxTree(transaction.startState) !== syntaxTree(transaction.state) || transaction.docChanged) return blocks(transaction.state)
-    if (transaction.selection) return { ...value, decorations: blockDecorations(transaction.state, value.tables, value.diagrams) }
+    if (transaction.selection) return { ...value, decorations: blockDecorations(transaction.state, value.tables, value.diagrams, value.queries) }
     return value
   },
   provide: field => EditorView.decorations.from(field, value => value.decorations),

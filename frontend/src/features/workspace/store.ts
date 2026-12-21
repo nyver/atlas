@@ -112,6 +112,7 @@ export const useWorkspace = defineStore('workspace', () => {
   const attachmentSettingsError = ref('')
   const recovery = ref<vault.RecoverySnapshot>()
   const states = shallowReactive(new Map<string, EditorState>())
+  const cellLocks = new Map<string, number>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const autoTimers = new Map<string, ReturnType<typeof setTimeout>>()
   let reading: Promise<void> | undefined
@@ -455,8 +456,86 @@ export const useWorkspace = defineStore('workspace', () => {
     await save(tab, '', true)
   }
 
+  function cellLocked(path: string) {
+    return cellLocks.has(path.toLowerCase())
+  }
+
+  function lockCell(path: string): boolean {
+    const key = path.toLowerCase()
+    if (!key || cellLocks.has(key)) return false
+    cellLocks.set(key, 1)
+    return true
+  }
+
+  function unlockCell(path: string) {
+    cellLocks.delete(path.toLowerCase())
+  }
+
+  function applyQueryBlock(tabKey: string, from: number, to: number, oldText: string, insert: string): boolean {
+    const tab = tabs.value.find(item => item.key === tabKey)
+    const currentState = states.get(tabKey)
+    if (!tab || !live(tab) || !currentState || currentState.readOnly || tab.pendingCell || tab.base.readOnly) return false
+    const length = currentState.doc.length
+    const start = Math.max(0, Math.min(length, Math.trunc(from)))
+    const end = Math.max(start, Math.min(length, Math.trunc(to)))
+    if (currentState.sliceDoc(start, end) !== oldText) return false
+    if (oldText === insert) return true
+    const next = currentState.update({
+      changes: { from: start, to: end, insert },
+      annotations: isolateHistory.of('full'),
+    }).state
+    updateEditor(tab, next, true)
+    return true
+  }
+
+  function insertQueryBlock(tabKey: string, blockText: string): boolean {
+    const tab = tabs.value.find(item => item.key === tabKey)
+    const currentState = states.get(tabKey)
+    if (!tab || !live(tab) || !currentState || currentState.readOnly || tab.pendingCell || tab.base.readOnly) return false
+    const length = currentState.doc.length
+    let from = Math.max(0, Math.min(length, Math.trunc(currentState.selection.main.from)))
+    let to = Math.max(from, Math.min(length, Math.trunc(currentState.selection.main.to)))
+    const before = currentState.sliceDoc(0, from)
+    const after = currentState.sliceDoc(to)
+    const prefix = before.length === 0 ? '' : before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n'
+    const suffix = after.length === 0 ? '' : after.startsWith('\n') ? '' : '\n'
+    const insert = prefix + blockText + suffix
+    from = to = currentState.selection.main.from
+    const next = currentState.update({
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length - suffix.length },
+      annotations: isolateHistory.of('full'),
+    }).state
+    updateEditor(tab, next, true)
+    return true
+  }
+
+  async function refreshAfterCellSave(fileId: string, path: string, revision?: string) {
+    const targetPath = path.toLowerCase()
+    for (const tab of tabs.value.slice()) {
+      if (tab.fileId !== fileId && tab.path.toLowerCase() !== targetPath) continue
+      if (tab.saving) continue
+      try {
+        const disk = await call(() => bindings.RefreshFile({ ...sessionRef(), fileId: tab.fileId }))
+        if (!live(tab)) continue
+        if (revision && disk.revision !== revision) {
+          // Another write happened after the cell save; keep the latest disk
+          // snapshot for the conflict view instead of overwriting it blindly.
+          if (tab.dirty || tab.pendingCell) tab.disk = disk
+          else applyDisk(tab, disk)
+          continue
+        }
+        applyDisk(tab, disk)
+      } catch (reason) {
+        if (tab.fileId === fileId && reason instanceof BridgeError && ['FILE_MISSING', 'OUTSIDE_VAULT'].includes(reason.code)) {
+          tab.missing = true
+        }
+      }
+    }
+  }
+
   async function putDraft(tab: Tab) {
-    if (!live(tab) || !tab.dirty || tab.saving || tab.base.readOnly) return
+    if (!live(tab) || !tab.dirty || tab.saving || tab.base.readOnly || cellLocked(tab.path)) return
     const ref = sessionRef()
     const editSeq = tab.editSeq
     try {
@@ -585,6 +664,10 @@ export const useWorkspace = defineStore('workspace', () => {
   async function save(tab: Tab, normalizeEol = '', auto = false): Promise<boolean> {
     if (!auto) stopAutoTimer(tab.key)
     if (tab.pendingCell) return false
+    if (cellLocked(tab.path)) {
+      tab.error = 'Свойство этой заметки сохраняется. Повторите после завершения операции.'
+      return false
+    }
     if (!tab.dirty) return true
     if (!canWriteBuffer(tab)) return false
     tab.saving = true
@@ -1185,6 +1268,7 @@ export const useWorkspace = defineStore('workspace', () => {
     autoSave, notesSettings, notesSettingsError, attachmentSettings, attachmentSettingsError, journal, clipboard, undoPrompt, buffers: openNoteBuffers,
     sessionRef, clear, loadRecent, loadAutoSaveSettings, applyAutoSaveSettings, loadNotesSettings, applyNotesSettings,
     loadAttachmentSettings, applyAttachmentSettings, setWorkspace, loadFolder, reloadFolders, openFile, state, text, updateEditor, replaceRange,
+    applyQueryBlock, insertQueryBlock, lockCell, unlockCell, cellLocked, refreshAfterCellSave,
     save, checkDisk, reconcileAfterGit, discard, setAutoSavePaused, closeTab, useDisk, loadRecovery, loadJournal, restoreDraft, copy, saveLayout, rememberScroll,
     tabStatus: (tab: Tab) => tabSaveStatus(tab),
     statusLabel: (tab: Tab) => tabStatusLabel(tabSaveStatus(tab)),

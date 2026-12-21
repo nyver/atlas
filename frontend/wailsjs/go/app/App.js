@@ -46,6 +46,14 @@ export function Backlinks(arg1) {
   return window['go']['app']['App']['Backlinks'](arg1);
 }
 
+export function BasesKeys(arg1) {
+  return window['go']['app']['App']['BasesKeys'](arg1);
+}
+
+export function BasesPage(arg1) {
+  return window['go']['app']['App']['BasesPage'](arg1);
+}
+
 export function BeginNoteExport(arg1) {
   return window['go']['app']['App']['BeginNoteExport'](arg1);
 }
@@ -422,6 +430,10 @@ export function OrphanNotes(arg1) {
   return window['go']['app']['App']['OrphanNotes'](arg1);
 }
 
+export function ParseBases(arg1) {
+  return window['go']['app']['App']['ParseBases'](arg1);
+}
+
 export function PinChat(arg1) {
   return window['go']['app']['App']['PinChat'](arg1);
 }
@@ -632,6 +644,10 @@ export function RetryExportPlan(arg1) {
 
 export function RetrySaveAnswer(arg1) {
   return window['go']['app']['App']['RetrySaveAnswer'](arg1);
+}
+
+export function SaveBasesCell(arg1) {
+  return window['go']['app']['App']['SaveBasesCell'](arg1);
 }
 
 export function SaveCopy(arg1) {

@@ -3,7 +3,7 @@ import type { app, index, session } from '../../wailsjs/go/models'
 import { EventsOn } from '../../wailsjs/runtime/runtime'
 
 export { bindings }
-export type { app, assistant, gitversion, index, session, vault } from '../../wailsjs/go/models'
+export type { app, assistant, bases, gitversion, index, session, vault } from '../../wailsjs/go/models'
 
 export class BridgeError extends Error {
   constructor(readonly code: string, message: string, readonly retryable = false) {
