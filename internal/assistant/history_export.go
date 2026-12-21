@@ -54,7 +54,11 @@ type chatExportPlan struct {
 	chatID      string
 	chatVersion int64
 	digest      string
+	title       string
 	defaultName string
+	included    int
+	excluded    int
+	warnings    []string
 	markdown    string
 	bytes       int
 	createdAt   time.Time
@@ -235,6 +239,13 @@ func (s *Service) buildChatExport(ctx context.Context, chatID string) (chatExpor
 	}
 	var builder strings.Builder
 	title := strings.TrimSpace(chat.Title)
+	// Older chats have no title-origin flag. A matching title can expose
+	// the first question even when that exchange is excluded from export.
+	for _, ex := range exchanges {
+		if ex.Ordinal == 1 && !allowed[ex.Answer.RequestID] && title == strings.TrimSpace(deriveChatTitle(ex.Question)) {
+			title = historyDefaultTitle
+		}
+	}
 	if title == "" {
 		title = historyDefaultTitle
 	}
@@ -306,7 +317,8 @@ func (s *Service) buildChatExport(ctx context.Context, chatID string) (chatExpor
 	}
 	digestHex := hex.EncodeToString(digest.Sum(nil))
 	return chatExportPlan{id: uuid.NewString(), chatID: chatID, chatVersion: chat.Version, digest: digestHex,
-		defaultName: exportDefaultName(title), markdown: markdown, bytes: len(markdown),
+		title: title, defaultName: exportDefaultName(title), included: included, excluded: excluded, warnings: warnings,
+		markdown: markdown, bytes: len(markdown),
 		createdAt: time.Now()}, nil
 }
 
@@ -330,32 +342,12 @@ func (s *Service) PreviewChatExport(chatID string) (ChatExportPreview, error) {
 	if err != nil {
 		return ChatExportPreview{}, err
 	}
-	chat, err := s.store.GetChat(ctx, chatID)
-	if err != nil {
-		return ChatExportPreview{}, err
-	}
-	exchanges, err := s.store.AllExchanges(ctx, chatID)
-	if err != nil {
-		return ChatExportPreview{}, err
-	}
-	// Count excluded exchanges deterministically from the rendered placeholders.
-	excluded := strings.Count(plan.markdown, "> Обмен исключён:")
-	included := len(exchanges) - excluded
-	warnings := []string{}
-	if len(exchanges) == 0 {
-		warnings = append(warnings, "Чат не содержит обменов.")
-	}
-	if excluded > 0 {
-		// Keep warnings aligned with the exact excluded ordinals.
-		for _, ex := range exchanges {
-			marker := fmt.Sprintf("## Обмен %d\n\n> Обмен исключён:", ex.Ordinal)
-			if strings.Contains(plan.markdown, marker) {
-				warnings = append(warnings, fmt.Sprintf("Обмен %d исключён из экспорта.", ex.Ordinal))
-			}
+	if plan.included == 0 {
+		if plan.excluded == 0 {
+			plan.warnings = append(plan.warnings, "Чат не содержит обменов.")
+		} else {
+			plan.warnings = append(plan.warnings, "В экспорт не вошёл ни один обмен.")
 		}
-	}
-	if included == 0 && len(exchanges) > 0 {
-		warnings = append(warnings, "В экспорт не вошёл ни один обмен.")
 	}
 	s.mu.Lock()
 	if len(s.exportPlans) >= 16 {
@@ -371,8 +363,8 @@ func (s *Service) PreviewChatExport(chatID string) (ChatExportPreview, error) {
 	planCopy := plan
 	s.exportPlans[plan.id] = &planCopy
 	s.mu.Unlock()
-	return ChatExportPreview{ExportID: plan.id, ChatID: chatID, Title: chat.Title, DefaultName: plan.defaultName,
-		Markdown: plan.markdown, Bytes: plan.bytes, Included: included, Excluded: excluded, Warnings: warnings}, nil
+	return ChatExportPreview{ExportID: plan.id, ChatID: chatID, Title: plan.title, DefaultName: plan.defaultName,
+		Markdown: plan.markdown, Bytes: plan.bytes, Included: plan.included, Excluded: plan.excluded, Warnings: plan.warnings}, nil
 }
 
 func (s *Service) CancelChatExport(exportID string) {

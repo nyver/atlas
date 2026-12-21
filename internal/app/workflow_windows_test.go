@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
@@ -21,7 +22,7 @@ func readWorkflowFile(t *testing.T, a *App, ref SessionRef, relative string) str
 }
 
 func TestFullNotesWorkflowSurvivesReopen(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	sourceText := "# Источник\n\nТекст для выделения.\n"
 	writeNotesFile(t, filepath.Join(root, "00 Главная.md"), sourceText)
 	writeNotesFile(t, filepath.Join(root, "Templates", "Day.md"), "# День {{date}}\n\n{{name}}\n")

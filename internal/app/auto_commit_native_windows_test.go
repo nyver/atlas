@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"atlas/internal/testutil"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -59,7 +60,7 @@ func TestAutoCommitWebView(t *testing.T) {
 	}
 	defer windows.CoUninitialize()
 
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	const note = "00 Проект.md"
 	writeGitFixture(t, root, note, "# Проект\n")
 	writeGitFixture(t, root, "Другая.md", "Другая заметка\n")

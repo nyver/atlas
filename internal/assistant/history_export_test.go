@@ -31,7 +31,7 @@ func TestChatExportCompositionPrivacyProvenanceAndDestination(t *testing.T) {
 		WithHistory(historyDir, vaultID, "root-export"), WithPrivacy(privacy), WithExportRoots(rootDir, profileDir))
 	t.Cleanup(s.Close)
 	ctx := context.Background()
-	chat, err := s.store.CreateChat(ctx, "Длинный <чат> & история")
+	chat, err := s.store.CreateChat(ctx, historyDefaultTitle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +49,24 @@ func TestChatExportCompositionPrivacyProvenanceAndDestination(t *testing.T) {
 			t.Fatal(err)
 		}
 		return requestID
+	}
+	// The automatic title limit may truncate the question on a space.
+	add("PRIVATE"+strings.Repeat("x", 52)+" MARKER", "private answer", "Личное/В.md", false)
+	privatePreview, err := s.PreviewChatExport(chat.ID)
+	if err != nil || privatePreview.Excluded != 1 || privatePreview.Title != historyDefaultTitle ||
+		strings.Contains(privatePreview.DefaultName, "PRIVATE") || strings.Contains(privatePreview.Markdown, "PRIVATE") {
+		t.Fatalf("private first question exposed by auto title: %+v %v", privatePreview, err)
+	}
+	destinationPrivate := filepath.Join(t.TempDir(), privatePreview.DefaultName)
+	if _, err := s.ConfirmChatExport(privatePreview.ExportID, destinationPrivate); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(destinationPrivate); err != nil || string(data) != privatePreview.Markdown {
+		t.Fatalf("export differs from preview: %v", err)
+	}
+	chat, err = s.store.CreateChat(ctx, "Длинный <чат> & история")
+	if err != nil {
+		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
 		add("Публичный вопрос "+string(rune('А'+i)), "Публичный ответ <script>alert(1)</script> [S1].", "Заметки/А.md", false)

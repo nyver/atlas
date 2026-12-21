@@ -33,6 +33,26 @@ func captureText(t *testing.T, w *Workspace, operationID, destination, text, nor
 	return result
 }
 
+func TestCaptureAppendAllowsFirstEditorDraft(t *testing.T) {
+	w, _ := workspace(t, "base")
+	create := uuid.NewString()
+	prepareCapture(t, w, create, CaptureToday)
+	captureText(t, w, create, CaptureToday, "first", "", nil)
+	op := uuid.NewString()
+	prepareCapture(t, w, op, CaptureToday)
+	doc := captureText(t, w, op, CaptureToday, "second", "", nil)
+	if doc.Created {
+		t.Fatal("expected append")
+	}
+	if err := w.PutDraft(DraftInput{FileID: doc.Node.ID, BaseRevision: doc.Revision, Text: "first edit", EditSeq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := w.CollectRecovery()
+	if err != nil || len(recovered.Drafts) != 1 || recovered.Drafts[0].Draft.Text != "first edit" {
+		t.Fatalf("missing first edit: %+v, %v", recovered, err)
+	}
+}
+
 func TestInboxCaptureDestinationsAndReplay(t *testing.T) {
 	w, _ := workspace(t, "base")
 	now := time.Date(2026, 12, 20, 14, 35, 9, 0, time.Local)

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
@@ -38,7 +39,7 @@ func readNotesFile(t *testing.T, name string) string {
 }
 
 func TestNotesSettingsTemplatesAppFlow(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	sourcePath := filepath.Join(root, "Заметка.md")
 	sourceText := "---\nowner: Анна\ncount: 3\n---\n# Заметка\n\nисходный текст\n"
 	writeNotesFile(t, sourcePath, sourceText)

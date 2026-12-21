@@ -11,13 +11,14 @@ import (
 	"testing"
 
 	"atlas/internal/assistant"
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
 
 func TestAssistantHistoryRestartFeedbackSearchDeleteDiagnosticsAndForget(t *testing.T) {
 	root := fixture(t)
-	home := t.TempDir()
+	home := testutil.TempProfile(t)
 	var calls atomic.Int32
 	a := New(t.Context(), home, &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
@@ -166,7 +167,7 @@ func TestAssistantHistoryRestartFeedbackSearchDeleteDiagnosticsAndForget(t *test
 }
 
 func TestExternalAssistantHistoryContinuityAfterAnswer(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	a := New(t.Context(), home, &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	requests := 0
@@ -235,7 +236,7 @@ func TestAssistantEditUndoBomCRLFConflictRetryAndDirtyBuffer(t *testing.T) {
 	putNote(t, root, "Заметки/Третий.md", "editundo третий старый\n")
 
 	var calls atomic.Int32
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	editTransport(a, "FILE: Заметки/CRLF.md\n```edit\nновая первая\nновая вторая\n```\n"+
 		"FILE: Заметки/Второй.md\n```edit\nвторой новый\n```\n"+

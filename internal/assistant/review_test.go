@@ -6,15 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"atlas/internal/document"
+	"atlas/internal/testutil"
 	"github.com/google/uuid"
-	"golang.org/x/sys/windows"
 )
 
 type testCredentialStore map[string]string
@@ -34,22 +33,7 @@ func reviewService(t *testing.T, raw string) (*Service, *testFiles, Settings, Qu
 	file := document.Parse("Разрешено/Учебная.md", "md", []byte(raw))
 	file.Revision = "before"
 	files := &testFiles{file: file}
-	home := t.TempDir()
-	t.Cleanup(func() {
-		// NTFS can briefly report a pending delete after the config is replaced.
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			err := os.RemoveAll(home)
-			if err == nil {
-				return
-			}
-			if !errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) || time.Now().After(deadline) {
-				t.Error(err)
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	})
+	home := testutil.TempProfile(t)
 	profiles := NewProfiles(home, uuid.NewString())
 	profiles.secrets = testCredentialStore{}
 	settings := Settings{Mode: ExternalReview, ProfileID: RouterProfile, Model: "test/model", ContextTokens: 8192,
@@ -141,6 +125,107 @@ func TestExternalReviewExactBytes(t *testing.T) {
 	}
 }
 
+func recordReviewRequests(s *Service) <-chan string {
+	requests := make(chan string, 4)
+	s.provider.(*chatProvider).client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		requests <- string(raw)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(
+			"data: {\"choices\":[{\"delta\":{\"content\":\"Ответ [S2]\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))}, nil
+	})
+	return requests
+}
+
+func TestExternalCommandUsesItsProfileAndReviewedPrompt(t *testing.T) {
+	s, files, _, q := reviewService(t, "# Документ\n\nТекст.")
+	requests := recordReviewRequests(s)
+	if _, err := s.Save(Settings{Mode: ExternalReview, ProfileID: LocalProfile, BaseURL: defaultEndpoint,
+		Model: "local", ContextTokens: 8192, OutputTokens: 1024}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := noteSnapshot("Разрешено/команда.md", "инструкция")
+	cmd.Command = &document.Command{Scope: "current-document", Provider: RouterProfile, Mode: ModeQuestion,
+		Prompt: "CUSTOM contact@example.test"}
+	notes := mapFiles{q.File: files.file, cmd.Path: cmd}
+	s.retrieval.files = notes
+	q.Text += " password=hidden-test"
+	prepare := func() Plan {
+		t.Helper()
+		p, err := s.PrepareTask(q, cmd.Path)
+		if err != nil || p.Preview == nil || len(p.Sources) != 1 {
+			t.Fatalf("prepare: %v", err)
+		}
+		p, err = s.Refine(p.ID, p.Digest, []string{p.Sources[0].ID})
+		if err != nil || p.Model != "test/model" || p.Preview == nil || !p.Preview.Masked ||
+			p.Preview.System != "CUSTOM [скрыт email]" || !strings.Contains(p.Preview.JSON, p.Preview.System) ||
+			strings.Contains(p.Preview.JSON, "hidden-test") || strings.Contains(p.Preview.JSON, "example.test") {
+			t.Fatalf("refined preview: %+v %v", p.Preview, err)
+		}
+		return p
+	}
+	p := prepare()
+	cmd.Revision = "changed"
+	notes[cmd.Path] = cmd
+	if _, err := s.Confirm(p.ID, p.Digest); !errors.Is(err, ErrStale) || len(requests) != 0 {
+		t.Fatalf("changed command accepted: %v", err)
+	}
+	p = prepare()
+	id, err := s.Confirm(p.ID, p.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer := waitAnswer(t, s, id); answer.Status != "complete" || len(requests) != 1 || <-requests != p.Preview.JSON {
+		t.Fatal("command bytes did not match preview")
+	}
+	cmd.Command.Prompt = "-----BEGIN PRIVATE KEY-----"
+	if _, err := s.PrepareTask(q, cmd.Path); !errors.Is(err, ErrSensitive) {
+		t.Fatalf("sensitive command accepted: %v", err)
+	}
+	cmd.Path = "Личное/команда.md"
+	notes[cmd.Path] = cmd
+	if _, err := s.PrepareTask(q, cmd.Path); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("disallowed command accepted: %v", err)
+	}
+}
+
+func TestRefinedChangeReviewChecksRangeAndSendsOnlySelection(t *testing.T) {
+	s, _, _, _ := reviewService(t, "test")
+	requests := recordReviewRequests(s)
+	changes := &fakeChanges{files: []DiffFile{{Path: "Разрешено/a.md", Diff: "+one"}, {Path: "Разрешено/b.md", Diff: "+two"}}}
+	s.changes = changes
+	prepare := func() Plan {
+		t.Helper()
+		p, err := s.Prepare(Question{Text: "compare", Mode: ModeChangeReview, FromCommit: strings.Repeat("a", 40), ToCommit: strings.Repeat("b", 40)})
+		if err != nil || len(p.Sources) != 2 {
+			t.Fatalf("prepare: %v", err)
+		}
+		p, err = s.Refine(p.ID, p.Digest, []string{"S2"})
+		if err != nil || len(p.Sources) != 1 || p.Sources[0].ID != "S2" || strings.Contains(p.Preview.JSON, "+one") {
+			t.Fatalf("refine: %+v %v", p, err)
+		}
+		return p
+	}
+	p := prepare()
+	changes.files[0].Diff = "+changed"
+	if _, err := s.Confirm(p.ID, p.Digest); !errors.Is(err, ErrStale) || len(requests) != 0 {
+		t.Fatalf("changed range accepted: %v", err)
+	}
+	changes.files[0].Diff = "+one"
+	p = prepare()
+	id, err := s.Confirm(p.ID, p.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := waitAnswer(t, s, id)
+	if len(requests) != 1 || <-requests != p.Preview.JSON || answer.Draft == nil || answer.Draft.Change == nil ||
+		len(answer.Draft.Change.Files) != 1 || answer.Draft.Change.Files[0].ID != "S2" {
+		t.Fatalf("unselected change included or selected change missing: %+v", answer)
+	}
+}
+
 func TestExternalReviewRejectsStalePlans(t *testing.T) {
 	s, files, settings, q := reviewService(t, "# Сведения\n\nУчебный текст.")
 	now := time.Now()
@@ -160,7 +245,7 @@ func TestExternalReviewRejectsStalePlans(t *testing.T) {
 	}
 	plan := prepare()
 	empty, err := s.Refine(plan.ID, plan.Digest, nil)
-	if err != nil || len(empty.Sources) != 0 || empty.ID == plan.ID || empty.ExpiresAt != plan.ExpiresAt {
+	if err != nil || empty.Sources == nil || len(empty.Sources) != 0 || empty.ID == plan.ID || empty.ExpiresAt != plan.ExpiresAt {
 		t.Fatalf("empty plan: %v", err)
 	}
 	if _, err := s.Confirm(empty.ID, empty.Digest); !errors.Is(err, ErrConfirmation) {

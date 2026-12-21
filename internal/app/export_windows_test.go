@@ -14,6 +14,7 @@ import (
 	"time"
 
 	export "atlas/internal/export"
+	"atlas/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -45,7 +46,7 @@ func (r *appExportRenderer) Render(ctx context.Context, engine, source string) (
 
 func newExportTestApp(t *testing.T, root string, dialogs *testDialogs, configure func(*export.Options)) *App {
 	t.Helper()
-	app := New(t.Context(), t.TempDir(), dialogs, false)
+	app := New(t.Context(), testutil.TempProfile(t), dialogs, false)
 	t.Cleanup(func() { Shutdown(app) })
 	app.configureExport = func(options *export.Options) {
 		if options.Root != root {
@@ -97,7 +98,7 @@ func TestPrivacyBridgeRevisionReviewAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	dialog := &testDialogs{directory: root}
-	a := New(t.Context(), t.TempDir(), dialog, false)
+	a := New(t.Context(), testutil.TempProfile(t), dialog, false)
 	t.Cleanup(func() { Shutdown(a) })
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{session.SessionID}
@@ -323,7 +324,7 @@ func TestForgetProfileRemovesPrivacySettingsAndKeepsVault(t *testing.T) {
 		t.Fatal(err)
 	}
 	dialog := &testDialogs{directory: root}
-	a := New(t.Context(), t.TempDir(), dialog, false)
+	a := New(t.Context(), testutil.TempProfile(t), dialog, false)
 	t.Cleanup(func() { Shutdown(a) })
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{session.SessionID}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
@@ -32,7 +33,7 @@ func testPNG(t *testing.T) []byte {
 }
 
 func TestAttachmentSettingsBridge(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	a := New(t.Context(), home, &testDialogs{directory: root}, false)
 	t.Cleanup(func() { Shutdown(a) })
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
@@ -74,7 +75,7 @@ func TestAttachmentSettingsBridge(t *testing.T) {
 }
 
 func TestAttachmentImportBridgePickedBytesAndErrors(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	dialog := &attachmentDialogs{testDialogs: &testDialogs{directory: root}}
 	a := New(t.Context(), home, dialog, false)
 	t.Cleanup(func() { Shutdown(a) })
@@ -238,7 +239,7 @@ func findNode(t *testing.T, a *App, ref SessionRef, dirID, name string) vault.No
 }
 
 func TestAttachmentLinksRenameMoveUndoAndLargeCopy(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	if err := os.MkdirAll(filepath.Join(root, "Вложения"), 0700); err != nil {
 		t.Fatal(err)
 	}

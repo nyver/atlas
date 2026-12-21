@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
@@ -28,7 +29,7 @@ func waitAttachmentScan(t *testing.T, a *App, ref SessionRef, jobID string) Atta
 }
 
 func TestAttachmentScanTaskPaginationRecoveryAndInvalidation(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	if err := os.MkdirAll(filepath.Join(root, "Вложения"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestAttachmentScanTaskPaginationRecoveryAndInvalidation(t *testing.T) {
 }
 
 func TestAttachmentScanCancelAndSessionSwitch(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	if err := os.MkdirAll(filepath.Join(root, "Notes", "Part"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +182,7 @@ func TestAttachmentScanCancelAndSessionSwitch(t *testing.T) {
 	expectCode(t, a.AttachmentPage(AttachmentPageRequest{SessionRef: ref, JobID: started.JobID, Kind: "files", Limit: 10}), "CURSOR_STALE")
 
 	// Switching the vault while a task is running stops and waits for it.
-	secondRoot, secondHome := t.TempDir(), t.TempDir()
+	secondRoot, secondHome := t.TempDir(), testutil.TempProfile(t)
 	if err := os.MkdirAll(secondRoot, 0700); err != nil {
 		t.Fatal(err)
 	}

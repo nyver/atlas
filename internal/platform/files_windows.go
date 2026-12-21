@@ -438,6 +438,26 @@ func (d *Directory) MoveTo(name string, target *Directory, newName string) error
 	return nil
 }
 
+// RemoveVerified checks and deletes through the same handle. Denying write
+// and delete sharing keeps the checked object stable through disposition.
+func (d *Directory) RemoveVerified(name string, verify func(io.Reader) error) error {
+	handle, info, err := d.open(name, windows.GENERIC_READ|windows.DELETE,
+		windows.FILE_SHARE_READ, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE)
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(handle), name)
+	if info.Links != 1 || info.ReadOnly {
+		return errors.Join(ErrBoundary, file.Close())
+	}
+	if err := verify(file); err != nil {
+		return errors.Join(err, file.Close())
+	}
+	disposition := byte(1)
+	err = windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &disposition, 1)
+	return errors.Join(err, file.Close())
+}
+
 func (d *Directory) Remove(name string) error {
 	target, err := d.nativePath(name)
 	if err != nil {

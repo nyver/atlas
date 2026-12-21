@@ -36,6 +36,10 @@ export interface Tab {
 
 export type TabStatus = 'saved' | 'modified' | 'external'
 
+function canWriteBuffer(tab: Tab) {
+  return tab.dirty && !tab.saving && !tab.disk && !tab.missing && !tab.uncertain && !tab.base.readOnly && !tab.pendingCell
+}
+
 export function tabSaveStatus(tab: Tab): TabStatus {
   if (tab.disk || tab.missing || tab.external) return 'external'
   if (tab.dirty || tab.saving || tab.pendingCell || tab.uncertain) return 'modified'
@@ -100,6 +104,7 @@ export const useWorkspace = defineStore('workspace', () => {
   const error = ref('')
   const notice = ref('')
   const switching = ref(false)
+  let autoSavePaused = false
   const autoSave = ref<vault.AutoSaveSettings>({ enabled: false, delaySeconds: 5 })
   const notesSettings = ref<app.NotesSettingsView>()
   const notesSettingsError = ref('')
@@ -145,6 +150,12 @@ export const useWorkspace = defineStore('workspace', () => {
 
   function stopAllAutoTimers() {
     for (const key of autoTimers.keys()) stopAutoTimer(key)
+  }
+
+  function setAutoSavePaused(paused: boolean) {
+    autoSavePaused = paused
+    if (paused) stopAllAutoTimers()
+    else resumeDrafts()
   }
 
   function stopLayoutTimer() {
@@ -431,7 +442,7 @@ export const useWorkspace = defineStore('workspace', () => {
 
   function scheduleAutoSave(tab: Tab) {
     stopAutoTimer(tab.key)
-    if (!autoSave.value.enabled) return
+    if (autoSavePaused || switching.value || !autoSave.value.enabled) return
     const delay = Math.min(60, Math.max(2, autoSave.value.delaySeconds)) * 1000
     autoTimers.set(tab.key, setTimeout(() => {
       autoTimers.delete(tab.key)
@@ -440,8 +451,7 @@ export const useWorkspace = defineStore('workspace', () => {
   }
 
   async function runAutoSave(tab: Tab) {
-    if (!live(tab) || !autoSave.value.enabled) return
-    if (!tab.dirty || tab.saving || tab.disk || tab.missing || tab.uncertain || tab.base.readOnly || tab.pendingCell) return
+    if (autoSavePaused || switching.value || !live(tab) || !autoSave.value.enabled || !canWriteBuffer(tab)) return
     await save(tab, '', true)
   }
 
@@ -576,7 +586,7 @@ export const useWorkspace = defineStore('workspace', () => {
     if (!auto) stopAutoTimer(tab.key)
     if (tab.pendingCell) return false
     if (!tab.dirty) return true
-    if (tab.saving || tab.disk || tab.missing || tab.uncertain || tab.base.readOnly) return false
+    if (!canWriteBuffer(tab)) return false
     tab.saving = true
     tab.error = undefined
     const request = {
@@ -1175,7 +1185,7 @@ export const useWorkspace = defineStore('workspace', () => {
     autoSave, notesSettings, notesSettingsError, attachmentSettings, attachmentSettingsError, journal, clipboard, undoPrompt, buffers: openNoteBuffers,
     sessionRef, clear, loadRecent, loadAutoSaveSettings, applyAutoSaveSettings, loadNotesSettings, applyNotesSettings,
     loadAttachmentSettings, applyAttachmentSettings, setWorkspace, loadFolder, reloadFolders, openFile, state, text, updateEditor, replaceRange,
-    save, checkDisk, reconcileAfterGit, discard, resumeDrafts, closeTab, useDisk, loadRecovery, loadJournal, restoreDraft, copy, saveLayout, rememberScroll,
+    save, checkDisk, reconcileAfterGit, discard, setAutoSavePaused, closeTab, useDisk, loadRecovery, loadJournal, restoreDraft, copy, saveLayout, rememberScroll,
     tabStatus: (tab: Tab) => tabSaveStatus(tab),
     statusLabel: (tab: Tab) => tabStatusLabel(tabSaveStatus(tab)),
     operationBlockers, previewDelete, renameNode, moveNode, deleteNode, copyToClipboard, previewMove, copyNode, duplicateNode, pasteInto,

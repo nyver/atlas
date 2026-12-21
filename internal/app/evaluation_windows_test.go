@@ -24,6 +24,7 @@ import (
 
 	"atlas/internal/assistant"
 	"atlas/internal/evaluation"
+	"atlas/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -1035,7 +1036,7 @@ func TestAssistantEvaluationEtalonsAreNotIndexed(t *testing.T) {
 		t.Fatal("manifest etalon was copied into the indexed vault")
 	}
 	appCtx, cancel := context.WithCancel(context.Background())
-	a := New(appCtx, t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(appCtx, testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() {
 		Shutdown(a)
 		cancel()

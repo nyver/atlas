@@ -6,12 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
 
 func TestOpenTodayAppCreatesReusesAndRespectsReadOnly(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	writeNotesFile(t, filepath.Join(root, "Заметка.md"), "текст\n")
 	a := New(t.Context(), home, &testDialogs{directory: root}, false)
 	t.Cleanup(func() { Shutdown(a) })

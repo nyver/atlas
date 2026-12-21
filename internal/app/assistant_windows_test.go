@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"atlas/internal/assistant"
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
@@ -51,7 +52,7 @@ func planRequest(ref SessionRef, plan assistant.Plan) QuestionPlanRequest {
 }
 
 func TestAssistantEvidenceAndCitations(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	var calls atomic.Int32
 	requests := make(chan string, 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -186,7 +187,7 @@ func TestAssistantEvidenceAndCitations(t *testing.T) {
 }
 
 func TestAssistantStopAndSessionSwitch(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	started, cancelled := make(chan struct{}, 2), make(chan struct{}, 2)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -264,7 +265,7 @@ func TestAssistantStopAndSessionSwitch(t *testing.T) {
 }
 
 func TestAssistantFolderBoundary(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	for name, text := range map[string]string{
 		"Заметки/Внутри.md": "Код event_scope связан с [[Снаружи]].",
 		"Снаружи.md":        "Код event_scope находится в другом каталоге.",
@@ -300,7 +301,7 @@ func TestAssistantFolderBoundary(t *testing.T) {
 }
 
 func TestAssistantExternalEvidenceBoundary(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	put := func(name, text string) {
 		t.Helper()
 		file := filepath.Join(root, filepath.FromSlash(name))
@@ -391,7 +392,7 @@ type modelTransportFunc func(*http.Request) (*http.Response, error)
 func (f modelTransportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestAssistantExternalBridgeConfirmation(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	a := New(t.Context(), home, &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	payloads := make(chan string, 2)

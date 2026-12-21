@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 	"golang.org/x/sys/windows"
@@ -29,7 +30,7 @@ func closedProfile(t *testing.T, a *App, dialog *testDialogs, root string) (Rece
 
 func TestForgetPreviewRequiresCurrentConsent(t *testing.T) {
 	dialog := &testDialogs{}
-	a := New(t.Context(), t.TempDir(), dialog, false)
+	a := New(t.Context(), testutil.TempProfile(t), dialog, false)
 	root := fixture(t)
 	profile, _ := closedProfile(t, a, dialog, root)
 	if response := a.PreviewForget(RecentRequest{VaultID: "..\\.."}); response.OK {
@@ -90,7 +91,7 @@ func TestForgetPreviewRequiresCurrentConsent(t *testing.T) {
 }
 
 func TestForgetResumesAfterFailures(t *testing.T) {
-	home, first, second := t.TempDir(), fixture(t), fixture(t)
+	home, first, second := testutil.TempProfile(t), fixture(t), fixture(t)
 	dialog := &testDialogs{}
 	a := New(t.Context(), home, dialog, false)
 	profile, files := closedProfile(t, a, dialog, first)
@@ -168,7 +169,7 @@ func TestForgetResumesAfterFailures(t *testing.T) {
 
 func TestForgetRejectsReplacedServiceDirectory(t *testing.T) {
 	dialog := &testDialogs{}
-	a := New(t.Context(), t.TempDir(), dialog, false)
+	a := New(t.Context(), testutil.TempProfile(t), dialog, false)
 	root := fixture(t)
 	profile, files := closedProfile(t, a, dialog, root)
 	preview := require(t, a.PreviewForget(profile))

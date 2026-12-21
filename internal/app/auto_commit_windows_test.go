@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"atlas/internal/assistant"
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
@@ -431,7 +432,7 @@ func TestSaveAutoCommitTimeoutAndClose(t *testing.T) {
 
 func openAllAutoCommit(t *testing.T, root string, fts bool, configure func(*App)) (*App, *SessionInfo, func() JobRequest, chan AutoCommitEvent) {
 	t.Helper()
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, fts)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, fts)
 	t.Cleanup(func() { Shutdown(a) })
 	if configure != nil {
 		configure(a)

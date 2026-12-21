@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"atlas/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -31,7 +32,7 @@ func waitOverviewIndex(t *testing.T, a *App, ref SessionRef) {
 
 func TestOverviewBridgeChecksScopeAndSources(t *testing.T) {
 	root := fixture(t)
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	opened := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{opened.SessionID}
@@ -69,7 +70,7 @@ func TestOverviewBridgeChecksScopeAndSources(t *testing.T) {
 	waitOverviewIndex(t, a, req.SessionRef)
 	require(t, a.TagCloud(TagCloudRequest{OverviewRequest: req}))
 
-	disabled := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, false)
+	disabled := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, false)
 	t.Cleanup(func() { Shutdown(disabled) })
 	session := require(t, disabled.ChooseVault(ChooseRequest{})).Session
 	req.SessionID = session.SessionID
@@ -79,7 +80,7 @@ func TestOverviewBridgeChecksScopeAndSources(t *testing.T) {
 }
 
 func TestOverviewBridgeCancelAndRetry(t *testing.T) {
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: fixture(t)}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
 	req := OverviewRequest{SessionRef{session.SessionID}, uuid.NewString()}
@@ -116,7 +117,7 @@ func TestExactTagSearchRevalidatesSource(t *testing.T) {
 	if err := os.WriteFile(filename, []byte("---\ntags: ['##my tag']\n---\n# Tagged\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{session.SessionID}
@@ -144,7 +145,7 @@ func TestOverviewBridgeLinkPaging(t *testing.T) {
 	if err := os.WriteFile(filename, []byte(strings.Repeat("[[absent]]\n", 201)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
 	req := OverviewRequest{SessionRef{session.SessionID}, uuid.NewString()}

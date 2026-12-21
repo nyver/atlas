@@ -53,11 +53,15 @@ type prepared struct {
 	scope           Question
 	profile         profile
 	version         uint64
-	questionMasked  bool
+	inputMasked     bool
+	commandProvider string
+	commandPath     string
+	commandRevision string
 	system          string
 	targets         []editTarget
 	docType         string
 	engine          string
+	changeRange     []DiffFile
 	changeFiles     []DiffFile
 	fromCommit      string
 	toCommit        string
@@ -288,7 +292,7 @@ func (s *Service) Probe() (ModelList, error) {
 }
 
 func (s *Service) Prepare(question Question) (Plan, error) {
-	return s.prepare(question, nil, "")
+	return s.prepare(question, nil)
 }
 
 // PrepareTask runs a user command: the scope comes from the UI context, the
@@ -296,7 +300,7 @@ func (s *Service) Prepare(question Question) (Plan, error) {
 // to the command's profile and checked against the vault policy before HTTP.
 func (s *Service) PrepareTask(question Question, commandPath string) (Plan, error) {
 	if commandPath == "" {
-		return s.prepare(question, nil, "")
+		return s.prepare(question, nil)
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 	defer cancel()
@@ -311,15 +315,8 @@ func (s *Service) PrepareTask(question Question, commandPath string) (Plan, erro
 	if !commandScopeMatches(command.Scope, question) {
 		return Plan{}, ErrQuestion
 	}
-	config, err := s.profiles.loadProfile(command.Provider)
-	if err != nil {
-		return Plan{}, err
-	}
-	if err := config.permit(); err != nil {
-		return Plan{}, err
-	}
 	question.Mode = command.Mode
-	return s.prepare(question, &config, command.Prompt)
+	return s.prepare(question, &snapshot)
 }
 
 func commandScopeMatches(scope string, question Question) bool {
@@ -337,7 +334,7 @@ func commandScopeMatches(scope string, question Question) bool {
 	}
 }
 
-func (s *Service) prepare(question Question, override *profile, system string) (Plan, error) {
+func (s *Service) prepare(question Question, command *document.Snapshot) (Plan, error) {
 	if question.Mode == "" {
 		question.Mode = ModeQuestion
 	}
@@ -356,13 +353,14 @@ func (s *Service) prepare(question Question, override *profile, system string) (
 		s.mu.Unlock()
 		return Plan{}, ErrBusy
 	}
-	config, version, err := s.configuration()
+	var provider string
+	if command != nil {
+		provider = command.Command.Provider
+	}
+	config, version, err := s.configuration(provider)
 	if err != nil {
 		s.mu.Unlock()
 		return Plan{}, err
-	}
-	if override != nil {
-		config = *override
 	}
 	s.preparing = true
 	s.discardPlan()
@@ -384,13 +382,25 @@ func (s *Service) prepare(question Question, override *profile, system string) (
 	}
 	privacyState, privacyValid := s.currentPrivacy()
 	task := prepared{scope: Question{Folder: question.Folder, File: question.File, paths: question.paths, ChatID: question.ChatID},
-		profile: config, version: version, system: system, chatID: question.ChatID,
+		profile: config, version: version, system: systemFor(question), chatID: question.ChatID,
 		privacy: privacyFingerprint(privacyState, privacyValid),
 		docType: question.DocType, engine: question.Engine, fromCommit: question.FromCommit, toCommit: question.ToCommit}
+	if command != nil {
+		task.commandProvider, task.commandPath, task.commandRevision = provider, command.Path, command.Revision
+		task.system = command.Command.Prompt
+		if err := s.retrieval.restrict(ctx, &Question{File: command.Path}, config); err != nil {
+			return Plan{}, err
+		}
+	}
 	text := question.Text
 	var questionMasked bool
 	if config.ProfileID == RouterProfile {
 		text, questionMasked, err = reviewText(text)
+		if err != nil {
+			return Plan{}, err
+		}
+		task.system, task.inputMasked, err = reviewText(task.system)
+		task.inputMasked = task.inputMasked || questionMasked
 		if err != nil {
 			return Plan{}, err
 		}
@@ -403,9 +413,6 @@ func (s *Service) prepare(question Question, override *profile, system string) (
 	task.contextReplies = bundle.replies
 	task.contextIDs = bundle.ids
 	task.contextPaths = bundle.dependencyPaths
-	if system == "" {
-		task.system = systemFor(question)
-	}
 	sources, total, partial, err := s.sourcesFor(ctx, question, config, &task)
 	if err != nil {
 		return Plan{}, err
@@ -418,17 +425,9 @@ func (s *Service) prepare(question Question, override *profile, system string) (
 	masked := question
 	masked.Text = text
 	task.question = masked
-	body := makeTaskRequestWithContext(config.Settings, masked, task.system, bundle.messages)
-	payload, sources, err := budget(config.Settings, body, sources)
+	sources, preview, err := task.buildRequest(sources, false)
 	if err != nil {
 		return Plan{}, err
-	}
-	var preview *RequestPreview
-	if config.ProfileID == RouterProfile {
-		payload, preview, err = makeReview(config.Settings, masked, questionMasked, sources, bundle.messages, bundle.replies)
-		if err != nil {
-			return Plan{}, err
-		}
 	}
 	continuity, err := s.chatContinuity(ctx, question.ChatID)
 	if err != nil {
@@ -444,7 +443,6 @@ func (s *Service) prepare(question Question, override *profile, system string) (
 	}
 	task.plan = plan
 	task.continuity = continuity
-	task.payload = payload
 	return s.installPlan(&task), nil
 }
 
@@ -477,7 +475,7 @@ func (s *Service) sourcesFor(ctx context.Context, question Question, config prof
 			file.ID = fmt.Sprintf("S%d", len(sources)+1)
 			sources = append(sources, Source{ID: file.ID, Path: file.Path, Text: file.Diff,
 				FirstLine: 1, LastLine: strings.Count(file.Diff, "\n") + 1, Column: 1})
-			task.changeFiles = append(task.changeFiles, file)
+			task.changeRange = append(task.changeRange, file)
 		}
 		if len(sources) == 0 {
 			return nil, 0, false, ErrEvidence
@@ -548,17 +546,19 @@ type requestBody struct {
 	Messages  []message `json:"messages"`
 }
 
-func budget(settings Settings, body requestBody, candidates []Source) ([]byte, []Source, error) {
+func budget(settings Settings, body requestBody, candidates []Source, refining bool) ([]byte, []Source, error) {
 	limit := settings.ContextTokens - settings.OutputTokens - 512
 	baseline, err := json.Marshal(body)
 	if err != nil || len(baseline) >= limit {
 		return nil, nil, ErrContext
 	}
-	var selected []Source
-	var payload []byte
+	selected := make([]Source, 0, len(candidates))
+	payload := baseline
 	current := len(body.Messages) - 1
 	for _, source := range candidates {
-		source.ID = fmt.Sprintf("S%d", len(selected)+1)
+		if !refining {
+			source.ID = fmt.Sprintf("S%d", len(selected)+1)
+		}
 		previous := body.Messages[current].Content
 		body.Messages[current].Content += sourceBlock(source)
 		data, err := json.Marshal(body)
@@ -566,20 +566,29 @@ func budget(settings Settings, body requestBody, candidates []Source) ([]byte, [
 			return nil, nil, ErrContext
 		}
 		if len(data) > limit {
+			if refining {
+				return nil, nil, ErrContext
+			}
 			body.Messages[current].Content = previous
 			continue
 		}
 		selected = append(selected, source)
 		payload = data
 	}
-	if len(selected) == 0 {
+	if len(selected) == 0 && !refining {
 		return nil, nil, ErrContext
 	}
 	return payload, selected, nil
 }
 
-func (s *Service) configuration() (profile, uint64, error) {
-	config, err := s.profiles.load()
+func (s *Service) configuration(provider string) (profile, uint64, error) {
+	var config profile
+	var err error
+	if provider == "" {
+		config, err = s.profiles.load()
+	} else {
+		config, err = s.profiles.loadProfile(provider)
+	}
 	if err != nil {
 		return profile{}, 0, err
 	}
@@ -662,7 +671,7 @@ func (s *Service) Refine(id, digest string, keep []string) (Plan, error) {
 	if !s.matches(current, id, digest) || current.plan.Preview == nil || s.sending {
 		return Plan{}, ErrStale
 	}
-	config, _, err := s.configuration()
+	config, _, err := s.configuration(current.commandProvider)
 	if err != nil || !config.same(current.profile) {
 		s.discardPlan()
 		return Plan{}, ErrStale
@@ -683,15 +692,7 @@ func (s *Service) Refine(id, digest string, keep []string) (Plan, error) {
 		}
 	}
 	next := *current
-	next.plan.Sources = selected
-	next.targets = slices.DeleteFunc(slices.Clone(next.targets), func(target editTarget) bool {
-		return !slices.ContainsFunc(selected, func(source Source) bool { return strings.EqualFold(source.Path, target.path) })
-	})
-	next.changeFiles = slices.DeleteFunc(slices.Clone(next.changeFiles), func(file DiffFile) bool {
-		return !slices.ContainsFunc(selected, func(source Source) bool { return source.Path == file.Path })
-	})
-	next.payload, next.plan.Preview, err = makeReview(config.Settings, current.question,
-		current.questionMasked, selected, current.contextMessages, current.contextReplies)
+	next.plan.Sources, next.plan.Preview, err = next.buildRequest(selected, true)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -755,7 +756,7 @@ func (s *Service) send(id, digest string, confirmed bool, continuity string) (st
 	if s.plan != plan || !s.matches(plan, id, digest) {
 		return "", ErrStale
 	}
-	config, _, err := s.configuration()
+	config, _, err := s.configuration(plan.commandProvider)
 	if err != nil || !config.same(plan.profile) {
 		s.discardPlan()
 		return "", ErrStale
@@ -803,6 +804,15 @@ func (s *Service) matches(plan *prepared, id, digest string) bool {
 }
 
 func (s *Service) checkSources(ctx context.Context, plan *prepared) error {
+	if plan.commandPath != "" {
+		if err := s.retrieval.restrict(ctx, &Question{File: plan.commandPath}, plan.profile); err != nil {
+			return err
+		}
+		command, err := s.retrieval.files.Read(ctx, plan.commandPath)
+		if err != nil || command.Revision != plan.commandRevision {
+			return ErrChanged
+		}
+	}
 	scope := plan.scope
 	if err := s.retrieval.restrict(ctx, &scope, plan.profile); err != nil {
 		return err
@@ -824,11 +834,11 @@ func (s *Service) checkSources(ctx context.Context, plan *prepared) error {
 				fresh = append(fresh, file)
 			}
 		}
-		if len(fresh) != len(plan.changeFiles) {
+		if len(fresh) != len(plan.changeRange) {
 			return ErrChanged
 		}
 		for i, file := range fresh {
-			if file.Path != plan.changeFiles[i].Path || file.Diff != plan.changeFiles[i].Diff {
+			if file.Path != plan.changeRange[i].Path || file.Diff != plan.changeRange[i].Diff {
 				return ErrChanged
 			}
 		}

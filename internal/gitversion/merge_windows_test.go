@@ -548,40 +548,63 @@ func TestMergeRecoveryAndHooks(t *testing.T) {
 		return plan
 	}
 
-	t.Run("interrupt before files applied then continue", func(t *testing.T) {
-		repo, localDir, _, home := setup(t)
+	t.Run("external edit during application survives", func(t *testing.T) {
+		repo, localDir, _, _ := setup(t)
 		plan := resolveLocal(t, repo)
 		repo.mergeHook = func(phase string) error {
 			if phase == journalApplying {
-				return errMergeCrash
+				writeFile(t, localDir, "doc.md", []byte("external work\n"))
 			}
 			return nil
 		}
-		if _, err := repo.ConfirmMerge(t.Context(), plan.ID, plan.Generation, nil); !errors.Is(err, errMergeCrash) {
-			t.Fatalf("expected hook interruption, got %v", err)
+		got, err := repo.ConfirmMerge(t.Context(), plan.ID, plan.Generation, nil)
+		if !errors.Is(err, ErrMergeUnsafe) || got.OID != "" || readWork(t, localDir, "doc.md") != "external work\n" {
+			t.Fatalf("concurrent edit not protected: %+v %v", got, err)
 		}
-		repo.mergeHook = nil
-		restarted := trustedRepo(t, localDir, home)
-		recovery, err := restarted.CheckMergeRecovery(t.Context())
-		if err != nil || recovery.State != "interrupted" || !recovery.CanContinue || !recovery.CanCancel {
-			t.Fatalf("recovery=%+v err=%v", recovery, err)
+		if err := repo.removeWorktreeFile(t.Context(), "doc.md", backupDigest([]byte("other"))); !errors.Is(err, ErrMergeUnsafe) {
+			t.Fatalf("stale removal: %v", err)
 		}
-		resumed, err := restarted.ResumeMerge(t.Context(), recovery.OperationID, "continue", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resumed.OID == "" || readWork(t, localDir, "doc.md") != "base one local\nbase two\n" {
-			t.Fatalf("resume result mismatch: %+v %q", resumed, readWork(t, localDir, "doc.md"))
-		}
-		after, _ := restarted.CheckMergeRecovery(t.Context())
-		if after.State != "none" {
-			t.Fatalf("journal should be gone after resume: %+v", after)
-		}
-		parents := strings.Fields(gitCLI(t, localDir, "rev-list", "--parents", "-n", "1", "HEAD"))
-		if len(parents) != 3 {
-			t.Fatalf("expected one merge commit, got %v", parents)
+		if readWork(t, localDir, "doc.md") != "external work\n" {
+			t.Fatal("external work lost during deletion")
 		}
 	})
+
+	for _, interrupt := range []string{journalMergeStart, journalApplying} {
+		t.Run("continue after "+interrupt, func(t *testing.T) {
+			repo, localDir, _, home := setup(t)
+			plan := resolveLocal(t, repo)
+			repo.mergeHook = func(phase string) error {
+				if phase == interrupt {
+					return errMergeCrash
+				}
+				return nil
+			}
+			if _, err := repo.ConfirmMerge(t.Context(), plan.ID, plan.Generation, nil); !errors.Is(err, errMergeCrash) {
+				t.Fatalf("expected hook interruption, got %v", err)
+			}
+			repo.mergeHook = nil
+			restarted := trustedRepo(t, localDir, home)
+			recovery, err := restarted.CheckMergeRecovery(t.Context())
+			if err != nil || recovery.State != "interrupted" || !recovery.CanContinue || !recovery.CanCancel {
+				t.Fatalf("recovery=%+v err=%v", recovery, err)
+			}
+			resumed, err := restarted.ResumeMerge(t.Context(), recovery.OperationID, "continue", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resumed.OID == "" || readWork(t, localDir, "doc.md") != "base one local\nbase two\n" {
+				t.Fatalf("resume result mismatch: %+v %q", resumed, readWork(t, localDir, "doc.md"))
+			}
+			after, _ := restarted.CheckMergeRecovery(t.Context())
+			if after.State != "none" {
+				t.Fatalf("journal should be gone after resume: %+v", after)
+			}
+			parents := strings.Fields(gitCLI(t, localDir, "rev-list", "--parents", "-n", "1", "HEAD"))
+			if len(parents) != 3 {
+				t.Fatalf("expected one merge commit, got %v", parents)
+			}
+		})
+	}
 
 	t.Run("interrupt before commit then cancel keeps backups", func(t *testing.T) {
 		repo, localDir, _, home := setup(t)

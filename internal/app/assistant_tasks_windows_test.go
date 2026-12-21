@@ -13,6 +13,7 @@ import (
 
 	"atlas/internal/assistant"
 	"atlas/internal/render"
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
@@ -47,7 +48,7 @@ func TestApplyEditConfirmRejectAndSourceChanged(t *testing.T) {
 	root := fixture(t)
 	putNote(t, root, "Заметки/Правка.md", "старая строка\n")
 	var calls atomic.Int32
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	editTransport(a, "```edit\nновая строка\n```", &calls)
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
@@ -105,7 +106,7 @@ func TestApplyEditPartialFailureAndRetry(t *testing.T) {
 	putNote(t, root, "Заметки/Правка.md", "первый editmulti\n")
 	putNote(t, root, "Заметки/Правка2.md", "второй editmulti\n")
 	var calls atomic.Int32
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	editTransport(a, "FILE: Заметки/Правка.md\n```edit\nпервый новый\n```\nFILE: Заметки/Правка2.md\n```edit\nвторой новый\n```", &calls)
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
@@ -156,7 +157,7 @@ func TestApplyEditPartialFailureAndRetry(t *testing.T) {
 func TestConfirmGenerateCreateConflictAndCancel(t *testing.T) {
 	root := fixture(t)
 	var calls atomic.Int32
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	editTransport(a, "# ADR-Тест\n\nРешение по материалам [S1].", &calls)
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
@@ -206,7 +207,7 @@ func TestCommandExampleLaunchAndPolicyDenial(t *testing.T) {
 	putNote(t, root, "Команды/Внешняя.md",
 		"---\nname: External\nscope: vault\nprovider: router\nmode: question\n---\nВнешний промпт.")
 	var calls atomic.Int32
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	editTransport(a, "NO_FINDINGS", &calls)
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
@@ -259,7 +260,7 @@ func TestCommandExampleLaunchAndPolicyDenial(t *testing.T) {
 func TestChangeRangeBridge(t *testing.T) {
 	root := fixture(t)
 	var calls atomic.Int32
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	editTransport(a, "Изменилась версия документа [S1].", &calls)
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
@@ -326,7 +327,7 @@ func TestChangeRangeBridge(t *testing.T) {
 }
 
 func TestValidateDiagramBoundaries(t *testing.T) {
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, false)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: fixture(t)}, false)
 	t.Cleanup(func() { Shutdown(a) })
 	s := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{s.SessionID}
@@ -374,7 +375,7 @@ func TestValidateDiagramBoundaries(t *testing.T) {
 }
 
 func TestValidateDiagramScaleBoundaries(t *testing.T) {
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, false)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: fixture(t)}, false)
 	t.Cleanup(func() { Shutdown(a) })
 	s := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{s.SessionID}

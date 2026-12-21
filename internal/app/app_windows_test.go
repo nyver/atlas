@@ -3,14 +3,17 @@ package app
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 	"golang.org/x/sys/windows"
@@ -70,7 +73,7 @@ func snapshot(t *testing.T, root string) map[string][32]byte {
 }
 
 func TestT01BrowseLeavesVaultUntouched(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	before := snapshot(t, root)
 	dialog := &testDialogs{directory: root}
 	a := New(t.Context(), home, dialog, false)
@@ -112,7 +115,7 @@ func TestT01BrowseLeavesVaultUntouched(t *testing.T) {
 }
 
 func TestT02BridgeRejectsOutsideObjects(t *testing.T) {
-	root, outside, home := fixture(t), t.TempDir(), t.TempDir()
+	root, outside, home := fixture(t), t.TempDir(), testutil.TempProfile(t)
 	sentinel := "другой-профиль-999"
 	if err := os.WriteFile(filepath.Join(outside, "00 Главная.md"), []byte(sentinel), 0600); err != nil {
 		t.Fatal(err)
@@ -178,8 +181,17 @@ func junction(t *testing.T, name, target string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handle, err := windows.CreateFile(ptr, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	// A live index scan may still have the newly created directory open.
+	// Keep the exclusive access requirement for setting the reparse point.
+	var handle windows.Handle
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		handle, err = windows.CreateFile(ptr, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
+			windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

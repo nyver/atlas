@@ -11,13 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
 
 func indexedFixture(t *testing.T, training bool) (*vault.Workspace, string) {
 	t.Helper()
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	if training {
 		if err := os.CopyFS(root, os.DirFS("../../tests/fixtures/training")); err != nil {
 			t.Fatal(err)

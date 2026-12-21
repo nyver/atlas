@@ -8,12 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
 
 func TestSearchBridgeRevalidatesSourceRevision(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "Контроль.md"), []byte("неподконтрольнаяфраза"), 0600); err != nil {
 		t.Fatal(err)
@@ -88,7 +89,7 @@ func TestSearchBridgeRevalidatesSourceRevision(t *testing.T) {
 }
 
 func TestVisualResolutionWithoutIndex(t *testing.T) {
-	root, home, outside := fixture(t), t.TempDir(), t.TempDir()
+	root, home, outside := fixture(t), testutil.TempProfile(t), t.TempDir()
 	for _, rel := range []string{"Поток.mmd", "Заметки/Поток.mmd", "Заметки/Чужой.svg"} {
 		if err := os.WriteFile(filepath.Join(root, rel), []byte("test"), 0600); err != nil {
 			t.Fatal(err)

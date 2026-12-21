@@ -7,12 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
 
 func TestRefactorBridgeRejectsForeignPlanAndSession(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	note := "Заметка.md"
 	original := "исходный текст\n"
 	if err := os.WriteFile(filepath.Join(root, note), []byte(original), 0600); err != nil {
@@ -70,7 +71,7 @@ func TestRefactorBridgeRejectsForeignPlanAndSession(t *testing.T) {
 }
 
 func TestRefactorBridgeRenameOver200LinksAndUndo(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	if err := os.WriteFile(filepath.Join(root, "Цель.md"), []byte("# Цель\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +162,7 @@ func pad3(value int) string {
 }
 
 func TestRefactorBridgeTagRenameUpdatesIndex(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	for name, text := range map[string]string{
 		"A.md": "---\ntags: [old]\n---\n# A\n",
 		"B.md": "---\ntags: [other, old]\n---\n# B\n",
@@ -210,7 +211,7 @@ func TestRefactorBridgeTagRenameUpdatesIndex(t *testing.T) {
 }
 
 func TestRefactorBridgeApplyUpdatesIndexAndJournal(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	for name, text := range map[string]string{"A.md": "alpha beta\n", "B.md": "alpha gamma\n"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
 			t.Fatal(err)

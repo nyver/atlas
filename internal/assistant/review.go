@@ -1,9 +1,9 @@
 package assistant
 
 import (
-	"encoding/json"
 	"errors"
 	"regexp"
+	"strings"
 )
 
 var (
@@ -54,21 +54,43 @@ func makeRequest(settings Settings, question string) requestBody {
 
 func sourceBlock(source Source) string { return "\n\n[" + source.ID + "]\n" + source.Text }
 
-func makeReview(settings Settings, question Question, questionMasked bool, sources []Source, contextMessages []message, contextReplies []ContextReply) ([]byte, *RequestPreview, error) {
-	body := makeTaskRequestWithContext(settings, question, systemFor(question), contextMessages)
-	masked := questionMasked
-	for _, reply := range contextReplies {
+// buildRequest freezes the exact bytes used for budgeting, approval and
+// generation. Bind edits and Git citations only to sources in those bytes.
+func (p *prepared) buildRequest(candidates []Source, refining bool) ([]Source, *RequestPreview, error) {
+	settings := p.profile.Settings
+	body := makeTaskRequestWithContext(settings, p.question, p.system, p.contextMessages)
+	payload, sources, err := budget(settings, body, candidates, refining)
+	if err != nil {
+		return nil, nil, err
+	}
+	p.payload = payload
+	var targets []editTarget
+	var changes []DiffFile
+	masked := p.inputMasked
+	for _, reply := range p.contextReplies {
 		masked = masked || reply.Masked
 	}
-	current := len(body.Messages) - 1
 	for _, source := range sources {
-		body.Messages[current].Content += sourceBlock(source)
 		masked = masked || source.original != ""
+		for _, target := range p.targets {
+			if strings.EqualFold(target.path, source.Path) {
+				target.sourceID = source.ID
+				targets = append(targets, target)
+				break
+			}
+		}
+		for _, change := range p.changeRange {
+			if change.Path == source.Path {
+				change.ID = source.ID
+				changes = append(changes, change)
+				break
+			}
+		}
 	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return nil, nil, ErrContext
+	p.targets, p.changeFiles = targets, changes
+	if settings.ProfileID != RouterProfile {
+		return sources, nil, nil
 	}
-	return payload, &RequestPreview{Provider: "OpenRouter", System: body.Messages[0].Content, Question: question.Text,
+	return sources, &RequestPreview{Provider: "OpenRouter", System: p.system, Question: p.question.Text,
 		JSON: string(payload), Bytes: len(payload), Masked: masked}, nil
 }

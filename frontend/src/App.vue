@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { storeToRefs } from 'pinia'
 import { bindings, BridgeError, call, confirmForget, explanation, onAnswer, onAutoCommit, onCaptureHotkey, onClose, previewForget, type app, type index as indexModels, type vault } from './bridge'
 import { useWorkspace, type Tab } from './features/workspace/store'
+import { useWorkspaceDialog } from './features/workspace/dialog'
 import { useWorkspaceTransition } from './features/workspace/transition'
 import WorkspaceTree from './features/explorer/WorkspaceTree.vue'
 import SourceEditor from './features/editor/SourceEditor.vue'
@@ -55,7 +56,7 @@ const store = useWorkspace()
 const refactor = useRefactor()
 const diagramViewer = useDiagramViewerStore()
 const { active, recent, tabs, activeKey, current, folders, selectedFolder, sidebarWidth, assistantWidth, error, notice, recovery, switching } = storeToRefs(store)
-const { locked: workspaceLocked, run: runWorkspaceTransition } = useWorkspaceTransition(switching, store.resumeDrafts)
+const { locked: workspaceLocked, run: runWorkspaceTransition } = useWorkspaceTransition(switching, store.setAutoSavePaused)
 const assistant = useAssistant()
 const { settings: assistantSettings } = storeToRefs(assistant)
 const assistantOpen = ref(false)
@@ -227,7 +228,7 @@ const indexLabel = computed(() => {
   if (state.state === 'error') return 'Индекс недоступен'
   return state.partial ? 'Индекс частичный' : 'Индекс готов'
 })
-const name = ref('')
+const { modal, name, selected, ask, answer } = useWorkspaceDialog(dialog)
 const savingEol = ref<'LF' | 'CRLF'>('LF')
 const editorState = computed(() => {
   const tab = current.value
@@ -239,20 +240,6 @@ const askSelection = computed(() => documentMode.value !== 'read' && editorState
 const currentDiagram = computed(() => current.value && diagramEngine(current.value.path))
 const recoveryCount = computed(() => (recovery.value?.drafts.length ?? 0) + (recovery.value?.uncertain.length ?? 0) + (recovery.value?.unreadable ?? 0))
 
-interface Modal {
-  title: string
-  message: string
-  primary: string
-  alternative?: string
-  field?: string
-  tabs?: Tab[]
-  forget?: app.ForgetPreview
-}
-
-const modal = ref<Modal>()
-const selected = ref<string[]>([])
-let completeModal: ((action: 'cancel' | 'primary' | 'alternative') => void) | undefined
-let returnFocus: HTMLElement | null = null
 let unsubscribe: (() => void) | undefined
 let unsubscribeAnswer: (() => void) | undefined
 let unsubscribeAutoCommit: (() => void) | undefined
@@ -266,28 +253,6 @@ const hotkeyModalOpen = computed(() => !!modal.value || gitOpen.value || diagnos
   notesSettingsOpen.value || attachmentSettingsOpen.value || exportOpen.value || privacySettingsOpen.value ||
   templateOpen.value || searchMode.value !== undefined || forgetting.value ||
   !!assistant.review || !!assistant.continuity || !!assistant.exportPreview || !!pdfTarget.value || !!imageForm.value || !!attachmentBatch.value?.running)
-
-async function ask(options: Modal) {
-  if (completeModal) return 'cancel'
-  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  modal.value = options
-  name.value = ''
-  selected.value = options.tabs?.map(tab => tab.key) ?? []
-  await nextTick()
-  dialog.value?.showModal()
-  if (options.forget) dialog.value?.querySelector<HTMLButtonElement>('.dialog-actions button')?.focus()
-  return new Promise<'cancel' | 'primary' | 'alternative'>(resolve => { completeModal = resolve })
-}
-
-function answer(action: 'cancel' | 'primary' | 'alternative') {
-  const finish = completeModal
-  if (!finish) return
-  completeModal = undefined
-  dialog.value?.close()
-  modal.value = undefined
-  returnFocus?.focus()
-  finish(action)
-}
 
 async function guard(items: Tab[]) {
   if (!commitCurrentTable()) return false
@@ -306,12 +271,17 @@ async function guard(items: Tab[]) {
     notice.value = 'Дождитесь завершения сохранения.'
     return false
   }
+  const revisions = new Map(dirty.map(tab => [tab.key, tab.editSeq]))
   const choice = await ask({
     title: 'Несохранённые вкладки', message: 'Выберите действие перед закрытием.',
     primary: 'Сохранить', alternative: 'Отбросить выбранные', tabs: dirty,
   })
   if (choice === 'cancel') return false
   for (const tab of dirty) {
+    if (tab.saving || tab.pendingCell || revisions.get(tab.key) !== tab.editSeq) {
+      notice.value = 'Состояние вкладки изменилось. Проверьте правки перед закрытием.'
+      return false
+    }
     const success = choice === 'alternative' && selected.value.includes(tab.key)
       ? await store.discard(tab)
       : await store.save(tab)

@@ -2,12 +2,13 @@ import { computed, nextTick, ref, watch, type Ref } from 'vue'
 
 // Keep the workspace inert across confirmation, asynchronous writes and
 // session changes. Restore focus if an operation leaves the workspace open.
-export function useWorkspaceTransition(switching: Ref<boolean>, resumeDrafts: () => void) {
+export function useWorkspaceTransition(switching: Ref<boolean>, setAutoSavePaused: (paused: boolean) => void) {
   const transitioning = ref(false)
   const locked = computed(() => switching.value || transitioning.value)
   let returnFocus: HTMLElement | null = null
 
   watch(locked, async value => {
+    setAutoSavePaused(value)
     if (value) {
       returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
       return
@@ -25,7 +26,6 @@ export function useWorkspaceTransition(switching: Ref<boolean>, resumeDrafts: ()
       await operation()
     } finally {
       transitioning.value = false
-      resumeDrafts()
     }
   }
 

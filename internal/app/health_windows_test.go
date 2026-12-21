@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"atlas/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -38,7 +39,7 @@ func TestSavedSearchBridgeMatchesManualSearchAndPersists(t *testing.T) {
 		"Команда/Другой.md":    "---\ntags: [go]\nstatus: готов\n---\n# Другой\n\nпланы и план работ\n",
 		"Личное/План работ.md": "---\ntags: [go/web]\nstatus: готов\n---\n# Личное\n\nплан работ\n",
 	})
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	opened := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{opened.SessionID}
@@ -197,7 +198,7 @@ func TestProblemsCenterValidationAndStaleCoordinates(t *testing.T) {
 		"C/Ambiguous.md": "# Second\n",
 		"Anchor.md":      "[[Anchor#gone]]\n",
 	})
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{session.SessionID}
@@ -263,7 +264,7 @@ func TestMentionsBridgePagesVerifyRevisionAndDisappearAfterLink(t *testing.T) {
 		"Source.md": "# Source\n\nплан работ в тексте\n",
 		"Linked.md": "# Linked\n\nплан работ [[Target]]\n",
 	})
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{session.SessionID}
@@ -354,7 +355,7 @@ func TestGraphBridgeValidationAndLocalCompatibility(t *testing.T) {
 		"B/Neighbor.md": "---\ntags: [api]\n---\n# Neighbor\n",
 		"B/Other.md":    "---\ntags: [api/v2]\n---\n# Other\n",
 	})
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: root}, true)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: root}, true)
 	t.Cleanup(func() { Shutdown(a) })
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{session.SessionID}

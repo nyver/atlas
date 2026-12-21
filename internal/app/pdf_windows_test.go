@@ -9,11 +9,12 @@ import (
 	"testing"
 
 	"atlas/internal/render"
+	"atlas/internal/testutil"
 	"github.com/google/uuid"
 )
 
 func TestPDFBridgeValidationRevisionAndFailures(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	writeDeleteFixture(t, root, "00.md", "# База\n")
 	writeDeleteFixture(t, root, "doc.pdf", "%PDF-1.4\n% minimal placeholder\n")
 	writeDeleteFixture(t, root, "bad.pdf", "not a pdf")

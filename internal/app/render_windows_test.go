@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"atlas/internal/render"
+	"atlas/internal/testutil"
 	"github.com/google/uuid"
 )
 
 func TestPreviewDoesNotBlockFacadeAndStopsOnSessionSwitch(t *testing.T) {
 	picker := &testDialogs{directory: fixture(t)}
-	a := New(t.Context(), t.TempDir(), picker, false)
+	a := New(t.Context(), testutil.TempProfile(t), picker, false)
 	t.Cleanup(func() { Shutdown(a) })
 	opened := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{opened.SessionID}
@@ -47,7 +48,7 @@ func TestPreviewDoesNotBlockFacadeAndStopsOnSessionSwitch(t *testing.T) {
 }
 
 func TestRenderRequestValidatesSessionFileRevisionAndLimits(t *testing.T) {
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, false)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: fixture(t)}, false)
 	t.Cleanup(func() { Shutdown(a) })
 	s := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{s.SessionID}
@@ -74,7 +75,7 @@ func TestRenderRequestValidatesSessionFileRevisionAndLimits(t *testing.T) {
 }
 
 func TestRenderSnippetValidatesRequest(t *testing.T) {
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, false)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: fixture(t)}, false)
 	t.Cleanup(func() { Shutdown(a) })
 	s := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{s.SessionID}
@@ -100,7 +101,7 @@ func TestRenderSnippetValidatesRequest(t *testing.T) {
 }
 
 func TestRenderSnippetScaleBoundaries(t *testing.T) {
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, false)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: fixture(t)}, false)
 	t.Cleanup(func() { Shutdown(a) })
 	s := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{s.SessionID}
@@ -124,7 +125,7 @@ func TestRenderSnippetScaleBoundaries(t *testing.T) {
 }
 
 func TestRendererSettingsModeAndSession(t *testing.T) {
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: fixture(t)}, false)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: fixture(t)}, false)
 	t.Cleanup(func() { Shutdown(a) })
 	s := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{s.SessionID}

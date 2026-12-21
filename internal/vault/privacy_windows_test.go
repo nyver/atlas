@@ -6,11 +6,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"atlas/internal/testutil"
 )
 
 func privacyFixture(t *testing.T) (string, string, *Workspace) {
 	t.Helper()
-	root, profile := t.TempDir(), t.TempDir()
+	root, profile := t.TempDir(), testutil.TempProfile(t)
 	for _, dir := range []string{"Личное/Секреты", "Личноесть", "Публичное"} {
 		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0700); err != nil {
 			t.Fatal(err)
@@ -68,7 +70,7 @@ func TestPrivacyEmptyProfileAndReopen(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(otherRoot, "Личное"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	other, err := Open(otherRoot, "other-vault", t.TempDir())
+	other, err := Open(otherRoot, "other-vault", testutil.TempProfile(t))
 	if err != nil {
 		t.Fatal(err)
 	}

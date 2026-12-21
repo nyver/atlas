@@ -57,6 +57,7 @@ type DiffFile struct {
 }
 
 type editTarget struct {
+	sourceID  string
 	path      string
 	revision  string
 	text      string
@@ -82,16 +83,22 @@ func (t editTarget) apply(replacement string) (string, error) {
 	return after, nil
 }
 
-// parseEditDraft reads the edit protocol: an optional "FILE: <path>" marker
+// parseEditDraft reads the edit protocol: an optional "FILE: S1" marker
 // followed by a fenced ```edit block with the replacement text. A single
 // target accepts one bare block; several targets require markers.
 func parseEditDraft(text string, targets []editTarget) ([]FileEdit, error) {
 	if len(targets) == 0 {
 		return nil, ErrDraft
 	}
-	byPath := make(map[string]editTarget, len(targets))
+	byMarker := make(map[string]editTarget, len(targets))
 	for _, target := range targets {
-		byPath[strings.ToLower(target.path)] = target
+		// Older local commands may still emit paths. Only accept paths
+		// belonging to this plan, never use a model-supplied path directly.
+		byMarker[strings.ToLower(target.path)] = target
+		if target.sourceID != "" {
+			byMarker[strings.ToLower(target.sourceID)] = target
+			byMarker["["+strings.ToLower(target.sourceID)+"]"] = target
+		}
 	}
 	var edits []FileEdit
 	current := ""
@@ -126,7 +133,7 @@ func parseEditDraft(text string, targets []editTarget) ([]FileEdit, error) {
 			}
 			path = targets[0].path
 		}
-		target, ok := byPath[strings.ToLower(path)]
+		target, ok := byMarker[strings.ToLower(path)]
 		if !ok {
 			return nil, ErrDraft
 		}

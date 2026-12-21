@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"atlas/internal/testutil"
 )
 
 type reportDialogs struct {
@@ -18,7 +20,7 @@ type reportDialogs struct {
 func (d *reportDialogs) SaveDiagnostics() (string, error) { return d.destination, nil }
 
 func TestDiagnosticsSnapshotAndExactExport(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	const skipped = "Особый файл.bin"
 	if err := os.WriteFile(filepath.Join(root, skipped), []byte("synthetic-body"), 0600); err != nil {
 		t.Fatal(err)
@@ -92,7 +94,7 @@ func TestDiagnosticsSnapshotAndExactExport(t *testing.T) {
 }
 
 func TestDiagnosticLogRotatesFiveFiles(t *testing.T) {
-	profile := t.TempDir()
+	profile := testutil.TempProfile(t)
 	log := diagnosticLog{profile: profile, limit: 600}
 	const secret = "never-log-sensitive-prompt"
 	outcome := renderOutcome(errors.New(secret))

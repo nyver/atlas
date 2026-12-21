@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"atlas/internal/gitversion"
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
@@ -39,7 +40,7 @@ func gitIdentity(t *testing.T, dir string) {
 
 func openGit(t *testing.T, dir string, fts bool) (*App, *SessionInfo, func() JobRequest) {
 	t.Helper()
-	a := New(t.Context(), t.TempDir(), &testDialogs{directory: dir}, fts)
+	a := New(t.Context(), testutil.TempProfile(t), &testDialogs{directory: dir}, fts)
 	t.Cleanup(func() { Shutdown(a) })
 	opened := require(t, a.ChooseVault(ChooseRequest{})).Session
 	ref := SessionRef{opened.SessionID}

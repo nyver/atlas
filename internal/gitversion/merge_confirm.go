@@ -2,6 +2,7 @@ package gitversion
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -320,7 +321,18 @@ func (r *Repository) buildResultTree(ctx context.Context, localOID, gitID string
 	return tree, nil
 }
 
-func (r *Repository) writeWorktreeFile(ctx context.Context, name string, raw []byte) error {
+func verifyMergeContent(ctx context.Context, reader io.Reader, expected string) error {
+	hash := sha256.New()
+	if _, err := io.Copy(hash, contextReader{ctx, reader}); err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", hash.Sum(nil)) != expected {
+		return ErrMergeUnsafe
+	}
+	return ctx.Err()
+}
+
+func (r *Repository) writeWorktreeFile(ctx context.Context, name string, raw []byte, expected string) error {
 	if !safePath(name) {
 		return platform.ErrBoundary
 	}
@@ -364,18 +376,30 @@ func (r *Repository) writeWorktreeFile(ctx context.Context, name string, raw []b
 		return err
 	}
 	defer root.Remove(temp)
-	if _, statErr := root.Stat(base); errors.Is(statErr, fs.ErrNotExist) {
+	if expected == "-" {
+		// Exclusive publication also rejects a concurrent creation.
 		if err := root.Publish(temp, base); err != nil {
 			return err
 		}
-	} else if statErr != nil {
-		return statErr
 	} else {
+		current, _, err := root.OpenFile(base)
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(verifyMergeContent(ctx, current, expected), current.Close()); err != nil {
+			return err
+		}
 		backup := ".atlas-old-" + uuid.NewString()
 		if err := root.Replace(base, temp, backup); err != nil {
 			return err
 		}
-		_ = root.Remove(backup)
+		// ReplaceFile can displace an edit made after the last read. Keep
+		// that version in the directory and block committing on mismatch.
+		if err := root.RemoveVerified(backup, func(reader io.Reader) error {
+			return verifyMergeContent(ctx, reader, expected)
+		}); err != nil {
+			return errors.Join(ErrMergeUnsafe, err)
+		}
 	}
 	verify, err := r.workBytes(name, int64(len(raw))+1)
 	if err != nil || len(verify) != len(raw) || backupDigest(verify) != backupDigest(raw) {
@@ -384,7 +408,7 @@ func (r *Repository) writeWorktreeFile(ctx context.Context, name string, raw []b
 	return nil
 }
 
-func (r *Repository) removeWorktreeFile(ctx context.Context, name string) error {
+func (r *Repository) removeWorktreeFile(ctx context.Context, name, expected string) error {
 	if !safePath(name) {
 		return platform.ErrBoundary
 	}
@@ -404,31 +428,34 @@ func (r *Repository) removeWorktreeFile(ctx context.Context, name string) error 
 			}
 		}
 	}
-	base := path.Base(name)
-	info, err := root.Stat(base)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if info.Directory {
-		return platform.ErrBoundary
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return root.Remove(base)
+	return root.RemoveVerified(path.Base(name), func(reader io.Reader) error {
+		return verifyMergeContent(ctx, reader, expected)
+	})
 }
 
-func (r *Repository) writeWorktreeResults(ctx context.Context, files map[string]planBlob, paths []string) error {
-	for _, name := range paths {
+func (r *Repository) writeWorktreeResults(ctx context.Context, files map[string]planBlob, journal *mergeJournal) error {
+	expected := journal.MidChecksums
+	if expected == nil {
+		expected = journal.Checksums
+	}
+	for _, name := range journal.Paths {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		blob := files[name]
+		actual, err := r.fingerprint(ctx, []string{name})
+		if err != nil {
+			return err
+		}
+		// A resumed operation can already have published part of the result.
+		if (!blob.exists && actual[name] == "-") || (blob.exists && actual[name] == journal.ResultDigests[name]) {
+			continue
+		}
+		if actual[name] != expected[name] {
+			return ErrMergeUnsafe
+		}
 		if !blob.exists {
-			if err := r.removeWorktreeFile(ctx, name); err != nil {
+			if err := r.removeWorktreeFile(ctx, name, expected[name]); err != nil {
 				return err
 			}
 			continue
@@ -441,7 +468,7 @@ func (r *Repository) writeWorktreeResults(ctx context.Context, files map[string]
 				return err
 			}
 		}
-		if err := r.writeWorktreeFile(ctx, name, raw); err != nil {
+		if err := r.writeWorktreeFile(ctx, name, raw, expected[name]); err != nil {
 			return err
 		}
 	}
@@ -725,6 +752,68 @@ func (r *Repository) ConfirmMerge(ctx context.Context, planID string, generation
 	return r.executeMerge(ctx, journal, plan, state, check)
 }
 
+// captureMergeState checks the worktree against Git's own merge output
+// before trusting it as the baseline for any replacement or removal.
+func (r *Repository) captureMergeState(ctx context.Context, journal *mergeJournal) error {
+	mid, within, err := r.journalChangesWithinPaths(ctx, journal)
+	if err != nil || !within || mid.Branch != journal.Branch || mid.Head != journal.LocalOID {
+		return errors.Join(ErrMergeUnsafe, err)
+	}
+	checksums, err := r.fingerprint(ctx, journal.Paths)
+	if err != nil {
+		return errors.Join(ErrMergeUnsafe, err)
+	}
+	tree, err := r.tree(ctx)
+	reference := tree
+	if err != nil {
+		// With unresolved index entries Git's ort strategy records the
+		// initial worktree, including conflict markers, as AUTO_MERGE.
+		var ok bool
+		reference, ok, err = r.revParse(ctx, "AUTO_MERGE^{tree}")
+		if err != nil || !ok {
+			return errors.Join(ErrMergeUnsafe, err)
+		}
+		tree = ""
+	}
+	if _, err := r.run(ctx, MaxDiff, "diff", "--quiet", "--no-ext-diff", "--no-textconv", reference, "--"); err != nil {
+		return errors.Join(ErrMergeUnsafe, err)
+	}
+	journal.MidChecksums, journal.MidTree = checksums, tree
+	return r.writeJournal(journal)
+}
+
+func (r *Repository) applyMergeResult(ctx context.Context, journal *mergeJournal, plan *mergePlan) error {
+	if err := r.mergePhase(journal, journalApplying); err != nil {
+		return err
+	}
+	if err := r.writeWorktreeResults(ctx, plan.resultFiles, journal); err != nil {
+		return err
+	}
+	if err := r.mergePhase(journal, journalFilesDone); err != nil {
+		return err
+	}
+	if err := r.verifyResultWorktree(ctx, plan); err != nil {
+		return err
+	}
+	if err := r.mergePhase(journal, journalStaging); err != nil {
+		return err
+	}
+	if err := r.stageMergeIndex(ctx, journal.GitID, plan); err != nil {
+		return err
+	}
+	if err := r.mergePhase(journal, journalIndexDone); err != nil {
+		return err
+	}
+	if err := r.mergePhase(journal, journalTreeChecked); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (j *mergeJournal) beforeMerge() bool {
+	return j.Phase == journalPrepared || j.Phase == journalBackedUp || j.Phase == journalMergeStart
+}
+
 func (r *Repository) executeMerge(ctx context.Context, journal *mergeJournal, plan *mergePlan, state Snapshot, check DraftCheck) (MergeResult, error) {
 	finish := func(err error) (MergeResult, error) {
 		if err != nil {
@@ -743,12 +832,28 @@ func (r *Repository) executeMerge(ctx context.Context, journal *mergeJournal, pl
 		}
 		return MergeResult{}, nil
 	}
-	// If the merge was already started by a continuation, skip to applying.
-	mergeStarted := journal.Phase == journalMergeStart || journal.Phase == journalApplying ||
-		journal.Phase == journalFilesDone || journal.Phase == journalStaging ||
-		journal.Phase == journalIndexDone || journal.Phase == journalTreeChecked || journal.Phase == journalCommitting
-	if !mergeStarted {
+	// merge_started records intent before the command. Only MERGE_HEAD
+	// proves that Git actually started it.
+	mergeOID, started, err := r.revParse(ctx, "MERGE_HEAD")
+	if err != nil || state.Branch != journal.Branch || state.Head != journal.LocalOID ||
+		(started && (mergeOID != journal.RemoteOID || journal.Phase == journalPrepared || journal.Phase == journalBackedUp)) {
+		return finish(errors.Join(ErrMergeUnsafe, err))
+	}
+	if !started {
+		if !journal.beforeMerge() {
+			return finish(ErrMergeUnsafe)
+		}
 		if err := r.mergePhase(journal, journalMergeStart); err != nil {
+			return finish(err)
+		}
+		current, err := r.readStatus(ctx)
+		if err != nil || current.Branch != journal.Branch || current.Head != journal.LocalOID || current.Busy || len(current.Changes) != 0 {
+			return finish(errors.Join(ErrMergeUnsafe, err))
+		}
+		if err := r.checkFiles(ctx, journal.Checksums, journal.Paths); err != nil {
+			return finish(err)
+		}
+		if err := check(nil); err != nil {
 			return finish(err)
 		}
 		_, commandErr := r.command(ctx, true, MaxDiff, nil, "-c", "submodule.recurse=false", "merge",
@@ -773,57 +878,12 @@ func (r *Repository) executeMerge(ctx context.Context, journal *mergeJournal, pl
 			}
 			return finish(ErrMergeUnsafe)
 		}
-		// Verify the intermediate merge state only touches expected paths and
-		// contains no foreign Git operation markers. MERGE_HEAD itself is expected.
-		if r.foreignGitMarker(ctx) {
-			return finish(ErrMergeUnsafe)
-		}
-		mid, midErr := r.readStatus(ctx)
-		if midErr != nil {
-			return finish(ErrMergeUnsafe)
-		}
-		for _, change := range mid.Changes {
-			if !slices.Contains(journal.Paths, change.Path) && !slices.Contains(journal.Paths, change.OldPath) {
-				return finish(ErrMergeUnsafe)
-			}
-		}
-		midChecksums, hashErr := r.fingerprint(ctx, journal.Paths)
-		if hashErr != nil {
-			return finish(ErrMergeUnsafe)
-		}
-		journal.MidChecksums = midChecksums
-		if midTree, treeErr := r.tree(ctx); treeErr == nil {
-			journal.MidTree = midTree
-		}
-		if err := r.writeJournal(journal); err != nil {
+		if err := r.captureMergeState(ctx, journal); err != nil {
 			return finish(err)
 		}
 	}
-	if plan != nil {
-		if err := r.mergePhase(journal, journalApplying); err != nil {
-			return finish(err)
-		}
-		if err := r.writeWorktreeResults(ctx, plan.resultFiles, journal.Paths); err != nil {
-			return finish(err)
-		}
-		if err := r.mergePhase(journal, journalFilesDone); err != nil {
-			return finish(err)
-		}
-		if err := r.verifyResultWorktree(ctx, plan); err != nil {
-			return finish(err)
-		}
-		if err := r.mergePhase(journal, journalStaging); err != nil {
-			return finish(err)
-		}
-		if err := r.stageMergeIndex(ctx, journal.GitID, plan); err != nil {
-			return finish(err)
-		}
-		if err := r.mergePhase(journal, journalIndexDone); err != nil {
-			return finish(err)
-		}
-		if err := r.mergePhase(journal, journalTreeChecked); err != nil {
-			return finish(err)
-		}
+	if err := r.applyMergeResult(ctx, journal, plan); err != nil {
+		return finish(err)
 	}
 	// Re-verify parents and staged tree before committing.
 	mergeHead, mergeOK, err := r.revParse(ctx, "MERGE_HEAD")
@@ -1138,7 +1198,7 @@ func (r *Repository) CheckMergeRecovery(ctx context.Context) (MergeRecovery, err
 	if err != nil {
 		return recovery, nil
 	}
-	if !within {
+	if !within || state.Branch != journal.Branch {
 		recovery.Unsafe = true
 		recovery.Message = "Обнаружены изменения вне файлов операции. Файлы сохранены, запись заблокирована."
 		return recovery, nil
@@ -1176,8 +1236,8 @@ func (r *Repository) CheckMergeRecovery(ctx context.Context) (MergeRecovery, err
 		return recovery, nil
 	}
 	// No MERGE_HEAD: interrupted before starting the merge, or after abort.
-	if journal.Phase == journalPrepared || journal.Phase == journalBackedUp || journal.Phase == journalMergeStart {
-		if len(state.Changes) != 0 {
+	if journal.beforeMerge() {
+		if state.Busy || len(state.Changes) != 0 || r.checkFiles(ctx, journal.Checksums, journal.Paths) != nil {
 			recovery.Unsafe = true
 			return recovery, nil
 		}

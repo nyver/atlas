@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"atlas/internal/index"
+	"atlas/internal/testutil"
 	"atlas/tests/fixtures/load"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -78,7 +79,7 @@ func (audit *NativeKnowledgeAudit) Finish(failure string) {
 }
 
 func TestKnowledgeOverviewWebView(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	for name, content := range map[string]string{
 		"A/Entry.md":    "---\ntags: [Overview, '#overview']\n---\n# Entry\n## Section\n## Section\n[[B/Entry#Section]]\n[Outside](https://example.test)\n",
 		"B/Entry.md":    "---\ntags: [overview]\n---\n# Entry\n## Section\n[[A/Entry]]\n",

@@ -259,9 +259,11 @@ func (w *Workspace) Capture(ctx context.Context, input CaptureInput, beforeWrite
 			if err := ctx.Err(); err != nil {
 				return Receipt{}, err
 			}
+			// Sequence zero precedes all editor input. Consuming sequence 1
+			// here would suppress the first draft after an append.
 			saved, saveErr := w.save(ctx, SaveInput{
 				FileID: node.ID, ExpectedRevision: plan.existingRevision, Text: nextText,
-				EditSeq: 1, OperationID: input.OperationID, NormalizeEOL: input.NormalizeEOL,
+				EditSeq: 0, OperationID: input.OperationID, NormalizeEOL: input.NormalizeEOL,
 			})
 			if saveErr != nil {
 				if errors.Is(saveErr, ErrUncertain) {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 	"golang.org/x/sys/windows"
@@ -27,7 +28,7 @@ func deleteNodeNamed(t *testing.T, a *App, ref SessionRef, dirID, name string) v
 }
 
 func TestUndoCopyRiskPreviewChangedAndPartial(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	writeDeleteFixture(t, root, "00.md", "# База\n")
 	writeDeleteFixture(t, root, "Оригинал.md", "оригинал\n")
 	writeDeleteFixture(t, root, "Источник/Файл.txt", "исходный")
@@ -156,7 +157,7 @@ func TestUndoCopyRiskPreviewChangedAndPartial(t *testing.T) {
 }
 
 func TestDeletePlanRiskStaleAndSubstitution(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	writeDeleteFixture(t, root, "00 Главная.md", "# Главная\n")
 	writeDeleteFixture(t, root, "Цель.md", "# Цель\n")
 	writeDeleteFixture(t, root, "Ссылка.md", "[цель](Цель.md)\n")

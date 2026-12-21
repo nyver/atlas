@@ -168,7 +168,17 @@ func TestT03NativeReplacePreservesEncoding(t *testing.T) {
 				t.Fatalf("operation allowed changed input: %v", err)
 			}
 			entries, err := os.ReadDir(w.RootPath)
-			if err != nil || len(entries) != 1 {
+			// A pending Windows deletion can briefly leave a .BAK.tmp
+			// directory entry. Never remove it on behalf of the save.
+			for deadline := time.Now().Add(time.Second); err == nil && len(entries) == 2 && time.Now().Before(deadline); {
+				name := strings.ToLower(entries[0].Name())
+				if !strings.HasPrefix(name, tempPrefix) || !strings.HasSuffix(name, ".bak.tmp") {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+				entries, err = os.ReadDir(w.RootPath)
+			}
+			if err != nil || len(entries) != 1 || entries[0].Name() != node.Path {
 				t.Fatalf("temporary files remain: %v, %v", entries, err)
 			}
 		})

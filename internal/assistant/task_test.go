@@ -15,6 +15,7 @@ import (
 
 	"atlas/internal/document"
 	"atlas/internal/index"
+	"atlas/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -60,7 +61,7 @@ func (f *fakeCommands) Commands() []index.CommandEntry { return f.entries }
 // scripted model response and counts HTTP calls.
 func taskService(t *testing.T, source files, catalogue evidenceIndex, response string) (*Service, *atomic.Int32) {
 	t.Helper()
-	profiles := NewProfiles(t.TempDir(), uuid.NewString())
+	profiles := NewProfiles(testutil.TempProfile(t), uuid.NewString())
 	profiles.secrets = testCredentialStore{}
 	settings := Settings{Mode: LocalOnly, ProfileID: LocalProfile, BaseURL: defaultEndpoint, Model: "test",
 		ContextTokens: 8192, OutputTokens: 1024}
@@ -178,18 +179,22 @@ func TestEditSelectionDraftAndApplyBoundary(t *testing.T) {
 }
 
 func TestEditDocumentAndMultiFileDrafts(t *testing.T) {
-	first := noteSnapshot("Папка/Первый.md", "первый текст")
-	second := noteSnapshot("Папка/Второй.md", "второй текст")
+	first := noteSnapshot("Папка/А.md", "первый текст")
+	second := noteSnapshot("Папка/Б.md", "второй текст")
 	files := mapFiles{first.Path: first, second.Path: second}
 	hits := []index.EvidenceChunk{
 		{Path: first.Path, Revision: first.Revision, Hash: first.Chunks[0].Hash},
 		{Path: second.Path, Revision: second.Revision, Hash: second.Chunks[0].Hash},
 	}
-	response := "FILE: Папка/Первый.md\n```edit\nпервый новый\n```\nFILE: Папка/Второй.md\n```edit\nвторой новый\n```"
+	response := "FILE: S1\n```edit\nпервый новый\n```\nFILE: [S2]\n```edit\nвторой новый\n```"
 	s, _ := taskService(t, files, &multiIndex{hits: hits}, response)
 	plan, err := s.Prepare(Question{Text: "текст", Mode: ModeEdit, Folder: "Папка"})
 	if err != nil || len(plan.Sources) != 2 {
 		t.Fatalf("multi plan: %+v %v", plan, err)
+	}
+	payload := string(s.plan.payload)
+	if !strings.Contains(payload, "FILE: S1") || strings.Contains(payload, first.Path) || strings.Contains(payload, second.Path) {
+		t.Fatal("multi-edit protocol must use source IDs without disclosing paths")
 	}
 	id, err := s.Send(plan.ID, plan.Digest)
 	if err != nil {
@@ -217,6 +222,34 @@ func TestEditDocumentAndMultiFileDrafts(t *testing.T) {
 	answer = waitAnswer(t, single, id)
 	if answer.Draft == nil || answer.Draft.Edits[0].After != "строка один\nстрока заменена\n" {
 		t.Fatalf("document draft: %+v", answer)
+	}
+}
+
+func TestEditOnlyAcceptsRetainedSourceIDs(t *testing.T) {
+	p := prepared{
+		profile:  profile{Settings: Settings{ContextTokens: 4096, OutputTokens: 1024}},
+		question: Question{Text: "edit", Mode: ModeEdit},
+		system:   editMultiPrompt,
+		targets:  []editTarget{{path: "large.md"}, {path: "first.md"}, {path: "second.md"}},
+	}
+	sources, _, err := p.buildRequest([]Source{
+		{Path: "large.md", Text: strings.Repeat("x", 4096)},
+		{Path: "first.md", Text: "one"}, {Path: "second.md", Text: "two"},
+	}, false)
+	if err != nil || len(sources) != 2 || len(p.targets) != 2 || p.targets[0].path != "first.md" {
+		t.Fatalf("budget bindings: %+v %v", p.targets, err)
+	}
+	if _, _, err := p.buildRequest(sources[1:], true); err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{"S1", "first.md", "large.md"} {
+		if _, err := parseEditDraft("FILE: "+marker+"\n```edit\nnew\n```", p.targets); !errors.Is(err, ErrDraft) {
+			t.Fatalf("excluded target %q accepted: %v", marker, err)
+		}
+	}
+	edits, err := parseEditDraft("FILE: S2\n```edit\nnew\n```", p.targets)
+	if err != nil || len(edits) != 1 || edits[0].Path != "second.md" {
+		t.Fatalf("retained id did not resolve: %+v %v", edits, err)
 	}
 }
 

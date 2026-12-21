@@ -19,8 +19,8 @@ type MockWindow = Window & {
   }
 }
 
-async function setup(page: Page, initialText = '# Учебная база\n\nЛокальная заметка.\n') {
-  await page.addInitScript(initial => {
+async function setup(page: Page, initialText = '# Учебная база\n\nЛокальная заметка.\n', autoSave = false) {
+  await page.addInitScript(({ initial, autoSave }) => {
     const browser = window as unknown as MockWindow
     const ok = (value: unknown) => ({ ok: true, value })
     const session = {
@@ -38,6 +38,7 @@ async function setup(page: Page, initialText = '# Учебная база\n\nЛ�
       revision: browser.atlas.external ? 'external' : revision, bom: false, eol: 'LF', readOnly: false, finalNewline: true,
     })
     browser.go = { app: { App: {
+      AutoSaveSettings: () => ok({ enabled: autoSave, delaySeconds: 2 }),
       ChooseVault: () => browser.atlas.cancelled ? ok({ cancelled: true }) : ok({ session, cancelled: false }),
       RecentProfiles: () => ok(cleanup === 2 ? [] : [{
         vaultId: 'vault', name: 'Учебная база', lastOpened: '2026-12-16T00:00:00Z', forgetPending: cleanup === 1,
@@ -141,12 +142,37 @@ async function setup(page: Page, initialText = '# Учебная база\n\nЛ�
         return ok({ fileId: 'note', revision, editSeq: request?.editSeq, indexState: 'pendingRescan' })
       },
     } } }
-  }, initialText)
+  }, { initial: initialText, autoSave })
   await page.goto('/')
   await expect(page.getByRole('button', { name: 'Учебная база', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Выбрать папку' }).click()
   await expect(page.getByRole('heading', { name: 'Учебная база' })).toBeVisible()
 }
+
+test('closing a vault pauses autosave until cancel or discard', async ({ page }) => {
+  await page.clock.install()
+  await setup(page, undefined, true)
+  await page.evaluate(() => {
+    const browser = window as unknown as MockWindow
+    browser.atlas.finished = true
+  })
+  await page.getByRole('button', { name: 'Правка', exact: true }).click()
+  const source = page.getByRole('textbox', { name: 'Исходник заметки' })
+  const modal = page.getByRole('dialog')
+  const saves = () => page.evaluate(() => (window as unknown as MockWindow).atlas.saves.length)
+  for (const discard of [false, true]) {
+    await source.press('End')
+    await page.keyboard.insertText('Правки перед закрытием')
+    await page.getByRole('button', { name: 'Закрыть базу' }).click()
+    await expect(modal.getByRole('heading', { name: 'Несохранённые вкладки' })).toBeVisible()
+    await page.clock.fastForward(3000)
+    expect(await saves()).toBe(discard ? 1 : 0)
+    await modal.getByRole('button', { name: discard ? 'Отбросить выбранные' : 'Отмена' }).click()
+    await expect(modal).toBeHidden()
+    await page.clock.fastForward(3000)
+    await expect.poll(saves).toBe(1)
+  }
+})
 
 test('T16 asks to close dirty buffers and previews, cancels and retries profile cleanup', async ({ page }) => {
   await setup(page)

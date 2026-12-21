@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
@@ -20,7 +21,7 @@ func codeOf[T any](t *testing.T, res Result[T]) string {
 }
 
 func TestFileOperationBridgeCodes(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	a := New(t.Context(), home, &testDialogs{directory: root}, false)
 	t.Cleanup(func() { Shutdown(a) })
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session
@@ -92,7 +93,7 @@ func TestFileOperationBridgeCodes(t *testing.T) {
 }
 
 func TestRenameRewritesLinksThroughBridge(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	for name, text := range map[string]string{
 		"Источник.md": "[[Цель]]\n[md](Цель.md)\n",
 		"Цель.md":     "# Цель\n",
@@ -150,7 +151,7 @@ func TestRenameRewritesLinksThroughBridge(t *testing.T) {
 }
 
 func TestFileOperationsBridgeCopyPreviewJournalUndo(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	a := New(t.Context(), home, &testDialogs{directory: root}, false)
 	t.Cleanup(func() { Shutdown(a) })
 	session := require(t, a.ChooseVault(ChooseRequest{})).Session

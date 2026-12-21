@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"atlas/internal/index"
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 	"github.com/google/uuid"
 )
 
 func TestT15RecoversDamagedGenerations(t *testing.T) {
-	root, home := fixture(t), t.TempDir()
+	root, home := fixture(t), testutil.TempProfile(t)
 	originals := snapshot(t, root)
 	dialog := &testDialogs{directory: root}
 	a := New(t.Context(), home, dialog, true)

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"atlas/internal/platform"
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 )
 
@@ -89,7 +90,7 @@ func (p *fakeHotkeyPool) item(index int) *fakeHotkey {
 }
 
 func TestHotkeySettingsConflictRollbackDisableAndSwitch(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	writeNotesFile(t, filepath.Join(root, "base.md"), "base\n")
 	a := New(t.Context(), home, &testDialogs{directory: root}, false)
 	pool := &fakeHotkeyPool{}
@@ -236,7 +237,7 @@ func TestHotkeySettingsConflictRollbackDisableAndSwitch(t *testing.T) {
 }
 
 func TestHotkeyActivationConflictKeepsSessionAndShowsStatus(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	writeNotesFile(t, filepath.Join(root, "base.md"), "base\n")
 	a := New(t.Context(), home, &testDialogs{directory: root}, false)
 	firstPool := &fakeHotkeyPool{}
@@ -270,7 +271,7 @@ func TestHotkeyActivationConflictKeepsSessionAndShowsStatus(t *testing.T) {
 }
 
 func TestHotkeyCallbacksPendingSnapshotAndAcknowledge(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	writeNotesFile(t, filepath.Join(root, "base.md"), "base\n")
 	a := New(t.Context(), home, &testDialogs{directory: root}, false)
 	pool := &fakeHotkeyPool{}
