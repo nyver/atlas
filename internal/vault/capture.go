@@ -311,7 +311,7 @@ func (w *Workspace) Capture(ctx context.Context, input CaptureInput, beforeWrite
 		if err := ctx.Err(); err != nil {
 			return Receipt{}, err
 		}
-		receipt, publishErr := w.publishNew(dir, plan.path, []byte(content))
+		receipt, publishErr := w.publishNew(ctx, dir, plan.path, []byte(content))
 		if publishErr != nil {
 			if errors.Is(publishErr, fs.ErrExist) {
 				if input.Destination == CaptureInbox {

@@ -128,7 +128,7 @@ describe('Окно редактора и общая отмена', () => {
     expect(store.text(tab)).toBe('текст')
     expect(mocked.ReplyEditorWindow).toHaveBeenLastCalledWith(expect.objectContaining({
       actionId: 'h1',
-      snapshot: expect.objectContaining({ actionId: 'h1', text: 'текст', editSeq: 1 }),
+      snapshot: expect.objectContaining({ actionId: 'h1', text: 'текст', editSeq: 2 }),
     }))
     await store.receiveEditorWindowEvent({
       topic: 'editorwindow.history', sessionId: 's1', windowId: 'w1', documentId: 'd1', actionId: 'h2', direction: 'redo',
@@ -275,6 +275,37 @@ describe('Окно редактора и общая отмена', () => {
     expect(uniqueDocumentViews(store.tabs)[0]?.key).toBe(tab.key)
   })
 
+  it('отвязывает дочернее окно только при закрытии последней вкладки', async () => {
+    const store = useWorkspace()
+    const first = await bindWindow()
+    store.openAreaWithView(first, { mode: 'edit' })
+    store.closeTab(first)
+    expect(store.editorWindows.w1).toBeDefined()
+    store.closeTab(store.tabs[0]!)
+    expect(mocked.CloseEditorWindow).toHaveBeenCalledWith({ sessionId: 's1', windowId: 'w1' })
+    const reopened = await openTab()
+    await store.receiveEditorWindowEvent({
+      topic: 'editorwindow.change', sessionId: 's1', windowId: 'w1', documentId: 'd1', actionId: 'late',
+      change: { windowId: 'w1', documentId: 'd1', actionId: 'late', editSeq: 0, changes: [{ from: 0, to: 1, text: '' }] },
+    })
+    expect(store.text(reopened)).toBe('текст')
+    expect(reopened.dirty).toBe(false)
+  })
+
+  it('при выборе версии с диска отправляет один согласованный снимок', async () => {
+    const store = useWorkspace()
+    const tab = await bindWindow()
+    store.replaceRange(tab, 0, 0, 'draft')
+    const document = store.documentOf(tab)!
+    document.disk = { ...document.base, revision: 'r2', text: 'disk' }
+    mocked.PushEditorWindowState.mockClear()
+    await store.useDisk(tab, false)
+    expect(mocked.PushEditorWindowState).toHaveBeenCalledTimes(1)
+    expect(mocked.PushEditorWindowState).toHaveBeenCalledWith(expect.objectContaining({
+      snapshot: expect.objectContaining({ text: 'disk', revision: 'r2', dirty: false }),
+    }))
+  })
+
   it('передаёт изменения основного окна в отдельное окно', async () => {
     const store = useWorkspace()
     const tab = await openTab()
@@ -287,6 +318,40 @@ describe('Окно редактора и общая отмена', () => {
     await flush()
     expect(mocked.PushEditorWindowState).toHaveBeenCalledWith(expect.objectContaining({
       windowId: 'w1', documentId: 'd1', snapshot: expect.objectContaining({ text: 'Xтекст' }),
+    }))
+  })
+})
+
+describe('Версии общего документа', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    useWorkspace().active = session()
+  })
+
+  it.each(['main', 'disk', 'replacement'])('отклоняет старые позиции после изменения %s', async origin => {
+    const store = useWorkspace()
+    const tab = await bindWindow()
+    const expected = origin === 'main' ? 'Xтекст' : 'новый'
+    if (origin === 'main') {
+      store.replaceRange(tab, 0, 0, 'X')
+    } else {
+      mocked.RefreshFile.mockResolvedValueOnce({ value: {
+        ...doc(origin === 'disk' ? 'f1' : 'f2', tab.path, expected), revision: 'sha256:' + 'b'.repeat(64),
+      } })
+      await store.checkDisk()
+    }
+    await store.receiveEditorWindowEvent({
+      topic: 'editorwindow.change', sessionId: 's1', windowId: 'w1', documentId: 'd1',
+      change: { windowId: 'w1', documentId: 'd1', actionId: 'old', editSeq: 0, changes: [{ from: 0, to: 1, text: '' }] },
+    })
+    expect(store.text(tab)).toBe(expected)
+    expect(tab.editSeq).toBeGreaterThan(0)
+    expect(mocked.PushEditorWindowState).toHaveBeenCalledWith(expect.objectContaining({
+      snapshot: expect.objectContaining({ text: expected, editSeq: tab.editSeq, dirty: origin === 'main' }),
+    }))
+    expect(mocked.ReplyEditorWindow).toHaveBeenCalledWith(expect.objectContaining({
+      ack: expect.objectContaining({ accepted: false, reason: 'snapshot', editSeq: tab.editSeq }),
     }))
   })
 })

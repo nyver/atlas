@@ -336,7 +336,7 @@ func (w *Workspace) ImportAttachment(ctx context.Context, input AttachmentImport
 					return Receipt{}, err
 				}
 			}
-			info, publishErr := publishVerified(dir, name, input.Data)
+			info, publishErr := publishVerified(ctx, dir, name, input.Data)
 			if publishErr != nil {
 				if errors.Is(publishErr, fs.ErrExist) {
 					continue

@@ -36,6 +36,8 @@ var (
 // credentials, arbitrary paths for writes or full application capabilities.
 
 type Hello struct {
+	EditSeq    uint64 `json:"editSeq"`
+	Dirty      bool   `json:"dirty"`
 	Token      string `json:"token"`
 	WindowID   string `json:"windowId"`
 	SessionID  string `json:"sessionId"`
@@ -107,7 +109,7 @@ type Snapshot struct {
 	ActionID   string `json:"actionId,omitempty"`
 	Revision   string `json:"revision"`
 	EditSeq    uint64 `json:"editSeq"`
-	Dirty      bool   `json:"dirty,omitempty"`
+	Dirty      bool   `json:"dirty"`
 	Text       string `json:"text,omitempty"`
 	Error      string `json:"error,omitempty"`
 }

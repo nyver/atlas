@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { bindings, BridgeError, call, explanation, type app } from '../../bridge'
 import { useWorkspace } from '../workspace/store'
+import { historyWarningMessage } from '../history/warning'
 import { useGit } from '../git/store'
 import {
   addMonth, canEditCell, editableKind, errorDescription, formatGroupLabel, formatTotalLabel, isErrorValue,
@@ -259,6 +260,8 @@ function confirmedSaved(receipt: app.SaveReceipt) {
   releaseCellLock()
   editing.value = undefined
   notice.value = 'Сохранено: ' + saved.path + ' · ' + saved.key
+  const warning = historyWarningMessage(receipt.historyWarning)
+  if (warning) notice.value += ' · ' + warning
   if (receipt.autoCommit) {
     git.observeAutoCommit(props.sessionId, current.operationId, saved.path, receipt.autoCommit, false)
   }

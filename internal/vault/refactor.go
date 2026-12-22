@@ -433,7 +433,7 @@ func (w *Workspace) ApplyPlan(ctx context.Context, plan *RefactorPlan, opts Refa
 			}
 			rolled, rollbackErr := w.rollbackPlanFiles(ctx, plan, &report)
 			report.RolledBack = append(report.RolledBack, rolled...)
-			if createRollbackErr := w.rollbackCreated(ctx, plan); createRollbackErr != nil {
+			if createRollbackErr := w.rollbackCreated(context.WithoutCancel(ctx), plan); createRollbackErr != nil {
 				rollbackErr = errors.Join(rollbackErr, createRollbackErr)
 			} else if plan.Create != nil && !plan.appliedCreate {
 				report.RolledBack = append(report.RolledBack, plan.Create.Path)
@@ -479,7 +479,7 @@ func (w *Workspace) ApplyPlan(ctx context.Context, plan *RefactorPlan, opts Refa
 			failureErr = err
 			break
 		}
-		applied, reason, err := w.applyRefactorFileWithPlan(plan, file, false)
+		applied, reason, err := w.applyRefactorFileWithPlan(ctx, plan, file, false)
 		if reason != "" || err != nil {
 			if reason == "" {
 				reason = reasonForReadError(err)
@@ -514,7 +514,7 @@ func (w *Workspace) ApplyPlan(ctx context.Context, plan *RefactorPlan, opts Refa
 		}
 		rolled, rollbackErr := w.rollbackPlanFiles(ctx, plan, &report)
 		report.RolledBack = append(report.RolledBack, rolled...)
-		if createErr := w.rollbackCreated(ctx, plan); createErr != nil {
+		if createErr := w.rollbackCreated(context.WithoutCancel(ctx), plan); createErr != nil {
 			rollbackErr = errors.Join(rollbackErr, createErr)
 		} else if plan.Create != nil && !plan.appliedCreate {
 			report.RolledBack = append(report.RolledBack, plan.Create.Path)
@@ -533,6 +533,9 @@ func (w *Workspace) ApplyPlan(ctx context.Context, plan *RefactorPlan, opts Refa
 }
 
 func (w *Workspace) rollbackPlanFiles(ctx context.Context, plan *RefactorPlan, report *RefactorReport) ([]string, error) {
+	// Once a write has been published, cancellation must not interrupt its
+	// compensating write. Each file still has to match its recorded revision.
+	ctx = context.WithoutCancel(ctx)
 	order := make([]string, 0, len(plan.applied))
 	for key := range plan.applied {
 		order = append(order, key)
@@ -545,7 +548,7 @@ func (w *Workspace) rollbackPlanFiles(ctx context.Context, plan *RefactorPlan, r
 	var firstErr error
 	for _, key := range order {
 		applied := plan.applied[key]
-		if err := w.rollbackOne(applied); err != nil {
+		if err := w.rollbackOne(ctx, applied); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -572,7 +575,7 @@ func planIndex(plan *RefactorPlan, key string) int {
 	return -1
 }
 
-func (w *Workspace) rollbackOne(applied appliedRefactorFile) error {
+func (w *Workspace) rollbackOne(ctx context.Context, applied appliedRefactorFile) error {
 	read, reason := w.readRefactorFile(applied.path)
 	if reason != "" {
 		return fmt.Errorf("rollback %s: %s", applied.path, reason)
@@ -585,7 +588,7 @@ func (w *Workspace) rollbackOne(applied appliedRefactorFile) error {
 		return err
 	}
 	defer dir.Close()
-	if err := w.replaceVerified(dir, read.node, path.Base(applied.path), read.doc.Revision, applied.beforeRaw, read.meta.ID); err != nil {
+	if err := w.replaceRefactorFile(ctx, dir, read, applied.beforeRaw); err != nil {
 		return err
 	}
 	return nil
@@ -716,7 +719,7 @@ func (w *Workspace) ResumePlan(ctx context.Context, plan *RefactorPlan, fromPath
 			}
 			rolled, rollbackErr := w.rollbackPlanFiles(ctx, plan, &report)
 			report.RolledBack = append(report.RolledBack, rolled...)
-			createErr := w.rollbackCreated(ctx, plan)
+			createErr := w.rollbackCreated(context.WithoutCancel(ctx), plan)
 			report.State = "rolled_back"
 			return report, errors.Join(err, rollbackErr, createErr)
 		}
@@ -729,7 +732,7 @@ func (w *Workspace) ResumePlan(ctx context.Context, plan *RefactorPlan, fromPath
 				}
 				rolled, rollbackErr := w.rollbackPlanFiles(ctx, plan, &report)
 				report.RolledBack = append(report.RolledBack, rolled...)
-				createErr := w.rollbackCreated(ctx, plan)
+				createErr := w.rollbackCreated(context.WithoutCancel(ctx), plan)
 				report.State = "rolled_back"
 				return report, errors.Join(err, rollbackErr, createErr)
 			} else if failure != nil {
@@ -769,7 +772,7 @@ func (w *Workspace) ResumePlan(ctx context.Context, plan *RefactorPlan, fromPath
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		applied, reason, err := w.applyRefactorFileWithPlan(plan, file, true)
+		applied, reason, err := w.applyRefactorFileWithPlan(ctx, plan, file, true)
 		if err != nil {
 			if reason == "" {
 				reason = reasonForReadError(err)
@@ -806,7 +809,7 @@ func (w *Workspace) ResumePlan(ctx context.Context, plan *RefactorPlan, fromPath
 	return report, nil
 }
 
-func (w *Workspace) applyRefactorFileWithPlan(plan *RefactorPlan, file *RefactorFile, allowReplan bool) (*appliedRefactorFile, string, error) {
+func (w *Workspace) applyRefactorFileWithPlan(ctx context.Context, plan *RefactorPlan, file *RefactorFile, allowReplan bool) (*appliedRefactorFile, string, error) {
 	read, reason := w.readRefactorFile(file.Path)
 	if reason != "" {
 		if allowReplan {
@@ -852,7 +855,7 @@ func (w *Workspace) applyRefactorFileWithPlan(plan *RefactorPlan, file *Refactor
 		return nil, reasonForReadError(err), nil
 	}
 	defer dir.Close()
-	if err := w.replaceVerified(dir, read.node, path.Base(file.Path), read.doc.Revision, next, read.meta.ID); err != nil {
+	if err := w.replaceRefactorFile(ctx, dir, read, next); err != nil {
 		reason := "write_error"
 		if errors.Is(err, ErrConflict) {
 			reason = ReasonConflict
@@ -876,7 +879,7 @@ func (w *Workspace) RollbackPlan(ctx context.Context, plan *RefactorPlan) (Refac
 	hadCreate := plan.appliedCreate
 	rolled, err := w.rollbackPlanFiles(ctx, plan, &report)
 	report.RolledBack = rolled
-	if createErr := w.rollbackCreated(ctx, plan); createErr != nil {
+	if createErr := w.rollbackCreated(context.WithoutCancel(ctx), plan); createErr != nil {
 		err = errors.Join(err, createErr)
 	} else if hadCreate && plan.Create != nil {
 		report.RolledBack = append(report.RolledBack, plan.Create.Path)

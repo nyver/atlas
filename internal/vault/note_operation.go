@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"errors"
 	"path"
 
@@ -15,14 +16,14 @@ func noteFingerprint(command string, values ...any) string {
 // publishNew publishes a complete new note and returns the confirmed revision.
 // An interruption after publication keeps the expected path and revision so
 // Operation can reconcile the result without another write.
-func (w *Workspace) publishNew(dir *platform.Directory, relative string, data []byte) (Receipt, error) {
+func (w *Workspace) publishNew(ctx context.Context, dir *platform.Directory, relative string, data []byte) (Receipt, error) {
 	if w.beforePublish != nil {
 		if err := w.beforePublish(relative); err != nil {
 			return Receipt{}, err
 		}
 	}
 	expected := revision(data)
-	info, err := publishVerified(dir, path.Base(relative), data)
+	info, err := publishVerified(ctx, dir, path.Base(relative), data)
 	if err != nil {
 		if errors.Is(err, ErrUncertain) {
 			return Receipt{Path: relative, Revision: expected, Created: true}, ErrUncertain

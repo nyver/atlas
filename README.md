@@ -173,9 +173,9 @@ Run **Оглавление** from the command palette (or insert it from the `/`
 
 ### Local history
 
-**Документ → История** (or **Локальная история** in the command palette) shows snapshots of saved versions for the current note. Snapshots live in the profile outside the vault, independent of Git: `history/manifest.json` stores a versioned manifest keyed by a stable document binding (path and file identity), and `history/blobs/` stores content-addressed bytes. The initial text is saved before the first edit, then every confirmed manual save, autosave and restore adds an event with time and source. Experimental replacements and no-op saves add nothing, and retrying the same operation ID never duplicates an event. Renaming or moving a note updates its binding; replacing the file at an old path starts a new binding instead of inheriting old versions.
+**Документ → История** (or **Локальная история** in the command palette) shows snapshots of saved versions for the current note. Snapshots live in the profile outside the vault, independent of Git: `history/manifest.json` stores a versioned manifest keyed by a stable document binding (path and file identity), and `history/blobs/` stores content-addressed bytes. Atlas records the original text at the first edit. Each confirmed change records its time and source, including manual saves, autosaves, restores, Bases property edits, refactoring, link rewrites and compensating writes during rollback. Previews and no-op saves add nothing. Retrying the same operation ID never duplicates an event. Renaming or moving a note updates its binding. A different file at the same path starts a new binding.
 
-Each note keeps up to 100 events, and the whole profile history is limited to 256 MiB. Older events are evicted first, and blobs that no event references are removed. If snapshot recording fails, the document save still succeeds and is reported separately with an incomplete-history warning and **Повторить запись версии**; the retry stores the version without writing the note again. A damaged manifest or snapshot is reported without overwriting the note; **Очистить историю** removes only this profile's snapshots after a separate confirmation and leaves vault files and Git untouched. **Забыть базу** previews the snapshot count and size and removes them with the profile.
+Each note keeps up to 100 events, and the whole profile history is limited to 256 MiB. Older events are evicted first, and blobs that no event references are removed. If snapshot recording fails, the document save still succeeds and is reported separately with an incomplete-history warning and **Повторить запись версии**; the retry checks the file identity and revision before storing the snapshot without rewriting the note. Atlas can repair empty events and duplicate paths in a version 1 manifest when the file identity determines a unique match. It keeps the original as `history/manifest.json.damaged-<id>` before applying a repair. Ambiguous or unsupported damage is reported and left untouched. **Очистить историю** removes only this profile's snapshots after a separate confirmation and leaves vault files and Git untouched. **Забыть базу** previews the snapshot count and size and removes them with the profile.
 
 Select a version to compare it with the current text. **Восстановить эту версию** asks for confirmation, rejects unsaved buffers or a stale revision/current text, and publishes the selected text as a new ordinary save through the same revision checks, index update and Git rules; the replaced version remains in history and the new restore event is recorded. Example: edit A to B manually, let autosave store C, rename the note, reopen the vault, compare A with C and restore A, then `Ctrl+Z` in the editor is not required — the restore is a separate confirmed save visible in history.
 
@@ -383,6 +383,14 @@ $env:ATLAS_TEST_JAVA = (Resolve-Path .\build\bin\renderers\java\bin\java.exe).Pa
 $env:ATLAS_TEST_PLANTUML = (Resolve-Path .\build\bin\renderers\plantuml.jar).Path
 go vet ./...
 go test ./...
+```
+
+To test the editor bridge in a real WebView2 window on Windows, run the following in an interactive session. The child process receives a synthetic document and exits after confirming the initial version and a subsequent snapshot.
+
+```powershell
+wails build -o Atlas-regression.exe
+$env:ATLAS_TEST_DESKTOP = (Resolve-Path .\build\bin\Atlas-regression.exe).Path
+go test ./internal/editorwindow -run '^TestDesktopEditorSnapshot$' -count=1 -v
 ```
 
 Run the frontend checks and browser tests with the following commands.

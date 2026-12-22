@@ -19,14 +19,14 @@ func TestPublishInitialContentAndExistingObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := readDisk(t, w, node)
-	if _, err := publishVerified(root, "Запись.md", []byte("replacement")); !errors.Is(err, fs.ErrExist) {
+	if _, err := publishVerified(t.Context(), root, "Запись.md", []byte("replacement")); !errors.Is(err, fs.ErrExist) {
 		root.Close()
 		t.Fatalf("occupied name accepted: %v", err)
 	}
 	if readDisk(t, w, node) != before {
 		t.Fatal("occupied name was overwritten")
 	}
-	if _, err := publishVerified(root, "Новая.md", []byte("готовый текст")); err != nil {
+	if _, err := publishVerified(t.Context(), root, "Новая.md", []byte("готовый текст")); err != nil {
 		root.Close()
 		t.Fatalf("initial publish failed: %v", err)
 	}
@@ -170,5 +170,33 @@ func TestEnsureDirectoryPartialFailureCancellationAndRetry(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(w.RootPath, "Journal", "2027", "01")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("cancellation continued creating directories: %v", err)
+	}
+}
+
+func TestCancelNewNoteAtPublication(t *testing.T) {
+	w, _ := workspace(t, "A")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w.beforePublish = func(string) error { cancel(); return nil }
+	_, err := w.Create(ctx, CreateInput{ParentID: w.RootID, Name: "cancelled.md", OperationID: uuid.NewString()}, false)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(w.RootPath, "cancelled.md")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("unexpected publication: %v", err)
+	}
+	if matches, err := filepath.Glob(filepath.Join(w.RootPath, tempPrefix+"*")); err != nil || len(matches) != 0 {
+		t.Fatal(matches, err)
+	}
+}
+
+func TestRestoreGitVersionPublishesExactCopy(t *testing.T) {
+	w, original := workspace(t, "original")
+	copy, err := w.RestoreVersion(t.Context(), original.Path, []byte("old\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copy.Path == original.Path || readDisk(t, w, copy) != "old\r\n" || readDisk(t, w, original) != "original" {
+		t.Fatal("restore changed source or bytes")
 	}
 }

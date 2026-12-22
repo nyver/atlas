@@ -3,9 +3,7 @@ package vault
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
-	"io/fs"
 	"path"
 	"reflect"
 	"regexp"
@@ -16,7 +14,6 @@ import (
 
 	"atlas/internal/bases"
 	documents "atlas/internal/document"
-	"github.com/google/uuid"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -132,50 +129,7 @@ func (w *Workspace) saveProperty(ctx context.Context, input PropertySaveInput) (
 	if err != nil {
 		return Receipt{}, err
 	}
-	if len(encodedBytes) > MaxText {
-		return Receipt{}, ErrExceeded
-	}
-	afterRevision := revision(encodedBytes)
-	stem := tempPrefix + uuid.NewString()
-	record := Recovery{ID: input.OperationID, Path: node.Path, ParentID: dir.Info.ID,
-		Before: doc.Revision, After: afterRevision, Stage: stem + ".tmp", Backup: stem + ".bak"}
-	if err := w.writeRecovery(record); err != nil {
-		return Receipt{}, err
-	}
-	w.phase("journal")
-	if err := stageFile(dir, record.Stage, encodedBytes); err != nil {
-		w.finishRecovery(dir, record)
-		return Receipt{}, err
-	}
-	w.phase("stage")
-	current, now, err := boundedRead(dir, name, MaxText)
-	if err != nil || now.ID != meta.ID || revision(current) != doc.Revision || now.Links != 1 {
-		w.finishRecovery(dir, record)
-		return Receipt{}, ErrConflict
-	}
-	if err := ctx.Err(); err != nil {
-		w.finishRecovery(dir, record)
-		return Receipt{}, err
-	}
-	replaceErr := w.replace(dir, name, record.Stage, record.Backup)
-	w.phase("replace")
-	final, actual, readErr := boundedRead(dir, name, MaxText)
-	prior, _, backupErr := boundedRead(dir, record.Backup, MaxText)
-	switch {
-	case readErr == nil && backupErr == nil && revision(final) == record.After && revision(prior) == record.Before:
-		node.identity = actual.ID
-		w.nodes[node.ID] = node
-		w.phase("cleanup")
-		w.finishRecovery(dir, record)
-		return Receipt{FileID: node.ID, Path: node.Path, Revision: record.After, IndexState: "pendingRescan"}, nil
-	case replaceErr != nil && readErr == nil && revision(final) == record.Before && errors.Is(backupErr, fs.ErrNotExist):
-		w.finishRecovery(dir, record)
-		return Receipt{}, replaceErr
-	default:
-		// Preserve path/revision so Operation/GetOperation can reconcile a
-		// confirmed replacement after a lost response without writing twice.
-		return Receipt{FileID: node.ID, Path: node.Path, Revision: record.After, IndexState: "pendingRescan"}, ErrUncertain
-	}
+	return w.publishReplacement(ctx, dir, node, raw, encodedBytes, replacement{operationID: input.OperationID, source: "property", reportPath: true})
 }
 
 func encodeTypedProperty(kind, value string) (string, error) {

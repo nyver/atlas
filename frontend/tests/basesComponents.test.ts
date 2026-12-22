@@ -165,6 +165,22 @@ describe('BasesView cell editing and safety', () => {
     wrapper.unmount()
   })
 
+  it('reports a history failure without inviting a second cell write', async () => {
+    mocked.SaveBasesCell.mockResolvedValueOnce(ok({
+      fileId: 'file-1', revision: 'rev-2', historyWarning: { message: 'Не удалось записать историю' },
+    }))
+    const wrapper = await mountView()
+    await wrapper.find('[data-row-path="Systems/FCD/data-loader.md"][data-col="rps"]').trigger('click')
+    const dialog = wrapper.find('.bases-cell-editor')
+    await dialog.find('input').setValue('42000')
+    await dialog.findAll('button').find(button => button.text() === 'Сохранить')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.bases-cell-editor').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Не удалось записать историю')
+    expect(mocked.SaveBasesCell).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
   it('saves one cell with revision, shows success and refreshes the view generation', async () => {
     const wrapper = await mountView()
     await wrapper.find('[data-row-path="Systems/FCD/data-loader.md"][data-col="rps"]').trigger('click')

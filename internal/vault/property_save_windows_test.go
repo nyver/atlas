@@ -9,12 +9,13 @@ import (
 	"testing"
 
 	"atlas/internal/platform"
+	"atlas/internal/testutil"
 	"github.com/google/uuid"
 )
 
 func propertyWorkspace(t *testing.T, name string, raw []byte) (*Workspace, Node) {
 	t.Helper()
-	root, home := t.TempDir(), t.TempDir()
+	root, home := t.TempDir(), testutil.TempProfile(t)
 	filename := filepath.Join(root, filepath.FromSlash(name))
 	if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
 		t.Fatal(err)

@@ -3509,6 +3509,7 @@ export namespace app {
 		}
 	}
 	export class OpenEditorWindowRequest {
+	    dirty: boolean;
 	    sessionId: string;
 	    fileId: string;
 	    revision: string;
@@ -3526,6 +3527,7 @@ export namespace app {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.dirty = source["dirty"];
 	        this.sessionId = source["sessionId"];
 	        this.fileId = source["fileId"];
 	        this.revision = source["revision"];
@@ -6403,8 +6405,7 @@ export namespace app {
 	    path?: string;
 	    created?: boolean;
 	    attachment?: vault.Attachment;
-	    // Go type: vault
-	    historyWarning?: any;
+	    historyWarning?: vault.HistoryWarning;
 	    autoCommit?: AutoCommitStatus;
 	
 	    static createFrom(source: any = {}) {
@@ -6420,7 +6421,7 @@ export namespace app {
 	        this.path = source["path"];
 	        this.created = source["created"];
 	        this.attachment = this.convertValues(source["attachment"], vault.Attachment);
-	        this.historyWarning = this.convertValues(source["historyWarning"], null);
+	        this.historyWarning = this.convertValues(source["historyWarning"], vault.HistoryWarning);
 	        this.autoCommit = this.convertValues(source["autoCommit"], AutoCommitStatus);
 	    }
 	
@@ -11010,6 +11011,7 @@ export namespace editorwindow {
 	}
 	
 	export class EditorInfo {
+	    dirty: boolean;
 	    windowId: string;
 	    sessionId: string;
 	    documentId: string;
@@ -11032,6 +11034,7 @@ export namespace editorwindow {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.dirty = source["dirty"];
 	        this.windowId = source["windowId"];
 	        this.sessionId = source["sessionId"];
 	        this.documentId = source["documentId"];
@@ -11312,7 +11315,7 @@ export namespace editorwindow {
 	    actionId?: string;
 	    revision: string;
 	    editSeq: number;
-	    dirty?: boolean;
+	    dirty: boolean;
 	    text?: string;
 	    error?: string;
 	
@@ -13440,6 +13443,22 @@ export namespace vault {
 		    }
 		    return a;
 		}
+	}
+	export class HistoryWarning {
+	    code: string;
+	    message: string;
+	    retryable: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new HistoryWarning(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.retryable = source["retryable"];
+	    }
 	}
 	export class JournalEntry {
 	    id: string;

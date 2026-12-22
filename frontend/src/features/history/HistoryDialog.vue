@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useWorkspace } from '../workspace/store'
+import { historyWarningMessage } from './warning'
 import { useHistory } from './store'
 import CommitDiff from '../git/CommitDiff.vue'
 
@@ -23,6 +24,8 @@ const sourceLabels: Record<string, string> = {
   manual: 'Сохранение',
   auto: 'Автосохранение',
   restore: 'Восстановление',
+  property: 'Изменение свойства',
+  refactor: 'Рефакторинг',
   retry: 'Повтор записи версии',
 }
 
@@ -93,9 +96,9 @@ async function restore() {
     if (history.selectedEventId) await history.compare(history.selectedEventId)
     return
   }
-  const warning = (receipt as unknown as { historyWarning?: { message?: string } }).historyWarning
-  if (warning?.message) {
-    workspace.historyWarning = { fileId: receipt.fileId, path: tab.path, message: warning.message }
+  const message = historyWarningMessage(receipt.historyWarning)
+  if (message) {
+    workspace.historyWarning = { fileId: receipt.fileId, path: tab.path, message }
   } else if (workspace.historyWarning && workspace.historyWarning.path.toLowerCase() === tab.path.toLowerCase()) {
     workspace.historyWarning = undefined
   }

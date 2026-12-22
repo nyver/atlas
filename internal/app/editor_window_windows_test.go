@@ -86,7 +86,7 @@ func TestEditorWindowBridgeRelayValidationAndClose(t *testing.T) {
 		info.Path != doc.Path || info.FileID != doc.FileID || info.Revision != doc.Revision {
 		t.Fatalf("unexpected window info: %+v", info)
 	}
-	if hello.Token == "" || hello.WindowID != info.WindowID || hello.DocumentID != info.DocumentID ||
+	if hello.EditSeq != 7 || !hello.Dirty || hello.Token == "" || hello.WindowID != info.WindowID || hello.DocumentID != info.DocumentID ||
 		hello.SessionID != first.SessionID || hello.Text != "изменённый буфер" || hello.Path != doc.Path {
 		t.Fatalf("unexpected hello binding: %+v", hello)
 	}

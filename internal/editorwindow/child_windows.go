@@ -38,7 +38,7 @@ func (h *MemoryHandler) Attach(hello Hello) error {
 	h.hello = hello
 	h.text = hello.Text
 	h.revision = hello.Revision
-	h.editSeq = 0
+	h.editSeq = hello.EditSeq
 	return nil
 }
 
@@ -64,7 +64,7 @@ func (h *MemoryHandler) Snapshot(request SnapshotRequest) Snapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return Snapshot{WindowID: h.hello.WindowID, DocumentID: h.hello.DocumentID, Revision: h.revision,
-		EditSeq: h.editSeq, Text: h.text}
+		EditSeq: h.editSeq, Dirty: h.hello.Dirty || h.editSeq != h.hello.EditSeq, Text: h.text}
 }
 
 func isPipe(file *os.File) bool {

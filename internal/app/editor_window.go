@@ -23,6 +23,7 @@ type editorWindowEntry struct {
 }
 
 type OpenEditorWindowRequest struct {
+	Dirty bool `json:"dirty"`
 	SessionRef
 	FileID    string `json:"fileId"`
 	Revision  string `json:"revision"`
@@ -143,7 +144,7 @@ func (a *App) OpenEditorWindow(req OpenEditorWindowRequest) Result[EditorWindowI
 		hello := editorwindow.Hello{
 			Token: token, WindowID: windowID, SessionID: s.id, DocumentID: documentID,
 			FileID: doc.FileID, Path: doc.Path, Title: editorWindowTitle(doc.Path),
-			Revision: req.Revision, ReadOnly: doc.ReadOnly, Text: req.Text,
+			Revision: req.Revision, ReadOnly: doc.ReadOnly, Text: req.Text, EditSeq: req.EditSeq, Dirty: req.Dirty || req.Text != doc.Text,
 			X: x, Y: y, Width: width, Height: height, Maximized: req.Maximized,
 		}
 		start := a.startEditorWindow

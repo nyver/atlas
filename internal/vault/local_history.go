@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
-	"atlas/internal/platform"
 	"github.com/google/uuid"
 )
 
@@ -100,6 +100,7 @@ type historyPending struct {
 	DocumentID     string        `json:"documentId,omitempty"`
 	Path           string        `json:"path"`
 	BeforeIdentity string        `json:"beforeIdentity,omitempty"`
+	AfterIdentity  string        `json:"afterIdentity,omitempty"`
 	BeforeRevision string        `json:"beforeRevision"`
 	AfterRevision  string        `json:"afterRevision"`
 	Source         string        `json:"source"`
@@ -120,7 +121,7 @@ func validHistoryHash(value string) bool {
 
 func historySource(value string) string {
 	switch value {
-	case "auto", "restore", "retry":
+	case "auto", "restore", "retry", "property", "refactor":
 		return value
 	case "initial":
 		return "initial"
@@ -150,18 +151,22 @@ func (w *Workspace) readHistoryManifest() (historyManifest, error) {
 	if err != nil {
 		return historyManifest{}, errors.Join(ErrHistoryDamaged, err)
 	}
-	if file.Version != historyVersion {
-		return historyManifest{}, ErrHistoryDamaged
+	if err := validateHistoryManifest(file); err != nil {
+		return w.repairHistoryManifest(file)
 	}
-	if file.Docs == nil {
-		file.Docs = []HistoryDocument{}
+	return file, nil
+}
+
+func validateHistoryManifest(file historyManifest) error {
+	if file.Version != historyVersion {
+		return ErrHistoryDamaged
 	}
 	seenDocs := map[string]bool{}
 	seenPaths := map[string]bool{}
 	for index := range file.Docs {
 		doc := &file.Docs[index]
 		if !validID(doc.ID) || seenDocs[doc.ID] || !IndexPathAllowed(doc.Path) || seenPaths[strings.ToLower(doc.Path)] {
-			return historyManifest{}, ErrHistoryDamaged
+			return ErrHistoryDamaged
 		}
 		seenDocs[doc.ID] = true
 		seenPaths[strings.ToLower(doc.Path)] = true
@@ -169,24 +174,24 @@ func (w *Workspace) readHistoryManifest() (historyManifest, error) {
 			doc.Events = []HistoryEvent{}
 		}
 		if len(doc.Events) > HistoryMaxEvents {
-			return historyManifest{}, ErrHistoryDamaged
+			return ErrHistoryDamaged
 		}
 		seenEvents := map[string]bool{}
 		for _, event := range doc.Events {
 			if !validID(event.ID) || seenEvents[event.ID] || event.At.IsZero() || event.Source == "" ||
 				!validRevision(event.Revision) || !validHistoryHash(event.Blob) || event.Blob != event.Revision ||
 				event.Size < 0 || event.Size > HistoryMaxBlobSize {
-				return historyManifest{}, ErrHistoryDamaged
+				return ErrHistoryDamaged
 			}
 			seenEvents[event.ID] = true
 		}
 		for _, gap := range doc.Gaps {
 			if gap.At.IsZero() || gap.Reason == "" {
-				return historyManifest{}, ErrHistoryDamaged
+				return ErrHistoryDamaged
 			}
 		}
 	}
-	return file, nil
+	return nil
 }
 
 func (w *Workspace) writeHistoryManifest(file historyManifest) error {
@@ -197,6 +202,9 @@ func (w *Workspace) writeHistoryManifest(file historyManifest) error {
 	slices.SortFunc(file.Docs, func(a, b HistoryDocument) int {
 		return strings.Compare(strings.ToLower(a.Path), strings.ToLower(b.Path))
 	})
+	if err := validateHistoryManifest(file); err != nil {
+		return err
+	}
 	return WriteJSON(historyManifestName(w), file)
 }
 
@@ -312,7 +320,7 @@ func (w *Workspace) trimHistory(file *historyManifest) {
 	}
 	kept := file.Docs[:0]
 	for _, doc := range file.Docs {
-		if len(doc.Events) > 0 {
+		if len(doc.Events) > 0 || len(doc.Gaps) > 0 {
 			kept = append(kept, doc)
 		}
 	}
@@ -331,7 +339,7 @@ func (w *Workspace) readHistoryPending(id string) (historyPending, error) {
 	if err := ReadJSON(w.historyPendingPath(id), &pending); err != nil {
 		return historyPending{}, err
 	}
-	if pending.Version != historyVersion || pending.ID != id || !validID(pending.OperationID) ||
+	if !validID(pending.DocumentID) || pending.Event.Revision != pending.AfterRevision || pending.Version != historyVersion || pending.ID != id || !validID(pending.OperationID) ||
 		!IndexPathAllowed(pending.Path) || !validRevision(pending.BeforeRevision) ||
 		!validRevision(pending.AfterRevision) || pending.At.IsZero() ||
 		!validID(pending.Event.ID) || !validRevision(pending.Event.Revision) ||
@@ -370,43 +378,25 @@ func (w *Workspace) historyPendingList() []historyPending {
 // prepareHistory snapshots both sides of a confirmed write outside the vault
 // directory. It does not publish the manifest until the document replacement
 // is confirmed.
-func (w *Workspace) prepareHistory(relative, beforeIdentity string, beforeRaw, afterRaw []byte,
+func (w *Workspace) prepareHistory(relative, beforeIdentity, afterIdentity string, beforeRaw, afterRaw []byte,
 	beforeRevision, afterRevision, operationID, source string) (historyPending, *HistoryWarning) {
 	w.historyMu.Lock()
 	defer w.historyMu.Unlock()
-	pending, warning := w.prepareHistoryLocked(relative, beforeIdentity, beforeRaw, afterRaw,
-		beforeRevision, afterRevision, operationID, source)
-	if warning != nil {
-		w.recordHistoryFailureLocked(relative, operationID, source, afterRevision, warning.Message, &pending)
-	}
-	return pending, warning
-}
-
-func (w *Workspace) prepareHistoryLocked(relative, beforeIdentity string, beforeRaw, afterRaw []byte,
-	beforeRevision, afterRevision, operationID, source string) (historyPending, *HistoryWarning) {
-	warn := func(err error) *HistoryWarning {
-		return &HistoryWarning{Code: "HISTORY_INCOMPLETE", Message: "Документ сохранён, но версия не попала в локальную историю: " + err.Error() + ". Повторите запись версии.", Retryable: true}
-	}
-	if !validID(operationID) {
-		return historyPending{}, warn(ErrOperation)
-	}
-	if err := w.historyPhase("prepare"); err != nil {
-		return historyPending{}, warn(err)
-	}
-	file, err := w.readHistoryManifest()
-	if err != nil {
-		return historyPending{}, warn(err)
-	}
 	now := time.Now().UTC()
 	pending := historyPending{Version: historyVersion, ID: uuid.NewString(), OperationID: operationID,
-		Path: relative, BeforeIdentity: beforeIdentity, BeforeRevision: beforeRevision,
-		AfterRevision: afterRevision, Source: historySource(source), At: now,
-		Raw: append([]byte(nil), beforeRaw...), AfterRaw: append([]byte(nil), afterRaw...)}
+		Path: relative, BeforeIdentity: beforeIdentity, AfterIdentity: afterIdentity, BeforeRevision: beforeRevision,
+		AfterRevision: afterRevision, Source: historySource(source), At: now, Raw: beforeRaw, AfterRaw: afterRaw}
+	pending.Event = HistoryEvent{ID: uuid.NewString(), OperationID: operationID, At: now, Source: pending.Source,
+		Revision: afterRevision, Blob: afterRevision, Size: int64(len(afterRaw))}
+	file, err := w.readHistoryManifest()
+	if err != nil {
+		return pending, historyFailure(err)
+	}
 	// Resolve a stable document binding. A file at an old path with another
 	// identity is a new document and does not inherit the old history.
 	for index := range file.Docs {
 		doc := &file.Docs[index]
-		if strings.EqualFold(doc.Path, relative) && (doc.Identity == "" || doc.Identity == beforeIdentity) {
+		if strings.EqualFold(doc.Path, relative) && doc.Identity == beforeIdentity {
 			pending.DocumentID = doc.ID
 			break
 		}
@@ -421,23 +411,32 @@ func (w *Workspace) prepareHistoryLocked(relative, beforeIdentity string, before
 	}
 	if pending.DocumentID == "" {
 		pending.DocumentID = uuid.NewString()
-		initialBlob, size, err := w.storeHistoryBlobLocked(beforeRaw)
-		if err != nil {
-			return pending, warn(err)
-		}
 		pending.Initial = &HistoryEvent{ID: uuid.NewString(), OperationID: operationID + "-initial",
-			At: now, Source: "initial", Revision: beforeRevision, Blob: initialBlob, Size: size}
+			At: now, Source: "initial", Revision: beforeRevision, Blob: beforeRevision, Size: int64(len(beforeRaw))}
 	}
-	blob, size, err := w.storeHistoryBlobLocked(afterRaw)
-	if err != nil {
-		return pending, warn(err)
+	if err := w.historyPhase("prepare"); err != nil {
+		return pending, historyFailure(err)
 	}
-	pending.Event = HistoryEvent{ID: uuid.NewString(), OperationID: operationID, At: now,
-		Source: pending.Source, Revision: afterRevision, Blob: blob, Size: size}
+	if err := w.storePendingBlobs(pending); err != nil {
+		return pending, historyFailure(err)
+	}
 	if err := WriteJSON(w.historyPendingPath(pending.ID), pending); err != nil {
-		return pending, warn(err)
+		return pending, historyFailure(err)
 	}
 	return pending, nil
+}
+
+func (w *Workspace) storePendingBlobs(pending historyPending) error {
+	if pending.Initial != nil {
+		if err := w.writeHistoryBlob(pending.Initial.Blob, pending.Raw); err != nil {
+			return err
+		}
+	}
+	return w.writeHistoryBlob(pending.Event.Blob, pending.AfterRaw)
+}
+
+func historyFailure(err error) *HistoryWarning {
+	return &HistoryWarning{Code: "HISTORY_INCOMPLETE", Message: "Документ сохранён, но версия не попала в локальную историю: " + err.Error() + ". Повторите запись версии.", Retryable: true}
 }
 
 func (w *Workspace) storeHistoryBlobLocked(raw []byte) (string, int64, error) {
@@ -451,14 +450,21 @@ func (w *Workspace) storeHistoryBlobLocked(raw []byte) (string, int64, error) {
 	return blob, int64(len(raw)), nil
 }
 
-func (w *Workspace) publishHistory(pending historyPending, afterIdentity string) *HistoryWarning {
+// A failed preparation must never publish an event, even when its ID exists.
+// Record a retry only after the actual replacement has been verified.
+func (w *Workspace) commitHistory(pending historyPending, warning *HistoryWarning) *HistoryWarning {
 	w.historyMu.Lock()
 	defer w.historyMu.Unlock()
-	if err := w.publishHistoryLocked(pending, afterIdentity); err != nil {
-		warning := HistoryWarning{Code: "HISTORY_INCOMPLETE",
-			Message: "Документ сохранён, но версия не попала в локальную историю: " + err.Error() + ". Повторите запись версии.", Retryable: true}
-		w.recordHistoryFailureLocked(pending.Path, pending.OperationID, pending.Source, pending.AfterRevision, warning.Message, &pending)
-		return &warning
+	if warning == nil {
+		if err := w.publishHistoryLocked(pending, pending.AfterIdentity); err != nil {
+			warning = historyFailure(err)
+		}
+	}
+	if warning != nil {
+		if pending.DocumentID != "" {
+			w.recordHistoryFailureLocked(pending, warning.Message)
+		}
+		return warning
 	}
 	delete(w.historyFailed, strings.ToLower(pending.Path))
 	return nil
@@ -543,38 +549,25 @@ func (w *Workspace) abortHistory(pending historyPending) {
 	}
 }
 
-func (w *Workspace) recordHistoryFailureLocked(relative, operationID, source, revision, message string, pending *historyPending) {
-	if pending != nil && pending.ID != "" {
-		if w.historyFailed == nil {
-			w.historyFailed = make(map[string]historyPending)
-		}
-		w.historyFailed[strings.ToLower(relative)] = *pending
+func (w *Workspace) recordHistoryFailureLocked(pending historyPending, message string) {
+	if w.historyFailed == nil {
+		w.historyFailed = make(map[string]historyPending)
 	}
+	w.historyFailed[strings.ToLower(pending.Path)] = pending
 	file, err := w.readHistoryManifest()
 	if err != nil {
 		return
 	}
-	docID := ""
-	if pending != nil {
-		docID = pending.DocumentID
-	}
-	index := -1
-	for i := range file.Docs {
-		if (docID != "" && file.Docs[i].ID == docID) || strings.EqualFold(file.Docs[i].Path, relative) {
-			index = i
-			break
-		}
-	}
+	index := slices.IndexFunc(file.Docs, func(doc HistoryDocument) bool { return doc.ID == pending.DocumentID })
 	if index < 0 {
-		if docID == "" {
-			docID = uuid.NewString()
-		}
-		file.Docs = append(file.Docs, HistoryDocument{ID: docID, Path: relative, Events: []HistoryEvent{}})
+		file.Docs = slices.DeleteFunc(file.Docs, func(doc HistoryDocument) bool { return strings.EqualFold(doc.Path, pending.Path) })
+		file.Docs = append(file.Docs, HistoryDocument{ID: pending.DocumentID, Path: pending.Path, Events: []HistoryEvent{}})
 		index = len(file.Docs) - 1
 	}
 	doc := &file.Docs[index]
-	gap := HistoryGap{OperationID: operationID, At: time.Now().UTC(), Source: historySource(source),
-		Revision: revision, Reason: message}
+	doc.Identity = pending.AfterIdentity
+	doc.Revision = pending.AfterRevision
+	gap := HistoryGap{OperationID: pending.OperationID, At: pending.At, Source: pending.Source, Revision: pending.AfterRevision, Reason: message}
 	if len(doc.Gaps) >= 20 {
 		doc.Gaps = append([]HistoryGap(nil), doc.Gaps[len(doc.Gaps)-19:]...)
 	}
@@ -591,15 +584,6 @@ func (w *Workspace) reconcileHistoryLocked() {
 	w.reconciledHistory = true
 	pendingList := w.historyPendingList()
 	for _, pending := range pendingList {
-		if pending.Raw != nil {
-			// Keep in-memory pending data for retry.
-			if w.historyFailed == nil {
-				w.historyFailed = make(map[string]historyPending)
-			}
-			if _, exists := w.historyFailed[strings.ToLower(pending.Path)]; !exists {
-				// The file has no raw bytes; retry reads the on-disk revision.
-			}
-		}
 		dir, err := w.directory(path.Dir(pending.Path))
 		if err != nil {
 			continue
@@ -609,7 +593,7 @@ func (w *Workspace) reconcileHistoryLocked() {
 		if readErr != nil {
 			continue
 		}
-		if revision(raw) == pending.AfterRevision {
+		if revision(raw) == pending.AfterRevision && pending.AfterIdentity == meta.ID {
 			if err := w.publishHistoryLocked(pending, meta.ID); err != nil {
 				continue
 			}
@@ -627,11 +611,8 @@ func (w *Workspace) resolveHistoryDocumentLocked(file *historyManifest, node Nod
 	for index := range file.Docs {
 		doc := &file.Docs[index]
 		if strings.EqualFold(doc.Path, node.Path) {
-			if doc.Identity == "" || doc.Identity == node.identity {
+			if doc.Identity == node.identity {
 				doc.Path = node.Path
-				if doc.Identity == "" {
-					doc.Identity = node.identity
-				}
 				return doc, true
 			}
 			// Same path, different identity: this file cannot use old history.
@@ -657,10 +638,9 @@ func (w *Workspace) buildHistoryViewLocked(file historyManifest, node Node) Hist
 		UsageBytes: historyTotalBytes(file)}
 	doc, ok := w.resolveHistoryDocumentLocked(&file, node)
 	if !ok {
-		if failed, present := w.historyFailed[strings.ToLower(node.Path)]; present {
+		if failed, present := w.historyFailed[strings.ToLower(node.Path)]; present && failed.AfterIdentity == node.identity {
 			view.Incomplete = true
 			view.Warning = "Последняя версия не записана в локальную историю. Повторите запись версии."
-			_ = failed
 		}
 		return view
 	}
@@ -679,7 +659,8 @@ func (w *Workspace) buildHistoryViewLocked(file historyManifest, node Node) Hist
 		return 1
 	})
 	view.Events = events
-	_, failed := w.historyFailed[strings.ToLower(node.Path)]
+	pending, present := w.historyFailed[strings.ToLower(node.Path)]
+	failed := present && pending.AfterIdentity == node.identity
 	view.Incomplete = len(doc.Gaps) > 0 || failed
 	view.Warning = historyWarningText(doc, failed)
 	return view
@@ -852,36 +833,27 @@ func (w *Workspace) HistoryRetry(fileID string) (HistoryView, error) {
 	}
 	failed, hasFailed := w.historyFailed[strings.ToLower(node.Path)]
 	if hasFailed {
-		if len(failed.Raw) > 0 {
-			if _, _, err := w.storeHistoryBlobLocked(failed.Raw); err != nil {
-				return w.buildHistoryViewLocked(file, node), err
-			}
+		dir, err := w.directory(path.Dir(node.Path))
+		if err != nil {
+			return HistoryView{}, err
 		}
-		if len(failed.AfterRaw) > 0 {
-			if _, _, err := w.storeHistoryBlobLocked(failed.AfterRaw); err != nil {
-				return w.buildHistoryViewLocked(file, node), err
-			}
+		raw, meta, err := boundedRead(dir, path.Base(node.Path), MaxText)
+		dir.Close()
+		if err != nil {
+			return HistoryView{}, err
 		}
-		identity := node.identity
-		if dir, dirErr := w.directory(path.Dir(node.Path)); dirErr == nil {
-			if _, meta, statErr := boundedRead(dir, path.Base(node.Path), MaxText); statErr == nil {
-				identity = meta.ID
-			}
-			dir.Close()
+		if meta.ID != failed.AfterIdentity || node.identity != meta.ID || revision(raw) != failed.AfterRevision {
+			return HistoryView{}, ErrHistoryStale
 		}
-		if publishErr := w.publishHistoryLocked(failed, identity); publishErr != nil {
+		if err := w.storePendingBlobs(failed); err != nil {
+			return w.buildHistoryViewLocked(file, node), err
+		}
+		if publishErr := w.publishHistoryLocked(failed, meta.ID); publishErr != nil {
 			return w.buildHistoryViewLocked(file, node), publishErr
 		}
 		delete(w.historyFailed, strings.ToLower(node.Path))
-		// Clear matching gap if any remains.
 		if file, err = w.readHistoryManifest(); err != nil {
 			return HistoryView{}, err
-		}
-		if doc, ok := w.resolveHistoryDocumentLocked(&file, node); ok && len(doc.Gaps) > 0 {
-			doc.Gaps = slices.DeleteFunc(doc.Gaps, func(gap HistoryGap) bool { return gap.OperationID == failed.OperationID })
-			if err := w.writeHistoryManifest(file); err != nil {
-				return HistoryView{}, err
-			}
 		}
 		return w.buildHistoryViewLocked(file, node), nil
 	}
@@ -901,6 +873,9 @@ func (w *Workspace) HistoryRetry(fileID string) (HistoryView, error) {
 		return HistoryView{}, err
 	}
 	rev := revision(raw)
+	if meta.ID != node.identity || rev != doc.Revision {
+		return HistoryView{}, ErrHistoryStale
+	}
 	exists := slices.ContainsFunc(doc.Events, func(event HistoryEvent) bool { return event.Revision == rev })
 	if !exists {
 		blob, size, err := w.storeHistoryBlobLocked(raw)
@@ -921,16 +896,37 @@ func (w *Workspace) HistoryRetry(fileID string) (HistoryView, error) {
 	return w.buildHistoryViewLocked(file, node), nil
 }
 
+// NTFS can report a non-empty directory briefly while removed children
+// are still pending deletion. Never retry permission or sharing errors.
+func removeHistoryTree(root string, remove func(string) error) error {
+	for attempt := 0; ; attempt++ {
+		err := remove(root)
+		if !errors.Is(err, syscall.ERROR_DIR_NOT_EMPTY) || attempt >= 5 {
+			return err
+		}
+		time.Sleep((10 * time.Millisecond) << attempt)
+	}
+}
+
 func (w *Workspace) HistoryClear() error {
 	w.historyMu.Lock()
 	defer w.historyMu.Unlock()
 	root := historyDir(w)
-	if err := os.RemoveAll(root); err != nil {
+	if err := removeHistoryTree(root, os.RemoveAll); err != nil {
 		return err
 	}
 	w.historyFailed = nil
 	w.reconciledHistory = false
 	return nil
+}
+
+func (w *Workspace) forgetFailedHistoryUnder(relative string) {
+	for key, pending := range w.historyFailed {
+		if isSameOrUnder(pending.Path, relative) {
+			delete(w.historyFailed, key)
+			_ = os.Remove(w.historyPendingPath(pending.ID))
+		}
+	}
 }
 
 // historyMovePaths updates manifest paths after a confirmed rename or move.
@@ -941,23 +937,38 @@ func (w *Workspace) historyMovePaths(oldPath, newPath string, files []string) {
 	if err != nil {
 		return
 	}
-	changed := false
+	// The verified destination was absent before the move. Drop stale bindings left by external deletes or recycling.
+	w.forgetFailedHistoryUnder(newPath)
+	oldCount := len(file.Docs)
+	file.Docs = slices.DeleteFunc(file.Docs, func(doc HistoryDocument) bool { return isSameOrUnder(doc.Path, newPath) })
+	changed := len(file.Docs) != oldCount
 	for index := range file.Docs {
 		doc := &file.Docs[index]
 		for _, item := range files {
 			if strings.EqualFold(doc.Path, item) {
+				previous := strings.ToLower(doc.Path)
 				if item == oldPath {
 					doc.Path = newPath
 				} else if strings.HasPrefix(strings.ToLower(item), strings.ToLower(oldPath)+"/") {
 					doc.Path = newPath + item[len(oldPath):]
+				}
+				if pending, ok := w.historyFailed[previous]; ok && pending.DocumentID == doc.ID && pending.AfterIdentity == doc.Identity {
+					delete(w.historyFailed, previous)
+					pending.Path = doc.Path
+					w.historyFailed[strings.ToLower(doc.Path)] = pending
+					// Only a fully prepared write has a durable pending record.
+					name := w.historyPendingPath(pending.ID)
+					if _, err := os.Stat(name); err == nil {
+						_ = WriteJSON(name, pending)
+					}
 				}
 				changed = true
 				break
 			}
 		}
 	}
-	if changed {
-		_ = w.writeHistoryManifest(file)
+	if changed && w.writeHistoryManifest(file) == nil {
+		w.gcHistoryBlobs(file)
 	}
 }
 
@@ -966,6 +977,7 @@ func (w *Workspace) historyMovePaths(oldPath, newPath string, files []string) {
 func (w *Workspace) historyDeletePaths(relative string) {
 	w.historyMu.Lock()
 	defer w.historyMu.Unlock()
+	w.forgetFailedHistoryUnder(relative)
 	file, err := w.readHistoryManifest()
 	if err != nil {
 		return
@@ -981,8 +993,9 @@ func (w *Workspace) historyDeletePaths(relative string) {
 	}
 	if removed {
 		file.Docs = kept
-		_ = w.writeHistoryManifest(file)
-		w.gcHistoryBlobs(file)
+		if w.writeHistoryManifest(file) == nil {
+			w.gcHistoryBlobs(file)
+		}
 	}
 }
 
@@ -995,4 +1008,59 @@ func (w *Workspace) ReconcileHistory() {
 	w.reconcileHistoryLocked()
 }
 
-var _ = platform.ErrBoundary
+// Repair only the two known defects of older manifests. Preserve the original
+// and refuse ambiguous paths, unknown schema versions and unrelated damage.
+func (w *Workspace) repairHistoryManifest(file historyManifest) (historyManifest, error) {
+	if file.Version != historyVersion {
+		return historyManifest{}, ErrHistoryDamaged
+	}
+	seen := map[string]int{}
+	var keep []HistoryDocument
+	changed := false
+	for _, doc := range file.Docs {
+		if !IndexPathAllowed(doc.Path) {
+			return historyManifest{}, ErrHistoryDamaged
+		}
+		events := slices.DeleteFunc(doc.Events, func(e HistoryEvent) bool { return e == (HistoryEvent{}) })
+		if len(events) != len(doc.Events) {
+			changed = true
+			doc.Events = events
+			doc.Gaps = append(doc.Gaps, HistoryGap{At: time.Now().UTC(), Reason: "Не удалось записать снимок.", Revision: doc.Revision})
+		}
+		key := strings.ToLower(doc.Path)
+		if i, ok := seen[key]; ok {
+			dir, err := w.directory(path.Dir(doc.Path))
+			if err != nil {
+				return historyManifest{}, ErrHistoryDamaged
+			}
+			meta, err := dir.Stat(path.Base(doc.Path))
+			dir.Close()
+			if err != nil || (meta.ID == doc.Identity) == (meta.ID == keep[i].Identity) {
+				return historyManifest{}, ErrHistoryDamaged
+			}
+			if meta.ID == doc.Identity {
+				keep[i] = doc
+			}
+			changed = true
+			continue
+		}
+		seen[key] = len(keep)
+		keep = append(keep, doc)
+	}
+	file.Docs = keep
+	if !changed || validateHistoryManifest(file) != nil {
+		return historyManifest{}, ErrHistoryDamaged
+	}
+	name := historyManifestName(w)
+	original, err := os.ReadFile(name)
+	if err != nil {
+		return historyManifest{}, err
+	}
+	if err = os.WriteFile(name+".damaged-"+uuid.NewString(), original, 0600); err != nil {
+		return historyManifest{}, err
+	}
+	if err = w.writeHistoryManifest(file); err != nil {
+		return historyManifest{}, err
+	}
+	return file, nil
+}

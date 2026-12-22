@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -237,5 +238,190 @@ func TestLocalHistorySnapshotFailureRetryAndLimits(t *testing.T) {
 	}
 	if cleared, err := w.History(node.ID); err != nil || len(cleared.Events) != 0 || cleared.UsageBytes != 0 {
 		t.Fatalf("cleared history: %+v %v", cleared, err)
+	}
+}
+
+func TestHistoryBlobFailureIsRetryable(t *testing.T) {
+	w, n := workspaceFile(t, "A.md", "A")
+	saveHistory(t, w, n, "B", "manual")
+	bad := historyBlobName(w, revision([]byte("C")))
+	if err := os.Mkdir(bad, 0700); err != nil {
+		t.Fatal(err)
+	}
+	receipt := saveHistory(t, w, n, "C", "manual")
+	if receipt.HistoryWarning == nil || readDisk(t, w, n) != "C" {
+		t.Fatal("expected confirmed save and warning")
+	}
+	if err := os.Remove(bad); err != nil {
+		t.Fatal(err)
+	}
+	v, err := w.History(n.ID)
+	if err != nil || !v.Incomplete || len(v.Events) != 2 {
+		t.Fatalf("history after blob error: %+v %v", v, err)
+	}
+	v, err = w.HistoryRetry(n.ID)
+	if err != nil || v.Incomplete || len(v.Events) != 3 || v.Events[0].Revision != receipt.Revision {
+		t.Fatalf("retry: %+v %v", v, err)
+	}
+}
+
+func TestHistoryRetryRejectsReplacedIdentity(t *testing.T) {
+	for _, text := range []string{"different", "B"} {
+		t.Run(text, func(t *testing.T) {
+			w, n := workspaceFile(t, "A.md", "A")
+			w.historyFail = func(phase string) error {
+				if phase == "publish" {
+					return errors.New("full")
+				}
+				return nil
+			}
+			if saveHistory(t, w, n, "B", "manual").HistoryWarning == nil {
+				t.Fatal("missing failure")
+			}
+			w.historyFail = nil
+			src := filepath.Join(w.RootPath, "A.md")
+			if err := os.Rename(src, src+".old"); err != nil {
+				t.Fatal(err)
+			}
+			putFile(t, src, text)
+			other := mustLookup(t, w, "A.md")
+			if _, err := w.HistoryRetry(other.ID); !errors.Is(err, ErrHistoryStale) {
+				t.Fatalf("retry on replacement: %v", err)
+			}
+			reopened, err := Open(w.RootPath, w.VaultID, w.DataDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fresh := mustLookup(t, reopened, "A.md")
+			if view, err := reopened.History(fresh.ID); err != nil || len(view.Events) != 0 {
+				t.Fatalf("foreign history: %+v %v", view, err)
+			}
+		})
+	}
+}
+
+func TestHistoryReusedDestination(t *testing.T) {
+	for _, external := range []bool{false, true} {
+		w, a := workspaceFile(t, "A.md", "A")
+		putFile(t, filepath.Join(w.RootPath, "B.md"), "B")
+		b := mustLookup(t, w, "B.md")
+		saveHistory(t, w, a, "AA", "manual")
+		saveHistory(t, w, b, "BB", "manual")
+		if external {
+			if err := os.Remove(filepath.Join(w.RootPath, "B.md")); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := w.Delete(t.Context(), DeleteInput{NodeID: b.ID, OperationID: uuid.NewString(), Permanent: true}); err != nil {
+			t.Fatal(err)
+		}
+		moved, err := w.Rename(t.Context(), RenameInput{NodeID: a.ID, Name: "B.md", OperationID: uuid.NewString()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := w.History(moved.Node.ID)
+		if err != nil || len(view.Events) != 2 || view.Events[1].Revision != revision([]byte("A")) {
+			t.Fatalf("history after reuse: %+v %v", view, err)
+		}
+	}
+}
+
+func TestHistorySurvivesPropertyAndLinkRewrite(t *testing.T) {
+	w, n := workspaceFile(t, "A.md", "---\nrps: 1\n---\nA")
+	putFile(t, filepath.Join(w.RootPath, "B.md"), "B")
+	b := mustLookup(t, w, "B.md")
+	r := saveHistory(t, w, n, "---\nrps: 1\n---\n[B](B.md)", "manual")
+	if _, err := w.SaveProperty(t.Context(), PropertySaveInput{FileID: n.ID, ExpectedRevision: r.Revision, Key: "rps", Kind: "number", Value: "2", OperationID: uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := w.History(n.ID)
+	if err != nil || len(v.Events) != 3 {
+		t.Fatalf("after property: %+v %v", v, err)
+	}
+	raw := readDisk(t, w, n)
+	w.Incoming = incomingFor(raw, IncomingLink{SourcePath: "A.md", Revision: revision([]byte(raw)), Raw: "B.md", Relation: "markdown", Line: 4})
+	if _, err := w.Rename(t.Context(), RenameInput{NodeID: b.ID, Name: "C.md", OperationID: uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(readDisk(t, w, n), "C.md") {
+		t.Fatal("link was not rewritten")
+	}
+	v, err = w.History(n.ID)
+	if err != nil || len(v.Events) != 4 || v.Events[0].Revision != readNote(t, w, n).Revision {
+		t.Fatalf("after rewrite: %+v %v", v, err)
+	}
+}
+
+func TestHistoryKnownDamageKeepsBackupAndVerifiedEvents(t *testing.T) {
+	w, n := workspaceFile(t, "a.md", "A")
+	saveHistory(t, w, n, "B", "manual")
+	m, err := w.readHistoryManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := m.Docs[0]
+	stale.ID = uuid.NewString()
+	stale.Identity = "retired"
+	stale.Path = "A.md"
+	m.Docs[0].Events = append(m.Docs[0].Events, HistoryEvent{})
+	m.Docs = append(m.Docs, stale)
+	if err = w.writeHistoryManifest(m); !errors.Is(err, ErrHistoryDamaged) {
+		t.Fatal("writer accepted invalid history")
+	}
+	if err = WriteJSON(historyManifestName(w), m); err != nil {
+		t.Fatal(err)
+	}
+	old := mustReadFile(t, w.DataDir, "history/manifest.json")
+	v, err := w.History(n.ID)
+	if err != nil || len(v.Events) != 2 || !v.Incomplete || v.DocumentID == stale.ID {
+		t.Fatalf("repair: %+v %v", v, err)
+	}
+	backups, err := filepath.Glob(historyManifestName(w) + ".damaged-*")
+	if err != nil || len(backups) != 1 {
+		t.Fatal(backups, err)
+	}
+	raw, err := os.ReadFile(backups[0])
+	if err != nil || string(raw) != string(old) {
+		t.Fatal("original manifest not preserved")
+	}
+}
+
+func TestHistoryRetryAfterRenamePreservesInitialVersion(t *testing.T) {
+	w, n := workspaceFile(t, "a.md", "A")
+	w.historyFail = func(phase string) error {
+		if phase == "prepare" {
+			return errors.New("full")
+		}
+		return nil
+	}
+	if saveHistory(t, w, n, "B", "manual").HistoryWarning == nil {
+		t.Fatal("missing history warning")
+	}
+	w.historyFail = nil
+	moved, err := w.Rename(t.Context(), RenameInput{NodeID: n.ID, Name: "b.md", OperationID: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := w.HistoryRetry(moved.Node.ID)
+	if err != nil || view.Incomplete || len(view.Events) != 2 || view.Events[1].Revision != revision([]byte("A")) || len(w.historyFailed) != 0 {
+		t.Fatalf("retry after rename: %+v %v", view, err)
+	}
+}
+
+func TestHistoryCleanupRetriesOnlyPendingDeletion(t *testing.T) {
+	for _, tc := range []struct {
+		err      error
+		attempts int
+	}{{syscall.ERROR_DIR_NOT_EMPTY, 2}, {os.ErrPermission, 1}, {os.ErrExist, 1}} {
+		attempts := 0
+		err := removeHistoryTree("history", func(path string) error {
+			attempts++
+			if attempts == 1 {
+				return &os.PathError{Op: "remove", Path: path, Err: tc.err}
+			}
+			return nil
+		})
+		if attempts != tc.attempts || (tc.attempts == 1 && !errors.Is(err, tc.err)) || (tc.attempts == 2 && err != nil) {
+			t.Fatalf("remove %v: attempts=%d err=%v", tc.err, attempts, err)
+		}
 	}
 }

@@ -2,8 +2,6 @@ package vault
 
 import (
 	"context"
-	"errors"
-	"io/fs"
 	"path"
 	"strings"
 
@@ -53,21 +51,7 @@ func (w *Workspace) RestoreVersion(ctx context.Context, relative string, raw []b
 	if !allowedName(name) {
 		return Node{}, ErrName
 	}
-	staging := tempPrefix + uuid.NewString()
-	if err := stageFile(dir, staging, raw); err != nil {
-		return Node{}, err
-	}
-	defer func() { _ = dir.Remove(staging) }()
-	if err := ctx.Err(); err != nil {
-		return Node{}, err
-	}
-	if err := dir.Publish(staging, name); err != nil {
-		return Node{}, err
-	}
-	info, err := dir.Stat(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return Node{}, ErrUncertain
-	}
+	info, err := publishVerified(ctx, dir, name, raw)
 	if err != nil {
 		return Node{}, err
 	}

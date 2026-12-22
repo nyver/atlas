@@ -49,6 +49,12 @@ async function openTab(path: string, fileId = 'f1'): Promise<Tab> {
   return tab
 }
 
+it('десериализует предупреждение истории из ответа Wails', () => {
+  const historyWarning = { code: 'HISTORY_INCOMPLETE', message: 'Не удалось записать версию', retryable: true }
+  const receipt = app.SaveReceipt.createFrom({ fileId: 'f1', historyWarning })
+  expect(receipt.historyWarning).toMatchObject(historyWarning)
+})
+
 describe('Автосохранение вкладок', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -70,6 +76,22 @@ describe('Автосохранение вкладок', () => {
     store.updateEditor(tab, next, changed)
     await vi.advanceTimersByTimeAsync(0)
   }
+
+  it('отброшенный общий буфер не попадает в черновик или автосохранение', async () => {
+    const store = useWorkspace()
+    const tab = await openTab('A.md')
+    store.openAreaWithView(tab)
+    await edit(store, tab, ' правка')
+    store.setAutoSavePaused(true)
+    expect(await store.discard(tab)).toBe(true)
+    store.closeTab(tab)
+    store.setAutoSavePaused(false)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(store.text(store.tabs[0]!)).toBe('текст')
+    expect(store.tabs[0]!.dirty).toBe(false)
+    expect(mocked.PutDraft).not.toHaveBeenCalled()
+    expect(mocked.SaveFile).not.toHaveBeenCalled()
+  })
 
   it('записывает файл после паузы ввода с флагом auto', async () => {
     const store = useWorkspace()

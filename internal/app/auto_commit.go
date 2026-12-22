@@ -37,9 +37,18 @@ type AutoCommitBatchStatus struct {
 	Path        string   `json:"path,omitempty"`
 }
 
+// Declare the bridge fields explicitly so Wails registers nested types
+// such as HistoryWarning when generating its TypeScript constructors.
 type SaveReceipt struct {
-	vault.Receipt
-	AutoCommit *AutoCommitStatus `json:"autoCommit,omitempty"`
+	FileID         string                `json:"fileId"`
+	Revision       string                `json:"revision"`
+	EditSeq        int                   `json:"editSeq"`
+	IndexState     string                `json:"indexState"`
+	Path           string                `json:"path,omitempty"`
+	Created        bool                  `json:"created,omitempty"`
+	Attachment     *vault.Attachment     `json:"attachment,omitempty"`
+	HistoryWarning *vault.HistoryWarning `json:"historyWarning,omitempty"`
+	AutoCommit     *AutoCommitStatus     `json:"autoCommit,omitempty"`
 }
 
 type SaveOperation struct {
@@ -78,7 +87,10 @@ type autoCommitBatch struct {
 }
 
 func (s *active) saveReceipt(receipt vault.Receipt, id string) SaveReceipt {
-	out := SaveReceipt{Receipt: receipt}
+	out := SaveReceipt{
+		FileID: receipt.FileID, Revision: receipt.Revision, EditSeq: receipt.EditSeq, IndexState: receipt.IndexState,
+		Path: receipt.Path, Created: receipt.Created, Attachment: receipt.Attachment, HistoryWarning: receipt.HistoryWarning,
+	}
 	if attempt := s.autoCommits[id]; attempt != nil {
 		state := AutoCommitStatus{Status: "pending"}
 		if attempt.done == nil || taskFinished(attempt.done) {

@@ -21,11 +21,11 @@ const saving = ref(false)
 const disconnected = ref(false)
 const error = ref('')
 const notice = ref('')
-interface ConflictView { local: string; server: string; revision: string; editSeq: number }
+interface ConflictView { local: string; server: string; revision: string; editSeq: number; dirty: boolean }
 const conflict = shallowRef<ConflictView>()
 let localText = ''
 let confirmedText = ''
-let savedText = ''
+let pendingSnapshot: editorwindow.Snapshot | undefined
 let queue: Promise<void> = Promise.resolve()
 let blocked = false
 let unsubscribeState: (() => void) | undefined
@@ -70,14 +70,27 @@ function diffSpan(previous: string, next: string): { from: number; to: number; t
   return { from: start, to: endPrevious, text: next.slice(start, endNext) }
 }
 
-function enqueue(span: { from: number; to: number; text: string }) {
-  if (blocked || disconnected.value || conflict.value) return
-  queue = queue.then(async () => {
-    if (blocked || disconnected.value || conflict.value) return
-    await submitSpan(span)
-  }).catch(reason => {
-    fail(reason)
-  })
+// Compute offsets only against an acknowledged base. While IPC is busy,
+// coalesce keystrokes in localText rather than queuing unbounded stale spans.
+let sending = false
+function enqueue() {
+  if (sending || blocked || disconnected.value || conflict.value) return
+  sending = true
+  queue = (async () => {
+    try {
+      while (!blocked && !disconnected.value && !conflict.value && localText !== confirmedText) {
+        await submitSpan(diffSpan(confirmedText, localText))
+      }
+    } catch (reason) {
+      blocked = true
+      fail(reason)
+      if (!disconnected.value) {
+        try { await reconcile() } catch (error) { fail(error) }
+      }
+    } finally {
+      sending = false
+    }
+  })()
 }
 
 function fail(reason: unknown) {
@@ -92,10 +105,12 @@ async function submitSpan(span: { from: number; to: number; text: string }) {
   const current = info.value
   if (!current) return
   const actionId = crypto.randomUUID()
+  const base = seq.value
   const ack = await editorWindowApply({
     windowId: current.windowId, documentId: current.documentId, actionId, editSeq: seq.value, changes: [span],
   } as unknown as editorwindow.ChangeBatch)
-  if (ack.accepted) {
+  if (seq.value !== base) return
+  if (ack.accepted && ack.editSeq > base) {
     seq.value = ack.editSeq
     confirmedText = confirmedText.slice(0, span.from) + span.text + confirmedText.slice(span.to)
     error.value = ''
@@ -115,62 +130,47 @@ async function reconcile() {
   applySnapshot(snapshot, true)
 }
 
-function applySnapshot(snapshot: editorwindow.Snapshot, checkConflict: boolean) {
+function applySnapshot(snapshot: editorwindow.Snapshot, rejected = false) {
+  if (snapshot.editSeq < seq.value && !snapshot.error) return
   if (snapshot.error) {
     blocked = true
     error.value = 'Основное окно не подтвердило состояние документа: ' + snapshot.error
     return
   }
   const server = snapshot.text ?? ''
+  const unconfirmed = localText !== confirmedText || !!conflict.value
+  // A save notification for our previous version can arrive during typing.
+  if (!rejected && unconfirmed && !conflict.value && server === confirmedText && snapshot.editSeq === seq.value) {
+    revision.value = snapshot.revision
+    return
+  }
   revision.value = snapshot.revision
-  if (server === localText) {
-    confirmedText = server
-    seq.value = snapshot.editSeq
-    dirty.value = snapshot.dirty ?? dirty.value
-    if (!dirty.value) savedText = localText
-    else if (!savedText) savedText = ''
-    conflict.value = undefined
-    blocked = disconnected.value
-    error.value = disconnected.value ? error.value : ''
-    if (!blocked) void pump()
-    return
-  }
-  if (!checkConflict) {
-    const previous = state.value
-    state.value = stateFor(server, previous)
-    localText = server
-    confirmedText = server
-    seq.value = snapshot.editSeq
-    dirty.value = snapshot.dirty ?? (server !== savedText)
-    if (!dirty.value) savedText = server
-    return
-  }
-  confirmedText = server
   seq.value = snapshot.editSeq
-  conflict.value = { local: localText, server, revision: snapshot.revision, editSeq: snapshot.editSeq }
-  blocked = true
-  dirty.value = true
-}
-
-function pump() {
-  // Queued spans run through the promise chain; this hook allows future
-  // retries after a conflict is resolved.
-  void queue
+  confirmedText = server
+  if (server !== localText && (rejected || unconfirmed)) {
+    conflict.value = { local: localText, server, revision: snapshot.revision, editSeq: snapshot.editSeq, dirty: snapshot.dirty }
+    blocked = true
+    dirty.value = true
+    return
+  }
+  conflict.value = undefined
+  blocked = disconnected.value
+  if (!blocked) error.value = ''
+  dirty.value = snapshot.dirty
+  if (server !== localText) {
+    localText = server
+    state.value = stateFor(server, state.value)
+  }
 }
 
 function acceptServer() {
   const pending = conflict.value
   if (!pending) return
-  const previous = state.value
-  state.value = stateFor(pending.server, previous)
-  localText = pending.server
-  confirmedText = pending.server
-  savedText = pending.server
-  revision.value = pending.revision
-  seq.value = pending.editSeq
-  dirty.value = false
   conflict.value = undefined
   blocked = disconnected.value
+  localText = confirmedText = pending.server
+  dirty.value = pending.dirty
+  state.value = stateFor(pending.server, state.value)
   error.value = ''
 }
 
@@ -185,8 +185,9 @@ async function keepLocal() {
       windowId: current.windowId, documentId: current.documentId, actionId,
       editSeq: pending.editSeq, changes: [{ from: 0, to: length, text: pending.local }],
     } as unknown as editorwindow.ChangeBatch)
+    if (conflict.value !== pending) return
     if (!ack.accepted) {
-      error.value = 'Основное окно отклонило повтор. Обновите снимок.'
+      await reconcile()
       return
     }
     seq.value = ack.editSeq
@@ -222,11 +223,10 @@ async function saveNow() {
     const result = await editorWindowSave({
       windowId: current.windowId, documentId: current.documentId, actionId,
     } as unknown as editorwindow.SaveRequest)
+    if (result.editSeq !== seq.value || conflict.value) return
     revision.value = result.revision
-    seq.value = result.editSeq
     if (result.saved) {
-      savedText = requestedText
-      dirty.value = localText !== savedText
+      dirty.value = localText !== requestedText
       notice.value = 'Сохранено'
     } else {
       dirty.value = true
@@ -277,13 +277,11 @@ function onUpdate(_key: string, next: EditorState, changed: boolean) {
     state.value = next
     return
   }
-  const previous = localText
   const nextText = next.doc.toString()
   state.value = next
   localText = nextText
   dirty.value = true
-  const span = diffSpan(previous, nextText)
-  if (span.from !== span.to || span.text) enqueue(span)
+  enqueue()
 }
 
 async function replyInput(request: EditorWindowInputRequest) {
@@ -349,7 +347,11 @@ async function copyUnconfirmed() {
 
 onMounted(async () => {
   unsubscribeState = onEditorWindowState(snapshot => {
-    if (!info.value || snapshot.windowId !== info.value.windowId || snapshot.documentId !== info.value.documentId) return
+    if (!info.value) {
+      if (!pendingSnapshot || pendingSnapshot.editSeq <= snapshot.editSeq) pendingSnapshot = snapshot
+      return
+    }
+    if (snapshot.windowId !== info.value.windowId || snapshot.documentId !== info.value.documentId) return
     applySnapshot(snapshot, false)
   })
   unsubscribeClosed = onEditorWindowClosed(windowId => {
@@ -365,11 +367,14 @@ onMounted(async () => {
     info.value = loaded
     localText = loaded.text
     confirmedText = loaded.text
-    savedText = loaded.text
     revision.value = loaded.revision
     seq.value = loaded.editSeq
-    dirty.value = false
+    dirty.value = loaded.dirty
     state.value = makeEditorState(loaded.text, loaded.readOnly, [], 0, 0)
+    if (pendingSnapshot?.windowId === loaded.windowId && pendingSnapshot.documentId === loaded.documentId) {
+      applySnapshot(pendingSnapshot)
+    }
+    pendingSnapshot = undefined
     if ('runtime' in window) {
       void reportGeometry()
       geometryTimer = setInterval(() => { void reportGeometry() }, 600)

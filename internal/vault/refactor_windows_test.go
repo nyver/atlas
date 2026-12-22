@@ -565,3 +565,29 @@ func TestRenameReportsAmbiguousSourceReason(t *testing.T) {
 		t.Fatalf("ambiguous source rewritten = %q", got)
 	}
 }
+
+func TestCancelAfterFirstReplacementStillRollsBack(t *testing.T) {
+	w, _ := workspace(t, "root")
+	putTree(t, w, map[string]string{"a.md": "old", "b.md": "old"})
+	w.RefactorIndex = stubRefactorIndex{cands: func(context.Context, string) ([]string, error) { return []string{"a.md", "b.md"}, nil }}
+	plan, err := w.PreviewReplace(t.Context(), ReplaceInput{Pattern: "old", Replacement: "new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w.savePhase = func(phase string) {
+		if phase == "replace" {
+			cancel()
+		}
+	}
+	report, err := w.ApplyPlan(ctx, plan, RefactorOptions{Operation: "replace", Record: true})
+	if !errors.Is(err, context.Canceled) || !slices.Contains(report.RolledBack, "a.md") {
+		t.Fatalf("expected rollback after cancellation: %+v %v", report, err)
+	}
+	for _, name := range []string{"a.md", "b.md"} {
+		if got := readDisk(t, w, mustLookup(t, w, name)); got != "old" {
+			t.Fatalf("after rollback %s = %q", name, got)
+		}
+	}
+}

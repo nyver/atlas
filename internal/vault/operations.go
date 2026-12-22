@@ -272,6 +272,7 @@ func (w *Workspace) deleteInternal(ctx context.Context, nodeID string, permanent
 		return DeleteReport{Remaining: remaining}, err
 	}
 	w.forgetSubtree(node)
+	w.historyDeletePaths(node.Path)
 	return DeleteReport{Removed: paths}, nil
 }
 
@@ -642,7 +643,7 @@ func (w *Workspace) rewriteLinksWith(ctx context.Context, pairs []pathPair, expe
 	return report, snapshots
 }
 
-func (w *Workspace) restoreMoveLinks(entry JournalEntry, newPath, targetPath string) LinkReport {
+func (w *Workspace) restoreMoveLinks(ctx context.Context, entry JournalEntry, newPath, targetPath string) LinkReport {
 	report := LinkReport{Updated: []string{}, Skipped: []SkippedSource{}}
 	keys := make([]string, 0, len(entry.linkSnapshots))
 	for key := range entry.linkSnapshots {
@@ -674,7 +675,7 @@ func (w *Workspace) restoreMoveLinks(entry JournalEntry, newPath, targetPath str
 			report.Skipped = append(report.Skipped, SkippedSource{Path: source, Reason: reasonForReadError(err)})
 			continue
 		}
-		err = w.replaceVerified(dir, read.node, path.Base(source), read.doc.Revision, applied.beforeRaw, read.meta.ID)
+		err = w.replaceRefactorFile(ctx, dir, read, applied.beforeRaw)
 		dir.Close()
 		if err != nil {
 			report.Skipped = append(report.Skipped, SkippedSource{Path: source, Reason: ReasonConflict})
@@ -690,43 +691,6 @@ func (w *Workspace) restoreMoveLinks(entry JournalEntry, newPath, targetPath str
 		return strings.Compare(a.Reason, b.Reason)
 	})
 	return report
-}
-
-// replaceVerified runs the save pipeline without a draft: stage, re-check the
-// revision, replace atomically and confirm the outcome.
-func (w *Workspace) replaceVerified(dir *platform.Directory, node Node, name, before string, next []byte, identity string) error {
-	stem := tempPrefix + uuid.NewString()
-	record := Recovery{ID: uuid.NewString(), Path: node.Path, ParentID: dir.Info.ID,
-		Before: before, After: revision(next), Stage: stem + ".tmp", Backup: stem + ".bak"}
-	if err := w.writeRecovery(record); err != nil {
-		return err
-	}
-	if err := stageFile(dir, record.Stage, next); err != nil {
-		w.finishRecovery(dir, record)
-		return err
-	}
-	current, now, err := boundedRead(dir, name, MaxText)
-	if err != nil || now.ID != identity || revision(current) != before || now.Links != 1 {
-		w.finishRecovery(dir, record)
-		return ErrConflict
-	}
-	replaceErr := w.replace(dir, name, record.Stage, record.Backup)
-	final, actual, readErr := boundedRead(dir, name, MaxText)
-	prior, _, backupErr := boundedRead(dir, record.Backup, MaxText)
-	switch {
-	case readErr == nil && backupErr == nil && revision(final) == record.After && revision(prior) == record.Before:
-		// Keep the session ID so open tabs of the source survive the rewrite.
-		node.identity = actual.ID
-		node.ReadOnly = actual.ReadOnly || actual.Links != 1
-		w.nodes[node.ID] = node
-		w.finishRecovery(dir, record)
-		return nil
-	case replaceErr != nil && readErr == nil && revision(final) == before && errors.Is(backupErr, fs.ErrNotExist):
-		w.finishRecovery(dir, record)
-		return replaceErr
-	default:
-		return ErrUncertain
-	}
 }
 
 func matchedPair(sourceOld string, link documents.Link, pairs []pathPair) (pathPair, bool) {

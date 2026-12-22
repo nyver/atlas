@@ -56,6 +56,7 @@ func failureForRequest(err error) Result[struct{}] {
 
 // EditorInfo is the narrow session snapshot exposed to the child window.
 type EditorInfo struct {
+	Dirty      bool   `json:"dirty"`
 	WindowID   string `json:"windowId"`
 	SessionID  string `json:"sessionId"`
 	DocumentID string `json:"documentId"`
@@ -124,7 +125,7 @@ func ConnectChild() (*ChildBridge, error) {
 }
 
 func (b *ChildBridge) Info() EditorInfo {
-	return EditorInfo{WindowID: b.hello.WindowID, SessionID: b.hello.SessionID, DocumentID: b.hello.DocumentID,
+	return EditorInfo{EditSeq: b.hello.EditSeq, Dirty: b.hello.Dirty, WindowID: b.hello.WindowID, SessionID: b.hello.SessionID, DocumentID: b.hello.DocumentID,
 		FileID: b.hello.FileID, Path: b.hello.Path, Title: b.hello.Title, Revision: b.hello.Revision,
 		ReadOnly: b.hello.ReadOnly, Text: b.hello.Text, X: b.hello.X, Y: b.hello.Y,
 		Width: b.hello.Width, Height: b.hello.Height, Maximized: b.hello.Maximized}

@@ -685,7 +685,7 @@ func (w *Workspace) undoRefactor(ctx context.Context, entry JournalEntry, input 
 			remainingFiles = append(remainingFiles, relative)
 			continue
 		}
-		err = w.replaceVerified(dir, read.node, path.Base(relative), read.doc.Revision, beforeRaw, read.meta.ID)
+		err = w.replaceRefactorFile(ctx, dir, read, beforeRaw)
 		dir.Close()
 		if err != nil {
 			report.Conflicts = append(report.Conflicts, undoRefactorConflict(relative, reasonForReadError(err)))
@@ -869,7 +869,7 @@ func (w *Workspace) undoMove(ctx context.Context, entry JournalEntry, input Undo
 	}
 	links := result.Links
 	if useSnapshots {
-		links = w.restoreMoveLinks(entry, entry.NewPath, targetRel)
+		links = w.restoreMoveLinks(ctx, entry, entry.NewPath, targetRel)
 	}
 	w.removeJournalEntry(entry.ID)
 	node := result.Node

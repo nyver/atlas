@@ -96,7 +96,7 @@ func (w *Workspace) CreateFromTemplate(ctx context.Context, input CreateFromTemp
 		if err := ctx.Err(); err != nil {
 			return Receipt{}, err
 		}
-		return w.publishNew(dir, path.Join(parent, name), []byte(rendered))
+		return w.publishNew(ctx, dir, path.Join(parent, name), []byte(rendered))
 	})
 	if err != nil {
 		return NoteResult{}, err

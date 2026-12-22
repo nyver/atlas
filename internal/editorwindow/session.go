@@ -25,6 +25,7 @@ type Owner struct {
 	revision   string
 	text       string
 	readOnly   bool
+	dirty      bool
 	editSeq    uint64
 	results    map[string]Ack
 	order      []string
@@ -32,7 +33,7 @@ type Owner struct {
 
 func NewOwner(hello Hello) *Owner {
 	return &Owner{windowID: hello.WindowID, documentID: hello.DocumentID, revision: hello.Revision,
-		text: hello.Text, readOnly: hello.ReadOnly, results: make(map[string]Ack)}
+		text: hello.Text, editSeq: hello.EditSeq, dirty: hello.Dirty, readOnly: hello.ReadOnly, results: make(map[string]Ack)}
 }
 
 func (o *Owner) Apply(change ChangeBatch) Ack {
@@ -63,6 +64,7 @@ func (o *Owner) Apply(change ChangeBatch) Ack {
 		return base
 	}
 	o.text = updated
+	o.dirty = true
 	o.editSeq++
 	accepted := Ack{WindowID: o.windowID, DocumentID: o.documentID, ActionID: change.ActionID,
 		EditSeq: o.editSeq, Accepted: true}
@@ -82,14 +84,14 @@ func (o *Owner) Snapshot(request SnapshotRequest) Snapshot {
 		return Snapshot{WindowID: request.WindowID, DocumentID: request.DocumentID, Error: "foreign"}
 	}
 	return Snapshot{WindowID: o.windowID, DocumentID: o.documentID, Revision: o.revision,
-		EditSeq: o.editSeq, Text: o.text}
+		EditSeq: o.editSeq, Dirty: o.dirty, Text: o.text}
 }
 
 func (o *Owner) Current() Snapshot {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return Snapshot{WindowID: o.windowID, DocumentID: o.documentID, Revision: o.revision,
-		EditSeq: o.editSeq, Text: o.text}
+		EditSeq: o.editSeq, Dirty: o.dirty, Text: o.text}
 }
 
 // ChildEditor is the protocol state of one editor window representation. It
@@ -112,7 +114,7 @@ type ChildEditor struct {
 }
 
 func NewChildEditor(hello Hello) *ChildEditor {
-	return &ChildEditor{hello: hello, confirmedText: hello.Text, localText: hello.Text}
+	return &ChildEditor{hello: hello, baseSeq: hello.EditSeq, confirmedText: hello.Text, localText: hello.Text}
 }
 
 // Submit applies local input and either sends the first packet or holds it

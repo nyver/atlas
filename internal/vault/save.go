@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -197,62 +196,7 @@ func (w *Workspace) restore(ctx context.Context, input RestoreInput, source stri
 	if w.blocked(node.Path) {
 		return Receipt{}, ErrUncertain
 	}
-	after := revision(input.Raw)
-	if after == doc.Revision {
-		return Receipt{FileID: node.ID, Revision: after, IndexState: "pendingRescan"}, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return Receipt{}, err
-	}
-	stem := tempPrefix + uuid.NewString()
-	record := Recovery{ID: input.OperationID, Path: node.Path, ParentID: dir.Info.ID,
-		Before: doc.Revision, After: after, Stage: stem + ".tmp", Backup: stem + ".bak"}
-	if err := w.writeRecovery(record); err != nil {
-		return Receipt{}, err
-	}
-	w.phase("journal")
-	historyPending, historyWarning := w.prepareHistory(node.Path, node.identity, raw, input.Raw,
-		doc.Revision, after, input.OperationID, source)
-	if err := stageFile(dir, record.Stage, input.Raw); err != nil {
-		w.abortHistory(historyPending)
-		w.finishRecovery(dir, record)
-		return Receipt{}, err
-	}
-	w.phase("stage")
-	current, now, err := boundedRead(dir, name, MaxText)
-	if err != nil || now.ID != meta.ID || revision(current) != doc.Revision || now.Links != 1 {
-		w.abortHistory(historyPending)
-		w.finishRecovery(dir, record)
-		return Receipt{}, ErrConflict
-	}
-	if err := ctx.Err(); err != nil {
-		w.abortHistory(historyPending)
-		w.finishRecovery(dir, record)
-		return Receipt{}, err
-	}
-	replaceErr := w.replace(dir, name, record.Stage, record.Backup)
-	w.phase("replace")
-	final, actual, readErr := boundedRead(dir, name, MaxText)
-	prior, _, backupErr := boundedRead(dir, record.Backup, MaxText)
-	switch {
-	case readErr == nil && backupErr == nil && revision(final) == record.After && revision(prior) == record.Before:
-		node.identity = actual.ID
-		w.nodes[node.ID] = node
-		if historyPending.ID != "" {
-			if publishWarning := w.publishHistory(historyPending, actual.ID); publishWarning != nil {
-				historyWarning = publishWarning
-			}
-		}
-		w.phase("cleanup")
-		w.finishRecovery(dir, record)
-		return Receipt{FileID: node.ID, Revision: record.After, IndexState: "pendingRescan", HistoryWarning: historyWarning}, nil
-	case replaceErr != nil && readErr == nil && revision(final) == record.Before && errors.Is(backupErr, fs.ErrNotExist):
-		w.abortHistory(historyPending)
-		w.finishRecovery(dir, record)
-		return Receipt{}, replaceErr
-	default:
-		return Receipt{}, ErrUncertain
-	}
+	return w.publishReplacement(ctx, dir, node, raw, input.Raw, replacement{operationID: input.OperationID, source: source})
 }
 
 func (w *Workspace) HasOperation(id string) bool {
@@ -304,74 +248,7 @@ func (w *Workspace) save(ctx context.Context, input SaveInput, source string) (R
 	if err != nil {
 		return Receipt{}, err
 	}
-	if err := ctx.Err(); err != nil {
-		return Receipt{}, err
-	}
-	nextRevision := revision(next)
-	if nextRevision == doc.Revision {
-		w.clearDraft(node.Path, input.EditSeq)
-		return Receipt{FileID: node.ID, Revision: nextRevision, EditSeq: input.EditSeq, IndexState: "pendingRescan"}, nil
-	}
-	// Persist the submitted buffer first. Recovery never relies on the WebView
-	// staying alive or on a temporary file still being listed after a failure.
-	if err := w.putDraft(node, DraftInput{
-		FileID: input.FileID, BaseRevision: input.ExpectedRevision, EditSeq: input.EditSeq, Text: input.Text,
-	}, nextRevision); err != nil {
-		return Receipt{}, err
-	}
-	w.phase("draft")
-	stem := tempPrefix + uuid.NewString()
-	record := Recovery{ID: input.OperationID, Path: node.Path, ParentID: dir.Info.ID,
-		Before: doc.Revision, After: nextRevision, Stage: stem + ".tmp", Backup: stem + ".bak", EditSeq: input.EditSeq,
-		DraftID: w.currentDraftID(node.Path)}
-	if err := w.writeRecovery(record); err != nil {
-		return Receipt{}, err
-	}
-	w.phase("journal")
-	historyPending, historyWarning := w.prepareHistory(node.Path, node.identity, raw, next,
-		doc.Revision, nextRevision, input.OperationID, source)
-	if err := stageFile(dir, record.Stage, next); err != nil {
-		w.abortHistory(historyPending)
-		w.finishRecovery(dir, record)
-		return Receipt{}, err
-	}
-	w.phase("stage")
-	current, now, err := boundedRead(dir, name, MaxText)
-	if err != nil || now.ID != meta.ID || revision(current) != doc.Revision || now.Links != 1 {
-		w.abortHistory(historyPending)
-		w.finishRecovery(dir, record)
-		return Receipt{}, ErrConflict
-	}
-	if err := ctx.Err(); err != nil {
-		w.abortHistory(historyPending)
-		w.finishRecovery(dir, record)
-		return Receipt{}, err
-	}
-	replaceErr := w.replace(dir, name, record.Stage, record.Backup)
-	w.phase("replace")
-	final, actual, readErr := boundedRead(dir, name, MaxText)
-	prior, _, backupErr := boundedRead(dir, record.Backup, MaxText)
-	switch {
-	case readErr == nil && backupErr == nil && revision(final) == record.After && revision(prior) == record.Before:
-		node.identity = actual.ID
-		w.nodes[node.ID] = node
-		w.clearDraft(node.Path, input.EditSeq)
-		if historyPending.ID != "" {
-			if publishWarning := w.publishHistory(historyPending, actual.ID); publishWarning != nil {
-				historyWarning = publishWarning
-			}
-		}
-		w.phase("cleanup")
-		w.finishRecovery(dir, record)
-		return Receipt{FileID: node.ID, Revision: record.After, EditSeq: input.EditSeq, IndexState: "pendingRescan",
-			HistoryWarning: historyWarning}, nil
-	case replaceErr != nil && readErr == nil && revision(final) == record.Before && errors.Is(backupErr, fs.ErrNotExist):
-		w.abortHistory(historyPending)
-		w.finishRecovery(dir, record)
-		return Receipt{}, replaceErr
-	default:
-		return Receipt{}, ErrUncertain
-	}
+	return w.publishReplacement(ctx, dir, node, raw, next, replacement{operationID: input.OperationID, source: source, draft: &input})
 }
 
 func (w *Workspace) phase(name string) {
@@ -512,7 +389,7 @@ func (w *Workspace) Create(ctx context.Context, input CreateInput, folder bool) 
 			return Receipt{FileID: w.register(path.Join(parent.Path, name), data).ID}, nil
 		}
 		relative := path.Join(parent.Path, name)
-		return w.publishNew(dir, relative, nil)
+		return w.publishNew(ctx, dir, relative, nil)
 	})
 	if err != nil {
 		return Node{}, err
@@ -538,25 +415,30 @@ func stageFile(dir *platform.Directory, name string, data []byte) error {
 
 // publishVerified stages complete initial bytes, publishes them without
 // replacing an existing object and confirms the published contents.
-func publishVerified(dir *platform.Directory, name string, data []byte) (platform.Info, error) {
+func publishVerified(ctx context.Context, dir *platform.Directory, name string, data []byte) (platform.Info, error) {
+	if err := ctx.Err(); err != nil {
+		return platform.Info{}, err
+	}
 	staged := tempPrefix + uuid.NewString() + ".tmp"
 	if err := stageFile(dir, staged, data); err != nil {
 		return platform.Info{}, err
 	}
 	defer dir.Remove(staged)
+	expected, err := dir.Stat(staged)
+	if err != nil {
+		return platform.Info{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return platform.Info{}, err
+	}
 	if err := dir.Publish(staged, name); err != nil {
 		return platform.Info{}, fmt.Errorf("publish staging file: %w", err)
 	}
 	raw, meta, err := boundedRead(dir, name, len(data))
-	if err != nil || revision(raw) != revision(data) || meta.Directory || meta.Links != 1 {
+	if err != nil || meta.ID != expected.ID || revision(raw) != revision(data) || meta.Directory || meta.Links != 1 {
 		return platform.Info{}, ErrUncertain
 	}
 	return meta, nil
-}
-
-func publish(dir *platform.Directory, name string, data []byte) error {
-	_, err := publishVerified(dir, name, data)
-	return err
 }
 
 // SaveCopy is called only with a path returned by the native Save dialog.
@@ -583,7 +465,8 @@ func saveExport(ctx context.Context, destination, text, extension string) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return publish(dir, filepath.Base(destination), []byte(text))
+	_, err = publishVerified(ctx, dir, filepath.Base(destination), []byte(text))
+	return err
 }
 
 func ignoreAbsent(err error) error {

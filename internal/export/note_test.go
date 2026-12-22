@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"atlas/internal/testutil"
 	"atlas/internal/vault"
 )
 
@@ -166,7 +167,7 @@ title: Открытая заметка
 }
 
 func TestPrivacyReviewBlocksExport(t *testing.T) {
-	root, profile := t.TempDir(), t.TempDir()
+	root, profile := t.TempDir(), testutil.TempProfile(t)
 	writeFile(t, root, "Личное/тайна.md", "# Тайна\n")
 	writeFile(t, root, "Открытая.md", "# Открытая\n")
 	addPrivateFolder(t, root, profile, "Личное")

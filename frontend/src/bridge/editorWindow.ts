@@ -13,7 +13,7 @@ export async function editorWindowInfo(): Promise<editorwindow.EditorInfo> {
     typeof value.documentId === 'string' && typeof value.fileId === 'string' &&
     typeof value.path === 'string' && typeof value.title === 'string' &&
     typeof value.revision === 'string' && typeof value.editSeq === 'number' &&
-    typeof value.readOnly === 'boolean' && typeof value.text === 'string') {
+    typeof value.dirty === 'boolean' && typeof value.readOnly === 'boolean' && typeof value.text === 'string') {
     return value as unknown as editorwindow.EditorInfo
   }
   throw new BridgeError('BRIDGE_UNAVAILABLE', 'Окно редактора не вернуло сведения о документе.', true)
@@ -78,7 +78,7 @@ export async function editorWindowSave(request: editorwindow.SaveRequest): Promi
 function validateSnapshot(value: unknown): editorwindow.Snapshot {
   if (record(value) && typeof value.windowId === 'string' && typeof value.documentId === 'string' &&
     typeof value.revision === 'string' && typeof value.editSeq === 'number' &&
-    (value.text === undefined || typeof value.text === 'string') &&
+    typeof value.dirty === 'boolean' && (value.text === undefined || typeof value.text === 'string') &&
     (value.error === undefined || typeof value.error === 'string')) {
     return value as unknown as editorwindow.Snapshot
   }

@@ -75,7 +75,7 @@ func (w *Workspace) OpenDaily(ctx context.Context, input OpenDailyInput, beforeC
 		if err := ctx.Err(); err != nil {
 			return Receipt{}, err
 		}
-		receipt, err := w.publishNew(dir, relative, []byte(content))
+		receipt, err := w.publishNew(ctx, dir, relative, []byte(content))
 		if err != nil {
 			if errors.Is(err, fs.ErrExist) {
 				existing, readErr := w.openDailyExisting(relative)

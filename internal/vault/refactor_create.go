@@ -740,7 +740,7 @@ func (w *Workspace) applyCreateStep(ctx context.Context, plan *RefactorPlan, rep
 	if err := ctx.Err(); err != nil {
 		return &SkippedSource{Path: plan.Create.Path, Reason: "cancelled"}, err
 	}
-	receipt, publishErr := w.publishNew(dir, plan.Create.Path, raw)
+	receipt, publishErr := w.publishNew(ctx, dir, plan.Create.Path, raw)
 	if publishErr != nil {
 		// Verify whether the file actually appeared; an uncertain response must
 		// not lead to a duplicate on resume.

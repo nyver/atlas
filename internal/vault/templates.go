@@ -241,7 +241,7 @@ func (w *Workspace) CopyTemplate(ctx context.Context, input CopyTemplateInput) (
 			if !validName(candidate) || !allowedName(candidate) {
 				return Receipt{}, ErrName
 			}
-			receipt, err := w.publishNew(dir, relative, []byte(source.Text))
+			receipt, err := w.publishNew(ctx, dir, relative, []byte(source.Text))
 			if err == nil {
 				return receipt, nil
 			}

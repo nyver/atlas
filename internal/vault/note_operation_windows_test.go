@@ -44,7 +44,7 @@ func TestCreateOperationReplayFingerprintAndRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := w.publishNew(root, "Текст.md", []byte("готовый текст"))
+	receipt, err := w.publishNew(t.Context(), root, "Текст.md", []byte("готовый текст"))
 	root.Close()
 	if err != nil || receipt.FileID == "" || receipt.Path != "Текст.md" || !receipt.Created ||
 		receipt.Revision != revision([]byte("готовый текст")) {
